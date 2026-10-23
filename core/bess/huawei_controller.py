@@ -20,18 +20,22 @@ Outside a period the battery routes PV surplus by its excess-PV select, so
 that select follows each period's plan: "fed_to_grid" when the plan blocks
 passive solar charging (SOLAR_EXPORT, and the discharging intents), "charge"
 otherwise.
+A discharge period only covers the house. BATTERY_EXPORT — selling stored
+energy — is realized as a forcible discharge at the plan's power, re-issued
+every period and stopped when the export ends.
 """
 
 import logging
 import re
-from datetime import datetime
-from typing import TYPE_CHECKING, ClassVar
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from . import time_utils
 from .dp_schedule import DPSchedule
 from .exceptions import SystemConfigurationError
 from .execution_model import LOAD_SUPPORT_UNMODELLED
 from .inverter_controller import InverterController
+from .period_target import PeriodTarget
 from .settings import BatterySettings
 
 if TYPE_CHECKING:
@@ -45,6 +49,16 @@ WORKING_MODE_TOU = "time_of_use_luna2000"
 # huawei-solar-lib's StorageExcessPvEnergyUseInTOU (FED_TO_GRID=0, CHARGE=1).
 EXCESS_PV_CHARGE = "charge"
 EXCESS_PV_FED_TO_GRID = "fed_to_grid"
+
+# Each command lasts a minute longer than a quarter to bridge tick jitter.
+# The next non-export target stops it explicitly. If BESS dies, the battery
+# stops on its own within 16 minutes of the last command.
+FORCIBLE_EXPORT_DURATION_MIN = 16
+FORCIBLE_MODE_DISCHARGE = "Discharge"
+# The values huawei_solar publishes as the status sensor's "mode" attribute:
+# str() of huawei-solar-lib's StorageForcibleChargeDischarge, whose __str__
+# is the member name capitalized (huawei-solar 3.2.4).
+FORCIBLE_MODES = frozenset({"Stop", "Charge", FORCIBLE_MODE_DISCHARGE})
 
 # Working-mode select options that mean "BESS-controlled Time Of Use", across
 # the integrations that front a Huawei battery. Stock huawei_solar exposes
@@ -140,9 +154,108 @@ class HuaweiController(InverterController):
     )
 
     def __init__(self, battery_settings: BatterySettings) -> None:
-        """Initialize the Huawei controller."""
         super().__init__(battery_settings)
         self._periods: list[dict] = []
+        self._confirmed_export: tuple[datetime, int] | None = None
+        self._startup_status_checked = False
+        # A start that times out may still reach the inverter (#937).
+        self._stop_owed = False
+
+    def apply_period(self, controller: Any, target: PeriodTarget) -> tuple[bool, str]:
+        """Apply the period's forcible export and excess-PV destination."""
+        # A select failure must not prevent the forcible stop.
+        export = self._apply_forcible_export(controller, target)
+        surplus = super().apply_period(controller, target)
+        errors = [error for success, error in (export, surplus) if not success]
+        return not errors, "; ".join(errors)
+
+    def _apply_forcible_export(
+        self, controller: Any, target: PeriodTarget
+    ) -> tuple[bool, str]:
+        """Apply the manager's export decision or stop a known discharge."""
+        status_mapped = controller.is_sensor_configured("huawei_forcible_status")
+        if (
+            status_mapped
+            and target.intent == "BATTERY_EXPORT"
+            and target.discharge_rate > 0
+        ):
+            return self._start_forcible_export(controller, target)
+
+        if not self._stop_owed:
+            if not status_mapped or self._startup_status_checked:
+                return True, ""
+            try:
+                mode = controller.get_huawei_forcible_mode()
+            except Exception as e:
+                return False, f"reading forcible status failed: {e}"
+            if mode not in FORCIBLE_MODES:
+                return False, f"unrecognised forcible status mode '{mode}'"
+            if mode != FORCIBLE_MODE_DISCHARGE:
+                self._startup_status_checked = True
+                return True, ""
+            # Once seen, a discharge left by a restart still needs a stop
+            # even if the status sensor is lost before the retry.
+            self._stop_owed = True
+
+        try:
+            self._stop_forcible_export(controller)
+        except Exception as e:
+            return False, f"stopping forcible discharge failed: {e}"
+        return True, ""
+
+    def _stop_forcible_export(self, controller: Any) -> None:
+        # Even an unanswered stop may have landed. A later export target
+        # must send a start again, while a later stop still retries.
+        self._confirmed_export = None
+        logger.info("HUAWEI HARDWARE: stopping forcible discharge")
+        controller.huawei_stop_forcible_charge()
+        self._stop_owed = False
+        self._startup_status_checked = True
+
+    def leave_control_mode(self, controller: Any) -> None:
+        """End an export BESS owns before handing control to another platform."""
+        if self._stop_owed:
+            self._stop_forcible_export(controller)
+
+    def _start_forcible_export(
+        self, controller: Any, target: PeriodTarget
+    ) -> tuple[bool, str]:
+        power_w = round(
+            target.discharge_rate / 100 * self.max_discharge_power_kw * 1000
+        )
+        if controller.is_sensor_configured("battery_discharging_power_rate"):
+            battery_max_w = controller.get_discharging_power_rate()
+            if battery_max_w is None:
+                return False, (
+                    "battery maximum discharging power has no state — forcible "
+                    f"discharge ({power_w} W) not sent"
+                )
+            power_w = min(power_w, int(battery_max_w))
+        if power_w <= 0:
+            return False, (
+                "forcible discharge power is 0 W (battery maximum discharging "
+                "power or planned rate) — not sent"
+            )
+
+        # A repeated local time on the fall-back day is a different period.
+        export = (target.period_start.astimezone(UTC), power_w)
+        if export == self._confirmed_export:
+            return True, ""
+        try:
+            controller.require_huawei_device_id()
+        except SystemConfigurationError as e:
+            return False, f"forcible discharge ({power_w} W) not sent: {e}"
+
+        self._confirmed_export = None
+        self._stop_owed = True
+        try:
+            controller.huawei_forcible_discharge(
+                power_w=power_w, duration_min=FORCIBLE_EXPORT_DURATION_MIN
+            )
+        except Exception as e:
+            return False, f"huawei_forcible_discharge({power_w}W) failed: {e}"
+        self._confirmed_export = export
+        return True, ""
 
     def _write_period_to_hardware(
         self,
@@ -164,7 +277,10 @@ class HuaweiController(InverterController):
             return True, ""
 
         target = EXCESS_PV_FED_TO_GRID if block_passive_charging else EXCESS_PV_CHARGE
-        current = controller.get_huawei_excess_pv_mode()
+        try:
+            current = controller.get_huawei_excess_pv_mode()
+        except Exception as e:
+            return False, f"reading excess PV select failed: {e}"
         if current is None:
             return False, "excess PV select has no state — not written"
         if current == target:
@@ -723,12 +839,17 @@ class HuaweiController(InverterController):
     def _battery_control_health(
         self, controller: "HomeAssistantAPIController", working_mode_check: dict
     ) -> list:
-        """Combine the working-mode check with the excess-PV select check.
+        """Combine the working-mode check with the per-period entity checks.
 
-        The overall status is the worst of the two; an unmapped select is
-        SKIPPED, which shows in System Health without lowering it (#925).
+        The overall status is the worst of the checks; an unmapped optional
+        entity is SKIPPED, which shows in System Health without lowering it
+        (#925).
         """
-        checks = [working_mode_check, self._excess_pv_check(controller)]
+        checks = [
+            working_mode_check,
+            self._excess_pv_check(controller),
+            self._forcible_status_check(controller),
+        ]
         statuses = {c["status"] for c in checks}
         overall = next(s for s in ("ERROR", "WARNING", "OK") if s in statuses)
         return [
@@ -776,4 +897,40 @@ class HuaweiController(InverterController):
             "component": component,
             "status": "OK",
             "message": f"Connected — current option={option}",
+        }
+
+    def _forcible_status_check(self, controller: "HomeAssistantAPIController") -> dict:
+        component = "Huawei forcible charge/discharge status (sensor)"
+        if not controller.is_sensor_configured("huawei_forcible_status"):
+            return {
+                "component": component,
+                "status": "SKIPPED",
+                "message": (
+                    "Not configured — BATTERY_EXPORT periods only cover the "
+                    "house load and do not export to the grid. Map the "
+                    "battery's forcible charge/discharge status sensor in "
+                    "Settings to enable battery export."
+                ),
+            }
+        try:
+            mode = controller.get_huawei_forcible_mode()
+        except Exception as e:
+            return {
+                "component": component,
+                "status": "WARNING",
+                "message": f"Read failed: {e}",
+            }
+        if mode not in FORCIBLE_MODES:
+            return {
+                "component": component,
+                "status": "WARNING",
+                "message": (
+                    f"Unrecognised mode '{mode}' — battery export cannot tell "
+                    "when to stop; check the huawei_solar version"
+                ),
+            }
+        return {
+            "component": component,
+            "status": "OK",
+            "message": f"Connected — current mode={mode}",
         }

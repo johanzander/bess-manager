@@ -4,6 +4,16 @@ All notable changes to BESS Battery Manager will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **HA Statistics consumption forecast works without a load sensor** — on platforms with no load register (e.g. Huawei without EMMA), the load history is derived from the lifetime solar, grid and battery counters, with full history immediately. ([#940](https://github.com/johanzander/bess-manager/issues/940))
+
+### Fixed
+
+- **Settings hints point to the Integrations tab** — they named a "Sensors" tab that the UI labels Integrations.
+
 ## [11.2.0] - 2026-11-27
 
 ### Added

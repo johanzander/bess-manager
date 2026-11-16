@@ -92,7 +92,7 @@ function ManagedLoadSensorsField({
       <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
         Cumulative/lifetime energy sensors (e.g. an EV charger) to exclude from
         the learned baseline above. Re-declare their expected energy via
-        Planned Consumption Changes in the <strong>Sensors</strong> tab.
+        Planned Consumption Changes in the <strong>Integrations</strong> tab.
       </p>
       <div className="space-y-2">
         {sensors.map((entityId, index) => (
@@ -140,7 +140,6 @@ interface Props {
 }
 
 export function HomeFormSection({ form, onChange, sensors, realtimeFuseGuardSupported }: Props) {
-  const haStatsSensorConfigured = Boolean(sensors?.['lifetime_load_consumption']);
   const avgGridImportSensorConfigured = Boolean(sensors?.['48h_avg_grid_import']);
   const localLoadSensorConfigured = Boolean(sensors?.['local_load_power']);
   const chargeRateSensorConfigured = Boolean(sensors?.['battery_charging_power_rate']);
@@ -159,7 +158,7 @@ export function HomeFormSection({ form, onChange, sensors, realtimeFuseGuardSupp
             { value: 'fixed', label: 'Fixed value' },
             { value: 'sensor', label: 'Home Assistant sensor', disabled: !avgGridImportSensorConfigured },
             { value: 'load_power_7d_avg', label: 'Load Power 7-day Avg', disabled: !localLoadSensorConfigured },
-            { value: 'ha_statistics', label: 'HA Statistics (7-day hourly profile)', disabled: !haStatsSensorConfigured },
+            { value: 'ha_statistics', label: 'HA Statistics (7-day hourly profile)' },
           ],
           form.consumptionStrategy,
           v => onChange({ ...form, consumptionStrategy: v }),
@@ -167,19 +166,13 @@ export function HomeFormSection({ form, onChange, sensors, realtimeFuseGuardSupp
         {!localLoadSensorConfigured && (
           <p className="text-xs text-amber-600 dark:text-amber-400 pt-1">
             Load Power 7-day Avg requires the <strong>Local Load Power</strong> sensor to be configured in the{' '}
-            <strong>Sensors</strong> tab. This sensor is not available on all inverter platforms (e.g. Growatt SPH).
+            <strong>Integrations</strong> tab. This sensor is not available on all inverter platforms (e.g. Growatt SPH).
           </p>
         )}
         {!avgGridImportSensorConfigured && (
           <p className="text-xs text-amber-600 dark:text-amber-400 pt-1">
             Home Assistant sensor requires the <strong>48h Avg Grid Import</strong> sensor to be
-            configured in the <strong>Sensors</strong> tab under Consumption Forecast.
-          </p>
-        )}
-        {!haStatsSensorConfigured && (
-          <p className="text-xs text-amber-600 dark:text-amber-400 pt-1">
-            HA Statistics requires the <strong>Lifetime Load Consumption</strong> sensor to be
-            configured in the <strong>Sensors</strong> tab.
+            configured in the <strong>Integrations</strong> tab under Consumption Forecast.
           </p>
         )}
         {form.consumptionStrategy === 'fixed' && (
@@ -193,14 +186,14 @@ export function HomeFormSection({ form, onChange, sensors, realtimeFuseGuardSupp
           <p className="text-xs text-gray-500 dark:text-gray-400 pt-1">
             Reads any HA sensor that provides an hourly consumption estimate — for example a custom helper
             that computes a 48h rolling average of grid import.
-            Configure the sensor entity ID in the <strong>Sensors</strong> tab under Consumption Forecast.
+            Configure the sensor entity ID in the <strong>Integrations</strong> tab under Consumption Forecast.
           </p>
         )}
         {form.consumptionStrategy === 'load_power_7d_avg' && (
           <p className="text-xs text-gray-500 dark:text-gray-400 pt-1">
             Reads the past 7 days of the local load power sensor from Home Assistant's recorder and uses
             the weekly average profile. Works on any platform that exposes a local load power sensor.
-            Configure that sensor's entity ID in the <strong>Sensors</strong> tab under Consumption Forecast.
+            Configure that sensor's entity ID in the <strong>Integrations</strong> tab under Consumption Forecast.
           </p>
         )}
         {form.consumptionStrategy === 'ha_statistics' && (
@@ -208,8 +201,9 @@ export function HomeFormSection({ form, onChange, sensors, realtimeFuseGuardSupp
             <p className="text-xs text-gray-500 dark:text-gray-400">
               Uses Home Assistant's built-in long-term statistics to build a time-of-day consumption profile
               from the past 7 days. Captures daily patterns (morning/evening peaks, overnight baseline) using
-              a trimmed average that filters out outlier spikes like EV charging. No extra integrations needed.
-              Configure the load consumption sensor in the <strong>Sensors</strong> tab under Consumption Forecast.
+              a trimmed average that filters out outlier spikes like EV charging. No extra integrations needed:
+              it uses the load consumption sensor in the <strong>Integrations</strong> tab if one is mapped, and
+              otherwise derives the load from the lifetime solar, grid and battery counters.
             </p>
             <ManagedLoadSensorsField
               sensors={form.managedLoadSensors}
@@ -233,7 +227,7 @@ export function HomeFormSection({ form, onChange, sensors, realtimeFuseGuardSupp
           <p className="text-xs text-amber-600 dark:text-amber-400">
             Fuse protection requires {form.phaseCount === 1 ? 'the' : 'all three'} phase current
             sensor{form.phaseCount === 1 ? '' : 's'} ({form.phaseCount === 1 ? 'Current L1' : 'Current L1/L2/L3'})
-            to be configured in the <strong>Sensors</strong> tab under Phase Current Monitoring first.
+            to be configured in the <strong>Integrations</strong> tab under Phase Current Monitoring first.
           </p>
         )}
         {form.powerMonitoringEnabled && realtimeFuseGuardSupported === false && (

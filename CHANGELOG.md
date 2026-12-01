@@ -4,6 +4,12 @@ All notable changes to BESS Battery Manager will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A stalled inverter cloud no longer floods Home Assistant with retried writes** — BESS stops re-sending writes HA has not answered and pauses further writes until HA responds again. ([#937](https://github.com/johanzander/bess-manager/issues/937))
+
 ## [11.2.0] - 2026-11-27
 
 ### Added

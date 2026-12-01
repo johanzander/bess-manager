@@ -428,6 +428,7 @@ mock-ha container (FastAPI)
   → GET  /api/states/{entity_id}      → sensor state from scenario JSON
   → POST /api/services/{domain}/{svc} → record call, return canned response
   → GET  /mock/service_log            → inspect what was written to inverter
+  → POST /mock/hang_writes {"seconds": N} → writes wait N s (stalled inverter cloud)
 ```
 
 The mock server loads a scenario JSON at startup. BESS reads sensors and writes

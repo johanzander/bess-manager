@@ -692,7 +692,10 @@ banner waits until a check still finds the problem at least 3 minutes after it
 first appeared, so a bad check (typically integrations still loading after a
 restart) raises nothing and leaves no "Recovered" note. Write-failure banners appear only once a period's
 retries have run out, or once a single service call has used up its attempts,
-and clear on the next successful write to the same entity.
+and clear on the next successful write to the same entity. A write Home
+Assistant does not answer within its timeout is not retried (HA is still
+executing it), and further writes are refused locally for 1, 2, 4, then 8
+minutes until one succeeds; refusals record no failure of their own (#937).
 
 **Severity model**: each component check is governed by two flags —
 `is_required` (is this component critical to the system, used to set the

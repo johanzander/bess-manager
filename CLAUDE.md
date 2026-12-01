@@ -18,7 +18,7 @@ non-negotiable and apply to all agents.
   heading in the PR body (the template has the section). The
   `PR local review` check fails without it. Fork PRs get no automated
   `@claude-bot` review, so a review you skip becomes one the maintainer pays
-  for.
+  for (#939).
 
 ## Issue Work
 

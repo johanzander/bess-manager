@@ -11,6 +11,15 @@ non-negotiable and apply to all agents.
 - NEVER speculate about file contents or behavior - read the file or run the code first
 - Before proposing any fix, show the exact code path and evidence (logs, source) that proves the root cause — do not guess at entity names, prefixes, or discovery logic
 
+## Contributing From a Fork
+
+- Before opening a PR from a fork, run `/code-review` locally on your branch,
+  fix what it finds, and summarise the outcome under a `## Local review`
+  heading in the PR body (the template has the section). The
+  `PR local review` check fails without it. Fork PRs get no automated
+  `@claude-bot` review, so a review you skip becomes one the maintainer pays
+  for.
+
 ## Issue Work
 
 - Any request to fix, resolve, or implement a GitHub issue (e.g. "fix #123",

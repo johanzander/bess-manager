@@ -92,3 +92,7 @@ e2e/ci-wizard-settings.json
 .claude/worktrees/
 .claude/scheduled_tasks.lock
 .superpowers/
+
+# MkDocs build output and build-time copy of assets/
+site/
+docs/assets/

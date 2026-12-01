@@ -17,7 +17,8 @@ set -euo pipefail
 
 if python3 -c '
 import re, sys
-body = re.sub(r"<!--.*?-->", "", sys.stdin.read(), flags=re.S)
+text = sys.stdin.read().replace("\r\n", "\n")  # web-editor bodies are CRLF
+body = re.sub(r"<!--.*?-->", "", text, flags=re.S)
 m = re.search(r"(?mi)^##[ \t]+Local review[ \t]*$\n(.*?)(?=^#{1,2}[ \t]|\Z)", body, re.S)
 sys.exit(0 if m and m.group(1).strip() else 1)
 '; then

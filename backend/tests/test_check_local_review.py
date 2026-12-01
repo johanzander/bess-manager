@@ -28,6 +28,8 @@ def _check(body: str) -> subprocess.CompletedProcess[str]:
         "## Local review\nRan /code-review: no findings\n",
         "## Summary\n- x\n\n## Local review\n\n3 findings, all fixed\n",
         "## local review\nRan /code-review, fixed 2\n",
+        # Bodies written in GitHub's web editor arrive with CRLF endings.
+        "## Summary\r\n- x\r\n\r\n## Local review\r\nno findings\r\n",
         # Filled section followed by another heading.
         "## Local review\nno findings\n\n## Notes\nmore\n",
         # A deeper sub-heading inside the section is still content.

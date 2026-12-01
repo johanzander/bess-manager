@@ -23,6 +23,7 @@ from .energy_balance import derive_load_consumption
 from .exceptions import (
     CalendarWindowError,
     ConsumptionOverlayError,
+    HAWritesPausedError,
     PeakShavingSensorError,
     SystemConfigurationError,
 )
@@ -48,14 +49,6 @@ SOLAX_GROWATT_MIN_TOU_SUFFIXES: dict[str, str] = {
     for n in range(1, SOLAX_GROWATT_MIN_TOU_SLOTS + 1)
     for field in _SOLAX_TOU_FIELDS
 }
-
-
-class HAWritesPausedError(requests.RequestException):
-    """A write refused locally because an earlier write went unanswered (#937).
-
-    A requests.RequestException so every write path handles it exactly as it
-    handles a write that timed out on its final attempt.
-    """
 
 
 def _describe_request_error(e: requests.RequestException) -> str:

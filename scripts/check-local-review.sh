@@ -1,19 +1,33 @@
 #!/usr/bin/env bash
 #
-# Fail unless a PR body carries a filled-in `## Local review` section.
+# Fail a PR that changes code unless its body carries a filled-in
+# `## Local review` section.
 #
-# A fork PR cannot run @claude-bot (pr-review.yml skips cross-repository PRs),
-# so its first review is one the maintainer pays for. The contributor's own
-# agent wrote the change and is the cheapest place to review it: CLAUDE.md asks
-# it to run `/code-review` before opening the PR and paste the outcome here.
-# Nothing can prove the review ran -- this gate only makes skipping it a
-# visible choice instead of a silent default.
+# Every code PR is reviewed by its author's agent before it opens -- the
+# `code-review` skill interactively, a fresh review agent in CI/headless
+# implement-issue runs, `/code-review` for a fork contributor (CLAUDE.md). That
+# review applies the same bar as the Stage 4 bot, so its findings land before
+# the PR instead of across review rounds. Nothing can prove the review ran;
+# this gate makes skipping it a visible choice instead of a silent default.
+#
+# "Code" is a source file by extension. A PR touching none of them -- docs,
+# changelog, version bump, workflow or config -- is not gated; beta release
+# PRs are skipped by the workflow itself.
 #
 # The section's text inside HTML comments does not count, so the untouched PR
 # template (whose hint is a comment) fails.
 #
-# Usage: printf '%s' "$PR_BODY" | scripts/check-local-review.sh
+# Usage: printf '%s' "$PR_BODY" | scripts/check-local-review.sh <changed-files>
+#   <changed-files>  a file listing the PR's changed paths, one per line
 set -euo pipefail
+
+changed_files="${1:?usage: check-local-review.sh <changed-files> < body}"
+
+code_re='\.(py|ts|tsx|js|jsx|mjs|cjs|sh|jq)$'
+if ! grep -Eq "$code_re" "$changed_files"; then
+  echo "No code files changed -- a local review is not required."
+  exit 0
+fi
 
 if python3 -c '
 import re, sys
@@ -26,10 +40,10 @@ sys.exit(0 if m and m.group(1).strip() else 1)
 fi
 
 cat >&2 <<'EOF'
-This PR body has no filled-in `## Local review` section.
+This PR changes code but its body has no filled-in `## Local review` section.
 
-Before opening a PR from a fork, run `/code-review` locally in Claude Code
-(or an equivalent review), fix what it finds, and summarise the outcome
+Before opening a PR that changes code, run `/code-review` locally in Claude
+Code (or an equivalent review), fix what it finds, and summarise the outcome
 under a `## Local review` heading -- e.g. "Ran /code-review: 3 findings,
 all fixed" or "Ran /code-review: no findings".
 EOF

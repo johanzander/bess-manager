@@ -20,7 +20,7 @@ Resolves-on-release #
 ## Local review
 
 <!--
-Required for PRs from a fork (the "PR local review" check fails without it).
+Required when the PR changes code (the "PR local review" check fails without it).
 Run /code-review locally in Claude Code before opening the PR, fix what it
 finds, and summarise the outcome here, e.g. "Ran /code-review: 3 findings,
 all fixed" or "Ran /code-review: no findings".

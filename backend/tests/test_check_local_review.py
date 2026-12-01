@@ -1,9 +1,10 @@
-"""Tests for scripts/check-local-review.sh -- the CI gate that fails a fork PR
-whose body has no filled-in `## Local review` section.
+"""Tests for scripts/check-local-review.sh -- the CI gate that fails a PR that
+changes code when its body has no filled-in `## Local review` section.
 
-Fork PRs get no @claude-bot review, so the contributor's agent is asked (in
-CLAUDE.md and the PR template) to run `/code-review` locally and report it.
-The gate cannot prove the review ran; it only refuses an empty section.
+Every code PR is reviewed by its author's agent before it opens (CLAUDE.md,
+implement-issue Step 6), so findings land before the PR instead of across
+Stage 4 review rounds. The gate cannot prove the review ran; it only refuses
+an empty section. PRs that touch no source file are not gated.
 """
 
 import subprocess
@@ -15,10 +16,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "check-local-review.sh"
 TEMPLATE = REPO_ROOT / ".github" / "pull_request_template.md"
 
+CODE_PR = ["core/bess/huawei_controller.py", "CHANGELOG.md"]
 
-def _check(body: str) -> subprocess.CompletedProcess[str]:
+
+def _check(
+    body: str, changed: list[str], tmp_path: Path
+) -> subprocess.CompletedProcess[str]:
+    files = tmp_path / "changed-files"
+    files.write_text("".join(f"{p}\n" for p in changed))
     return subprocess.run(
-        ["bash", str(SCRIPT)], input=body, capture_output=True, text=True
+        ["bash", str(SCRIPT), str(files)], input=body, capture_output=True, text=True
     )
 
 
@@ -36,8 +43,8 @@ def _check(body: str) -> subprocess.CompletedProcess[str]:
         "## Local review\n### Findings\n- fixed retry bug\n",
     ],
 )
-def test_a_filled_section_passes(body: str) -> None:
-    proc = _check(body)
+def test_a_code_pr_with_a_filled_section_passes(body: str, tmp_path: Path) -> None:
+    proc = _check(body, CODE_PR, tmp_path)
     assert proc.returncode == 0, proc.stderr
 
 
@@ -58,15 +65,48 @@ def test_a_filled_section_passes(body: str) -> None:
         "see `## Local review` in the template\n",
     ],
 )
-def test_a_missing_or_empty_section_fails_and_says_how_to_fix_it(body: str) -> None:
-    proc = _check(body)
+def test_a_code_pr_without_a_filled_section_fails_and_says_how_to_fix_it(
+    body: str, tmp_path: Path
+) -> None:
+    proc = _check(body, CODE_PR, tmp_path)
     assert proc.returncode == 1
     assert "## Local review" in proc.stderr
     assert "/code-review" in proc.stderr
 
 
-def test_the_untouched_pr_template_fails() -> None:
+@pytest.mark.parametrize(
+    "path",
+    [
+        "backend/app.py",
+        "frontend/src/components/Chart.tsx",
+        "frontend/src/lib/sensorDefinitions.ts",
+        "scripts/check-pr-linkage.sh",
+        "scripts/lib/pr-linkage.jq",
+        "e2e/tests/settings.spec.ts",
+    ],
+)
+def test_each_source_file_type_counts_as_code(path: str, tmp_path: Path) -> None:
+    assert _check("## Summary\n- x\n", [path], tmp_path).returncode == 1
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        # Stable release: version bump + changelog.
+        ["bess_manager/config.yaml", "CHANGELOG.md"],
+        # Docs and agent guidance.
+        ["docs/agents/rules.md", "CLAUDE.md", ".claude/skills/release/SKILL.md"],
+        # CI / config chores.
+        [".github/workflows/ci.yml", "pyproject.toml", "frontend/package.json"],
+    ],
+)
+def test_a_pr_touching_no_code_is_not_gated(changed: list[str], tmp_path: Path) -> None:
+    proc = _check("## Summary\n- chore\n", changed, tmp_path)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_the_untouched_pr_template_fails(tmp_path: Path) -> None:
     template = TEMPLATE.read_text()
-    assert _check(template).returncode == 1
+    assert _check(template, CODE_PR, tmp_path).returncode == 1
     filled = template.rstrip("\n") + "\nRan /code-review: no findings\n"
-    assert _check(filled).returncode == 0
+    assert _check(filled, CODE_PR, tmp_path).returncode == 0

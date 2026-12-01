@@ -11,14 +11,14 @@ non-negotiable and apply to all agents.
 - NEVER speculate about file contents or behavior - read the file or run the code first
 - Before proposing any fix, show the exact code path and evidence (logs, source) that proves the root cause — do not guess at entity names, prefixes, or discovery logic
 
-## Contributing From a Fork
+## Review Before Opening a PR
 
-- Before opening a PR from a fork, run `/code-review` locally on your branch,
-  fix what it finds, and summarise the outcome under a `## Local review`
-  heading in the PR body (the template has the section). The
-  `PR local review` check fails without it. Fork PRs get no automated
-  `@claude-bot` review, so a review you skip becomes one the maintainer pays
-  for (#939).
+- Before opening any PR that changes code — yours or from a fork — run
+  `/code-review` locally on the branch, fix what it finds, and summarise the
+  outcome under a `## Local review` heading in the PR body (the template has
+  the section). The `PR local review` check fails a code PR without it;
+  docs, changelog, version-bump and beta release PRs are exempt. Findings
+  belong before the PR, not spread across review rounds (#939).
 
 ## Issue Work
 

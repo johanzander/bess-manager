@@ -6,6 +6,7 @@ code paths without needing a live Home Assistant instance.
 """
 
 import logging
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -314,6 +315,193 @@ class TestServiceCallWithRetry:
         ctrl._service_call_with_retry("growatt_server", "read_time_segments")
 
         assert len(self._active_failures(ctrl)) == 1
+
+
+# ── Write pause after an unanswered write (issue #937) ───────────────────────
+
+
+class _Clock:
+    """A monotonic clock the test advances by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class TestWritePauseAfterReadTimeout:
+    """#937: when HA does not answer a write within the read timeout, HA is
+    still executing it. Re-sending piles a new call on top of the stuck one,
+    so BESS must neither retry it nor send further writes for a while.
+
+    Every test counts the POSTs that actually reach HA -- that count is the
+    pile-up the issue is about."""
+
+    @pytest.fixture
+    def clock(self) -> Iterator[_Clock]:
+        c = _Clock()
+        with (
+            patch("core.bess.ha_api_controller.time.monotonic", c),
+            patch("core.bess.ha_api_controller.time.sleep"),
+        ):
+            yield c
+
+    @staticmethod
+    def _write(ctrl: HomeAssistantAPIController) -> None:
+        ctrl._service_call_with_retry(
+            "number", "set_value", entity_id="number.x", value=1
+        )
+
+    @staticmethod
+    def _post_times_out(ctrl: HomeAssistantAPIController) -> MagicMock:
+        post: MagicMock = _session_method_mock(
+            "post", side_effect=requests.ReadTimeout("Read timed out.")
+        )
+        ctrl.session.post = post  # type: ignore[method-assign]
+        return post
+
+    @staticmethod
+    def _post_succeeds(ctrl: HomeAssistantAPIController) -> MagicMock:
+        post: MagicMock = _session_method_mock(
+            "post", return_value=_mock_response(content_type="text/plain")
+        )
+        ctrl.session.post = post  # type: ignore[method-assign]
+        return post
+
+    def _time_out_once(self, ctrl: HomeAssistantAPIController) -> None:
+        self._post_times_out(ctrl)
+        with pytest.raises(requests.ReadTimeout):
+            self._write(ctrl)
+
+    def test_unanswered_write_is_sent_once_not_retried(
+        self, ctrl: HomeAssistantAPIController, clock: _Clock
+    ) -> None:
+        ctrl.max_attempts = 4
+        post = self._post_times_out(ctrl)
+
+        with pytest.raises(requests.ReadTimeout):
+            self._write(ctrl)
+
+        assert post.call_count == 1
+
+    def test_unanswered_write_still_records_a_failure(
+        self, ctrl: HomeAssistantAPIController, clock: _Clock
+    ) -> None:
+        ctrl.max_attempts = 4
+        self._time_out_once(ctrl)
+
+        assert ctrl.failure_tracker is not None
+        assert len(ctrl.failure_tracker.get_active_failures()) == 1
+
+    def test_undelivered_write_is_still_retried(
+        self, ctrl: HomeAssistantAPIController, clock: _Clock
+    ) -> None:
+        """A connection error means HA never got the call: re-sending is safe."""
+        ctrl.max_attempts = 4
+        post = _session_method_mock(
+            "post", side_effect=requests.ConnectionError("refused")
+        )
+        ctrl.session.post = post  # type: ignore[method-assign]
+
+        with pytest.raises(requests.ConnectionError):
+            self._write(ctrl)
+
+        assert post.call_count == 4
+
+    def test_unanswered_safe_read_is_still_retried(
+        self, ctrl: HomeAssistantAPIController, clock: _Clock
+    ) -> None:
+        """A read leaves nothing behind in HA to pile up on."""
+        ctrl.max_attempts = 4
+        post = self._post_times_out(ctrl)
+
+        with pytest.raises(requests.ReadTimeout):
+            ctrl._service_call_with_retry("nordpool", "get_prices_for_date")
+
+        assert post.call_count == 4
+
+    def test_writes_are_refused_without_contacting_ha_during_the_pause(
+        self, ctrl: HomeAssistantAPIController, clock: _Clock
+    ) -> None:
+        self._time_out_once(ctrl)
+        post = self._post_succeeds(ctrl)
+
+        clock.now += 59
+        with pytest.raises(requests.RequestException, match="paused"):
+            self._write(ctrl)
+
+        assert post.call_count == 0
+
+    def test_refusal_is_the_request_error_callers_already_handle(
+        self, ctrl: HomeAssistantAPIController, clock: _Clock
+    ) -> None:
+        """Every write path catches requests.RequestException (what a final
+        timeout raises today), so a refusal must be one too."""
+        self._time_out_once(ctrl)
+
+        with pytest.raises(requests.RequestException) as exc:
+            self._write(ctrl)
+
+        assert not isinstance(exc.value, requests.ReadTimeout)
+
+    def test_a_write_goes_through_once_the_pause_ends(
+        self, ctrl: HomeAssistantAPIController, clock: _Clock
+    ) -> None:
+        self._time_out_once(ctrl)
+        post = self._post_succeeds(ctrl)
+
+        clock.now += 60
+        self._write(ctrl)
+
+        assert post.call_count == 1
+
+    def test_reads_are_not_paused(
+        self, ctrl: HomeAssistantAPIController, clock: _Clock
+    ) -> None:
+        self._time_out_once(ctrl)
+        ctrl.session.get = _session_method_mock(  # type: ignore[method-assign]
+            "get", return_value=_mock_response({"state": "1"})
+        )
+
+        assert ctrl._get_raw_state("battery_soc") is not None
+
+    def _measure_pause(self, ctrl: HomeAssistantAPIController, clock: _Clock) -> int:
+        """Seconds until a write reaches HA again. The write that gets through
+        times out too, which arms the next pause."""
+        self._post_times_out(ctrl)
+        elapsed = 0
+        while True:
+            elapsed += 1
+            clock.now += 1
+            try:
+                self._write(ctrl)
+            except requests.ReadTimeout:
+                return elapsed  # reached HA
+            except requests.RequestException:
+                continue  # refused: still paused
+
+    def test_pause_doubles_per_consecutive_timeout_and_caps_at_8_min(
+        self, ctrl: HomeAssistantAPIController, clock: _Clock
+    ) -> None:
+        self._time_out_once(ctrl)
+
+        pauses = [self._measure_pause(ctrl, clock) for _ in range(6)]
+
+        assert pauses == [60, 120, 240, 480, 480, 480]
+
+    def test_successful_write_resets_the_pause(
+        self, ctrl: HomeAssistantAPIController, clock: _Clock
+    ) -> None:
+        self._time_out_once(ctrl)
+        assert self._measure_pause(ctrl, clock) == 60  # now armed at 120 s
+        clock.now += 120
+        self._post_succeeds(ctrl)
+        self._write(ctrl)
+
+        self._time_out_once(ctrl)
+
+        assert self._measure_pause(ctrl, clock) == 60
 
 
 # ── _get_raw_state / _get_sensor_value / _get_binary_state ───────────────────

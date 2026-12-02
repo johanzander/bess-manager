@@ -304,8 +304,13 @@ CI runs on every PR (`.github/workflows/ci.yml`):
 | **Merge gate** | Always | Aggregates the jobs above — the single required check |
 
 A separate workflow, `.github/workflows/pr-linkage.yml`, fails a PR whose body
-links no issue (#828): use `Refs #<issue>`, `Closes #<issue>`, or a
-`No issue: <reason>` line for chores, docs and CI changes.
+links no issue (#828). Use one of:
+
+- `Resolves-on-release #<issue>` — the PR fixes the issue; it stays open until
+  the fix ships in a stable release
+- `Refs #<issue>` — related or partial work (also `Part of` / `Tracks`)
+- `Closes #<issue>` — graduation PRs only; it closes the issue on merge
+- `No issue: <reason>` — chores, docs and CI changes with no issue
 
 The quality gate script (`scripts/quality-check.sh`) runs the same checks
 locally — fast tests, formatting, linting and the mypy ratchet.

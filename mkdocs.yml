@@ -85,9 +85,3 @@ markdown_extensions:
 
 plugins:
   - search
-
-validation:
-  links:
-    # DEVELOPMENT.md links to repo-root files (CLAUDE.md, TODO.md) that live
-    # outside docs_dir; they are valid on GitHub, so don't warn on them here.
-    not_found: info

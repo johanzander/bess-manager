@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "docs/**"
+      - "!docs/agents/**"
+      - "!docs/superpowers/**"
       - "assets/**"
       - "mkdocs.yml"
       - ".github/workflows/docs.yml"
@@ -21,6 +23,8 @@ concurrency:
 
 jobs:
   build:
+    # Only the main repo publishes the site — not the beta mirror or forks.
+    if: github.repository == 'johanzander/bess-manager'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

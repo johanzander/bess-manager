@@ -48,7 +48,7 @@ hide:
 | **Resolution** | 15-minute granularity (Nordpool) or 30-minute (Octopus) |
 | **Solar aware** | Integrates solar forecast to maximize self-consumption |
 | **Battery protection** | Models cycle degradation cost — won't chase marginal gains that wear out your battery |
-| **Fuse protection** | Keeps grid import within your main fuse's limit |
+| **Fuse protection** | Plans schedules to keep grid import (and optionally export) within your main fuse's limit, and on inverters with charge-rate control (Growatt MIN/TOU) also throttles charging against real-time phase current |
 | **Time-of-day grid tariffs** | Hourly grid transport fees, with optional summer/winter profiles |
 | **Peak shaving** | Cap grid import during a configured time window, for capacity/demand tariffs |
 | **EV aware** | Automatically pauses battery discharge when your EV is charging |

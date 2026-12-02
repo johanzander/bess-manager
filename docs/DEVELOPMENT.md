@@ -10,6 +10,19 @@ This guide helps you set up a development environment for the BESS Manager add-o
 - **[CLAUDE.md](https://github.com/johanzander/bess-manager/blob/main/CLAUDE.md)** — Coding guidelines and architecture conventions for Claude Code
 - **[TODO.md](https://github.com/johanzander/bess-manager/blob/main/TODO.md)** — Prioritized improvements and known issues
 
+### Previewing the docs site
+
+The guides are published as a MkDocs Material site by `.github/workflows/docs.yml`.
+Screenshots live in the repo-root `assets/` folder and are copied into `docs/` at
+build time (`docs/assets/` is gitignored), so copy them before a local preview:
+
+```bash
+pip install "mkdocs-material==9.*"
+cp -r assets docs/assets
+mkdocs serve            # http://127.0.0.1:8000
+mkdocs build --strict   # same check CI runs on PRs that touch the docs
+```
+
 ## Development Environment Setup
 
 ### Prerequisites

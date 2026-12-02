@@ -112,6 +112,16 @@ class TestHuaweiServiceCalls:
             }
             assert controller.get_huawei_forcible_mode() == "Discharge"
 
+    def test_forcible_status_without_mode_attribute_raises(
+        self, controller: HomeAssistantAPIController
+    ) -> None:
+        """A state with no "mode" attribute (e.g. a huawei_solar version that
+        stopped publishing it) is unreadable, not a KeyError (#939)."""
+        with patch.object(controller, "_api_request") as mock_request:
+            mock_request.return_value = {"state": "Stopped", "attributes": {}}
+            with pytest.raises(SystemConfigurationError):
+                controller.get_huawei_forcible_mode()
+
     def test_unreadable_forcible_status_raises(
         self, controller: HomeAssistantAPIController
     ) -> None:

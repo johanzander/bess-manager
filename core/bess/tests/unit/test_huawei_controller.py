@@ -398,6 +398,7 @@ class TestCheckHealthWithoutWorkingMode:
         ha = MagicMock()
         ha.is_sensor_configured.return_value = True
         ha.get_huawei_working_mode.return_value = "time_of_use_luna2000"
+        ha.get_huawei_forcible_mode.return_value = "Stop"
         result = controller.check_health(ha)
         assert result[0]["status"] == "OK"
 
@@ -1033,6 +1034,7 @@ class TestCheckHealthReportsExcessPvSelect:
         )
         ha.get_huawei_working_mode.return_value = "time_of_use_luna2000"
         ha.get_huawei_excess_pv_mode.return_value = excess_pv_option
+        ha.get_huawei_forcible_mode.return_value = "Stop"
         return ha
 
     @staticmethod
@@ -1099,9 +1101,16 @@ class FakeForcibleBattery:
     registers were written.
     """
 
-    def __init__(self, status_mapped: bool = True, mode: str = "Stop") -> None:
+    def __init__(
+        self,
+        status_mapped: bool = True,
+        mode: str = "Stop",
+        discharge_limit_w: int | None = None,
+    ) -> None:
         self.status_mapped = status_mapped
         self.mode = mode
+        # The battery's own maximum-discharging-power register (W); None = unmapped.
+        self.discharge_limit_w = discharge_limit_w
         self.discharge_power_w = 0
         self.duration_min = 0
         self.discharge_calls = 0
@@ -1110,7 +1119,12 @@ class FakeForcibleBattery:
     def is_sensor_configured(self, sensor_key: str) -> bool:
         if sensor_key == "huawei_forcible_status":
             return self.status_mapped
+        if sensor_key == "battery_discharging_power_rate":
+            return self.discharge_limit_w is not None
         return False
+
+    def get_discharging_power_rate(self) -> int | None:
+        return self.discharge_limit_w
 
     def get_huawei_forcible_mode(self) -> str:
         if not self.status_mapped:
@@ -1118,6 +1132,9 @@ class FakeForcibleBattery:
         return self.mode
 
     def huawei_forcible_discharge(self, power_w: int, duration_min: int) -> None:
+        # huawei_solar rejects a power above the battery's maximum (services.py).
+        if self.discharge_limit_w is not None and power_w > self.discharge_limit_w:
+            raise ValueError(f"power {power_w} W above battery maximum")
         self.mode = "Discharge"
         self.discharge_power_w = power_w
         self.duration_min = duration_min
@@ -1127,6 +1144,19 @@ class FakeForcibleBattery:
         self.mode = "Stop"
         self.discharge_power_w = 0
         self.stop_calls += 1
+
+
+class FakeBatteryWithStatelessSelect(FakeForcibleBattery):
+    """A forcible battery whose excess-PV select is mapped but has no state,
+    so the part-A select write fails every period."""
+
+    def is_sensor_configured(self, sensor_key: str) -> bool:
+        if sensor_key == "huawei_excess_pv_mode":
+            return True
+        return super().is_sensor_configured(sensor_key)
+
+    def get_huawei_excess_pv_mode(self) -> str | None:
+        return None
 
 
 def forced_discharge_per_period(
@@ -1248,6 +1278,51 @@ class TestForcibleBatteryExport:
         assert battery.discharge_calls == 0
         assert battery.stop_calls == 0
 
+    def test_a_failed_select_write_still_stops_the_export(
+        self, controller: HuaweiController
+    ) -> None:
+        """The select write failing must not skip the stop: the export block
+        is over and the battery would keep force-exporting until the command
+        runs out (#939). The period still reports the select failure."""
+        controller.apply_intents(make_schedule_mock(export_day()[0]))
+        battery = FakeBatteryWithStatelessSelect(mode="Discharge")
+
+        success, error = controller.apply_period(
+            battery, False, 100, False, strategic_intent="LOAD_SUPPORT"
+        )
+
+        assert battery.mode == "Stop"
+        assert not success
+        assert "excess PV select" in error
+
+    def test_unrecognised_status_fails_the_period_instead_of_skipping_the_stop(
+        self, controller: HuaweiController
+    ) -> None:
+        """huawei_solar 3.2.4 publishes "Stop" / "Charge" / "Discharge". Any
+        other value means the integration changed: treating it as "not
+        discharging" would silently never stop an export (#939)."""
+        controller.apply_intents(make_schedule_mock(make_intents({})))
+        battery = FakeForcibleBattery(mode="StorageForcibleChargeDischarge.DISCHARGE")
+
+        success, error = controller.apply_period(
+            battery, False, 0, False, strategic_intent="IDLE"
+        )
+
+        assert not success
+        assert "unrecognised" in error
+
+    def test_export_power_is_capped_at_the_battery_maximum(
+        self, controller: HuaweiController
+    ) -> None:
+        """BESS's max discharge power can be set above the battery's own
+        register; huawei_solar would reject every export call (#939)."""
+        intents, actions = export_day()
+        battery = FakeForcibleBattery(discharge_limit_w=2000)
+
+        forced = forced_discharge_per_period(controller, battery, intents, actions)
+
+        assert max(forced) == 2000
+
 
 class TestCheckHealthReportsForcibleStatusSensor:
     """Without the forcible status sensor, BATTERY_EXPORT stays a TOU
@@ -1260,6 +1335,7 @@ class TestCheckHealthReportsForcibleStatusSensor:
         status_mapped: bool,
         status_value: str = "Stop",
         status_readable: bool = True,
+        read_error: Exception | None = None,
         service_domain: str = "huawei_solar",
     ) -> MagicMock:
         ha = MagicMock()
@@ -1271,8 +1347,8 @@ class TestCheckHealthReportsForcibleStatusSensor:
         ha.get_huawei_excess_pv_mode.return_value = "charge"
         ha.get_huawei_forcible_mode.return_value = status_value
         if not status_readable:
-            ha.get_huawei_forcible_mode.side_effect = SystemConfigurationError(
-                "entity unavailable"
+            ha.get_huawei_forcible_mode.side_effect = read_error or (
+                SystemConfigurationError("entity unavailable")
             )
         return ha
 
@@ -1311,3 +1387,27 @@ class TestCheckHealthReportsForcibleStatusSensor:
 
         assert result[0]["status"] == "WARNING"
         assert self._forcible_check(result)["status"] == "WARNING"
+
+    def test_any_read_error_is_a_warning_not_a_crash(
+        self, controller: HuaweiController
+    ) -> None:
+        """An HTTP error from the read must not take the whole health check
+        down (#939)."""
+        result = controller.check_health(
+            self._ha(
+                status_mapped=True,
+                status_readable=False,
+                read_error=ValueError("HTTP 502"),
+            )
+        )
+
+        assert self._forcible_check(result)["status"] == "WARNING"
+
+    def test_unrecognised_mode_is_a_warning(self, controller: HuaweiController) -> None:
+        result = controller.check_health(
+            self._ha(status_mapped=True, status_value="discharging")
+        )
+
+        check = self._forcible_check(result)
+        assert check["status"] == "WARNING"
+        assert "discharging" in check["message"]

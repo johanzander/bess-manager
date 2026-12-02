@@ -2087,7 +2087,13 @@ class HomeAssistantAPIController:
                 f"Huawei forcible status sensor '{entity_id}' is unreadable "
                 f"(state={response.get('state') if response else None})"
             )
-        return str(response["attributes"]["mode"])
+        mode = response.get("attributes", {}).get("mode")
+        if mode is None:
+            raise SystemConfigurationError(
+                f"Huawei forcible status sensor '{entity_id}' publishes no "
+                f"'mode' attribute"
+            )
+        return str(mode)
 
     def write_huawei_tou_periods(self, periods_text: str) -> None:
         """Write the Huawei battery's TOU period list via huawei_solar.set_tou_periods.

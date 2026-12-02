@@ -55,6 +55,10 @@ EXCESS_PV_FED_TO_GRID = "fed_to_grid"
 # the battery stops on its own a minute after the plan's quarter ended.
 FORCIBLE_EXPORT_DURATION_MIN = 16
 FORCIBLE_MODE_DISCHARGE = "Discharge"
+# The values huawei_solar publishes as the status sensor's "mode" attribute:
+# str() of huawei-solar-lib's StorageForcibleChargeDischarge, whose __str__
+# is the member name capitalized (huawei-solar 3.2.4).
+FORCIBLE_MODES = frozenset({"Stop", "Charge", FORCIBLE_MODE_DISCHARGE})
 
 # Working-mode select options that mean "BESS-controlled Time Of Use", across
 # the integrations that front a Huawei battery. Stock huawei_solar exposes
@@ -169,12 +173,16 @@ class HuaweiController(InverterController):
         the forcible export. Overrides the base only because the export needs
         the intent — grid_charge/discharge_rate are identical for LOAD_SUPPORT
         and BATTERY_EXPORT, which a TOU discharge period cannot tell apart."""
-        success, error = self._write_period_to_hardware(
-            controller, grid_charge, discharge_rate, block_passive_charging
-        )
-        if not success:
-            return success, error
-        return self._apply_forcible_export(controller, strategic_intent, discharge_rate)
+        # Both run regardless of the other: a failed select write must not
+        # skip the stop that ends a finished export (#939).
+        results = [
+            self._write_period_to_hardware(
+                controller, grid_charge, discharge_rate, block_passive_charging
+            ),
+            self._apply_forcible_export(controller, strategic_intent, discharge_rate),
+        ]
+        errors = [error for success, error in results if not success]
+        return not errors, "; ".join(errors)
 
     def _apply_forcible_export(
         self, controller: Any, strategic_intent: str, discharge_rate: int
@@ -194,6 +202,12 @@ class HuaweiController(InverterController):
 
         if strategic_intent == "BATTERY_EXPORT" and discharge_rate > 0:
             power_w = round(discharge_rate / 100 * self.max_discharge_power_kw * 1000)
+            # huawei_solar rejects a power above the battery's own maximum, and
+            # BESS's setting can be configured higher than that register.
+            if controller.is_sensor_configured("battery_discharging_power_rate"):
+                battery_max_w = controller.get_discharging_power_rate()
+                if battery_max_w is not None:
+                    power_w = min(power_w, int(battery_max_w))
             try:
                 controller.huawei_forcible_discharge(
                     power_w=power_w, duration_min=FORCIBLE_EXPORT_DURATION_MIN
@@ -204,6 +218,8 @@ class HuaweiController(InverterController):
 
         try:
             mode = controller.get_huawei_forcible_mode()
+            if mode not in FORCIBLE_MODES:
+                return False, f"unrecognised forcible status mode '{mode}'"
             if mode != FORCIBLE_MODE_DISCHARGE:
                 return True, ""
             logger.info(
@@ -868,8 +884,21 @@ class HuaweiController(InverterController):
             }
         try:
             mode = controller.get_huawei_forcible_mode()
-        except SystemConfigurationError as e:
-            return {"component": component, "status": "WARNING", "message": str(e)}
+        except Exception as e:
+            return {
+                "component": component,
+                "status": "WARNING",
+                "message": f"Read failed: {e}",
+            }
+        if mode not in FORCIBLE_MODES:
+            return {
+                "component": component,
+                "status": "WARNING",
+                "message": (
+                    f"Unrecognised mode '{mode}' — battery export cannot tell "
+                    "when to stop; check the huawei_solar version"
+                ),
+            }
         return {
             "component": component,
             "status": "OK",

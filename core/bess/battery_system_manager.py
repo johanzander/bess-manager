@@ -4006,6 +4006,16 @@ class BatterySystemManager:
         pt = format_period(period)
 
         def retry_period_write():
+            # The next period's own write has already set the hardware; replaying
+            # this one's controls would overwrite it (e.g. restart an export
+            # that period just stopped, #939).
+            if time_utils.get_current_period_index() != period:
+                logger.info(
+                    "Period %d (%s) has ended — dropping its pending retry",
+                    period,
+                    pt,
+                )
+                return
             logger.info(
                 "Retrying period %d (%s) hardware write (attempt %d/%d)",
                 period,
@@ -4014,10 +4024,15 @@ class BatterySystemManager:
                 max_attempts + 1,
             )
             retry_authorized = self._inhibit_gated(discharge_authorized)
+            # Same gate as the scheduled write: the inhibit is live state and
+            # may have started after the first attempt captured the rate.
+            retry_rate = (
+                0 if self.controller.get_discharge_inhibit_active() else discharge_rate
+            )
             success, error_msg = self._inverter_controller.apply_period(
                 self.controller,
                 grid_charge,
-                discharge_rate,
+                retry_rate,
                 block_passive_charging,
                 strategic_intent,
                 self._at_reserve_floor(),
@@ -4057,7 +4072,7 @@ class BatterySystemManager:
                     pt,
                     attempt,
                 )
-                self._last_applied_discharge_rate = discharge_rate
+                self._last_applied_discharge_rate = retry_rate
                 self._last_applied_discharge_authorized = retry_authorized
                 self._runtime_failure_tracker.dismiss_by_category("period_apply")
 

@@ -1,7 +1,10 @@
 """Tests for period-level hardware write retry logic."""
 
+from collections.abc import Iterator
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
+
+import pytest
 
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.execution_model import LOAD_SUPPORT_CEILING
@@ -33,6 +36,22 @@ def _make_bsm_with_mocks():
     return bsm
 
 
+_WALL_CLOCK_PERIOD = {"period": 68}
+
+
+@pytest.fixture(autouse=True)
+def wall_clock_period() -> Iterator[dict[str, int]]:
+    """The period the wall clock is in when a retry fires. A retry only
+    replays its own period, so tests pin the clock to the period they retry
+    unless they move it on deliberately."""
+    _WALL_CLOCK_PERIOD["period"] = 68
+    with patch(
+        "core.bess.battery_system_manager.time_utils.get_current_period_index",
+        side_effect=lambda: _WALL_CLOCK_PERIOD["period"],
+    ):
+        yield _WALL_CLOCK_PERIOD
+
+
 class TestSchedulePeriodRetry:
     """Test _schedule_period_retry scheduling and callback behaviour."""
 
@@ -53,6 +72,7 @@ class TestSchedulePeriodRetry:
     def test_retry_callback_success_dismisses_banner(self):
         bsm = _make_bsm_with_mocks()
         bsm._inverter_controller.apply_period.return_value = (True, "")
+        bsm._controller.get_discharge_inhibit_active.return_value = False
 
         bsm._schedule_period_retry(68, True, 50)
         # Extract and call the retry callback
@@ -111,6 +131,41 @@ class TestSchedulePeriodRetry:
         callback()
 
         assert bsm._inverter_controller.apply_period.call_args[0][7] is False
+
+    def test_retry_callback_zeroes_the_discharge_rate_under_an_active_inhibit(
+        self,
+    ) -> None:
+        """The inhibit is live state, and the first attempt's rate predates
+        it. Replaying that rate would restart the discharge the inhibit
+        handler has just stopped — on Huawei, a 16-minute forced export
+        while the EV charges (#939)."""
+        bsm = _make_bsm_with_mocks()
+        bsm._inverter_controller.apply_period.return_value = (True, "")
+        bsm._controller.get_discharge_inhibit_active.return_value = True
+
+        bsm._schedule_period_retry(68, False, 60, strategic_intent="BATTERY_EXPORT")
+        bsm._scheduler.add_job.call_args[0][0]()
+
+        assert bsm._inverter_controller.apply_period.call_args[0][2] == 0
+        assert bsm._last_applied_discharge_rate == 0
+
+    def test_retry_for_a_period_that_has_ended_is_dropped(
+        self, wall_clock_period: dict[str, int]
+    ) -> None:
+        """Once the next period has begun, its own write has set the
+        hardware. Replaying the old period's controls would overwrite it —
+        e.g. restart an export the next period just stopped (#939)."""
+        bsm = _make_bsm_with_mocks()
+        bsm._inverter_controller.apply_period.return_value = (True, "")
+        bsm._controller.get_discharge_inhibit_active.return_value = False
+
+        bsm._schedule_period_retry(68, False, 60, strategic_intent="BATTERY_EXPORT")
+        wall_clock_period["period"] = 69
+        bsm._scheduler.add_job.call_args[0][0]()
+
+        bsm._inverter_controller.apply_period.assert_not_called()
+        assert bsm._scheduler.add_job.call_count == 1
+        bsm._runtime_failure_tracker.record_failure.assert_not_called()
 
     def test_retry_callback_failure_schedules_second_retry(self):
         bsm = _make_bsm_with_mocks()
@@ -256,6 +311,7 @@ class TestApplyPeriodScheduleRetry:
         self._exhaust_retries(bsm)
 
         self._prepare_period(bsm, (False, "timeout"))
+        _WALL_CLOCK_PERIOD["period"] = 69
         bsm._apply_period_schedule(69)
         bsm._scheduler.add_job.call_args[0][0]()
 

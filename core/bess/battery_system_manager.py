@@ -2133,48 +2133,85 @@ class BatterySystemManager:
         if os.environ.get("BESS_HISTORICAL_SEED_FILE", ""):
             return
         today = time_utils.today()
+        failed = False
         for days_ago in range(self.CLOSING_QUARTER_RETRY_DAYS, 0, -1):
             day = today - timedelta(days=days_ago)
-            view = self.daily_view_store.load_day(day)
-            if view is None or not view.finalization_pending:
-                continue
-            closing_period = get_period_count(day) - 1
-            closing = [p for p in view.periods if p.period == closing_period]
-            if len(closing) != 1:
-                logger.warning(
-                    "Closing quarter for %s not finalized: the stored day has %d rows for it",
-                    day,
-                    len(closing),
-                )
-                continue
-            original = closing[0]
             try:
-                energy = self.sensor_collector.collect_energy_data(
-                    closing_period, target_date=day
+                self._finalize_closing_quarter(day)
+            except Exception as e:
+                # Days are independent: one that cannot be finalized must not
+                # keep the newer days pending too. Not silent: the failure
+                # reaches the dashboard and the day stays pending.
+                failed = True
+                logger.error(
+                    "Closing quarter for %s could not be finalized: %s", day, e
                 )
-            except HistoricalDataUnavailableError as e:
-                logger.warning("Closing quarter for %s remains pending: %s", day, e)
-                continue
-            # Energy comes from the recorder; the price stays the one the
-            # day was recorded with.
-            economic = EconomicData.from_energy_data(
-                energy,
-                original.economic.buy_price,
-                original.economic.sell_price,
-                energy.battery_charged * self.battery_settings.cycle_cost_per_kwh,
+                self._runtime_failure_tracker.record_failure_once(
+                    category="CLOSING_QUARTER_FINALIZATION",
+                    operation=f"Finalizing the closing quarter of {day}",
+                    error=e,
+                )
+        if not failed:
+            self._runtime_failure_tracker.dismiss_by_category(
+                "CLOSING_QUARTER_FINALIZATION"
             )
-            self.daily_view_store.finalize_period(
+
+    def _finalize_closing_quarter(self, day: date) -> None:
+        """Replace one completed day's predicted closing quarter with recorder actuals."""
+        view = self.daily_view_store.load_day(day)
+        if view is None or not view.finalization_pending:
+            return
+        closing_period = get_period_count(day) - 1
+        closing = [p for p in view.periods if p.period == closing_period]
+        if len(closing) != 1:
+            logger.warning(
+                "Closing quarter for %s not finalized: the stored day has %d rows for it",
                 day,
-                replace(
-                    original,
-                    energy=energy,
-                    economic=economic,
-                    timestamp=time_utils.period_start(day, closing_period),
-                    data_source="actual",
-                    decision=DecisionData.from_observed_flows(energy),
-                ),
+                len(closing),
             )
-            logger.info("Closing quarter for %s finalized from the recorder", day)
+            return
+        original = closing[0]
+        # A batch loaded just after midnight, before the recorder committed
+        # the day's last readings, would otherwise be finalized for good.
+        self.sensor_collector.discard_batch(day)
+        try:
+            energy = self.sensor_collector.collect_energy_data(
+                closing_period, target_date=day
+            )
+        except HistoricalDataUnavailableError as e:
+            logger.warning("Closing quarter for %s remains pending: %s", day, e)
+            return
+        # Energy comes from the recorder; the price stays the one the
+        # day was recorded with.
+        economic = EconomicData.from_energy_data(
+            energy,
+            original.economic.buy_price,
+            original.economic.sell_price,
+            energy.battery_charged * self.battery_settings.cycle_cost_per_kwh,
+        )
+        finalized = self.daily_view_store.finalize_period(
+            day,
+            replace(
+                original,
+                energy=energy,
+                economic=economic,
+                timestamp=time_utils.period_start(day, closing_period),
+                data_source="actual",
+                decision=DecisionData(
+                    strategic_intent=original.decision.strategic_intent,
+                    observed_intent=infer_intent_from_flows(
+                        energy.battery_net_change, energy
+                    ),
+                ),
+            ),
+        )
+        if not finalized:
+            logger.warning(
+                "Closing quarter for %s remains pending: the day could not be saved",
+                day,
+            )
+            return
+        logger.info("Closing quarter for %s finalized from the recorder", day)
 
     def _get_price_data(
         self, prepare_next_day: bool
@@ -4779,8 +4816,10 @@ class BatterySystemManager:
             self.daily_view_store.save_day(
                 replace(
                     view,
+                    # Only a predicted closing quarter carries the day's
+                    # price; a missing placeholder has none to finalize with.
                     finalization_pending=bool(
-                        view.periods and view.periods[-1].data_source != "actual"
+                        view.periods and view.periods[-1].data_source == "predicted"
                     ),
                 )
             )

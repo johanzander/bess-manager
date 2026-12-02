@@ -483,6 +483,13 @@ class SensorCollector:
 
         return energy_data
 
+    def discard_batch(self, target_date: date) -> None:
+        """Drop the cached recorder batch for a date so the next read re-fetches it."""
+        # pop, not del: the finalize job and the schedule update run on
+        # different scheduler threads and may both drop the same entry.
+        self._batch_cache.pop(target_date, None)
+        self._batch_cache_loaded_on.pop(target_date, None)
+
     def _ensure_batch_data_loaded(self, target_date) -> bool:
         """Ensure batch data is loaded for the target date.
 
@@ -505,16 +512,14 @@ class SensorCollector:
             # This ensures we have complete data for that day
             if target_date < today:
                 loaded_on = self._batch_cache_loaded_on.get(target_date)
-                if loaded_on != today or not self._batch_cache[target_date]:
+                if loaded_on != today or not self._batch_cache.get(target_date):
                     logger.info(
                         "Invalidating stale batch cache for %s (loaded on %s, today is %s)",
                         target_date.strftime("%Y-%m-%d"),
                         loaded_on.strftime("%Y-%m-%d") if loaded_on else "unknown",
                         today.strftime("%Y-%m-%d"),
                     )
-                    del self._batch_cache[target_date]
-                    if target_date in self._batch_cache_loaded_on:
-                        del self._batch_cache_loaded_on[target_date]
+                    self.discard_batch(target_date)
                 else:
                     return True
             else:
@@ -525,9 +530,7 @@ class SensorCollector:
                         "Invalidating empty batch cache for today %s",
                         target_date.strftime("%Y-%m-%d"),
                     )
-                    del self._batch_cache[target_date]
-                    if target_date in self._batch_cache_loaded_on:
-                        del self._batch_cache_loaded_on[target_date]
+                    self.discard_batch(target_date)
                 else:
                     return True
 
@@ -550,9 +553,9 @@ class SensorCollector:
                     "no history for these sensors in that range.",
                     target_date.strftime("%Y-%m-%d"),
                 )
-                # Cache the empty result so we don't retry the same failing
-                # query for every period in the backfill loop.  The quarterly
-                # scheduler will naturally re-fetch once the cache expires.
+                # The empty entry marks the failed load; the next request for
+                # this date sees it and queries the recorder again, so data
+                # the recorder ingests late is still picked up.
                 self._batch_cache[target_date] = {}
                 self._batch_cache_loaded_on[target_date] = today
                 return False
@@ -560,7 +563,7 @@ class SensorCollector:
             self._batch_cache_loaded_on[target_date] = today
             logger.info(
                 "Batch data loaded: %d periods for %s (loaded on %s)",
-                len(self._batch_cache[target_date]),
+                len(data),
                 target_date.strftime("%Y-%m-%d"),
                 today.strftime("%Y-%m-%d"),
             )
@@ -714,9 +717,11 @@ class SensorCollector:
                 period,
                 target_date.strftime("%Y-%m-%d"),
             )
-            # Delayed recorder ingestion must be re-fetched on the next retry.
-            self._batch_cache.pop(target_date, None)
-            self._batch_cache_loaded_on.pop(target_date, None)
+            # A completed day's recorder ingestion can lag; re-fetch it on the
+            # next retry. Today's batch is kept, so a gap in today's history
+            # does not re-fetch the whole day once per missing period.
+            if target_date < now.date():
+                self.discard_batch(target_date)
             return None
 
         logger.debug(

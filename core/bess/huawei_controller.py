@@ -242,13 +242,11 @@ class HuaweiController(InverterController):
         if controller.is_sensor_configured("battery_discharging_power_rate"):
             battery_max_w = controller.get_discharging_power_rate()
             if battery_max_w is None:
-                logger.warning(
-                    "Battery maximum discharging power has no state — forcible "
-                    "discharge not capped at it (%d W requested)",
-                    power_w,
+                return False, (
+                    "battery maximum discharging power has no state — forcible "
+                    f"discharge ({power_w} W) not sent"
                 )
-            else:
-                power_w = min(power_w, int(battery_max_w))
+            power_w = min(power_w, int(battery_max_w))
 
         quarter = time_utils.get_current_period_index()
         if self._forced_export == (quarter, power_w):

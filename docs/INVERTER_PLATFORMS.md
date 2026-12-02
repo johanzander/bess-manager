@@ -637,7 +637,8 @@ only covers the house; it does not sell stored energy. BATTERY_EXPORT is
 therefore realized with `huawei_solar.forcible_discharge` (which runs
 alongside the TOU working mode): once per export quarter BESS issues it at the
 plan's discharge power — capped at the battery's maximum discharging power
-register — for 16 minutes, one minute past the quarter so export doesn't
+register; if that register has no state the period fails rather than send an
+uncapped command — for 16 minutes, one minute past the quarter so export doesn't
 lapse between ticks. Re-applying the period within the quarter does not
 re-send it. When the plan leaves BATTERY_EXPORT, or discharge inhibit zeroes
 the rate, BESS calls `stop_forcible_charge`: straight away for a forced

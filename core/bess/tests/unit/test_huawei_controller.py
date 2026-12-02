@@ -1112,6 +1112,7 @@ class FakeForcibleBattery:
         self.mode = mode
         # The battery's own maximum-discharging-power register (W); None = unmapped.
         self.discharge_limit_w = discharge_limit_w
+        self.discharge_limit_w_readable = True
         self.discharge_power_w = 0
         self.duration_min = 0
         self.discharge_calls = 0
@@ -1125,7 +1126,7 @@ class FakeForcibleBattery:
         return False
 
     def get_discharging_power_rate(self) -> int | None:
-        return self.discharge_limit_w
+        return self.discharge_limit_w if self.discharge_limit_w_readable else None
 
     def get_huawei_forcible_mode(self) -> str:
         if not self.status_mapped:
@@ -1383,6 +1384,25 @@ class TestForcibleBatteryExport:
 
         assert success, error
         assert battery.stop_calls == 1
+
+    def test_unreadable_battery_maximum_fails_the_period_instead_of_exporting(
+        self, controller: HuaweiController
+    ) -> None:
+        """huawei_solar rejects a power above the battery's maximum, so an
+        uncapped call is a guess, not a fallback: the period fails visibly
+        and goes to retry (rules.md: no silent degradation)."""
+        controller.apply_intents(make_schedule_mock(export_day()[0]))
+        battery = FakeForcibleBattery(discharge_limit_w=2000)
+        battery.discharge_limit_w_readable = False
+
+        with wall_clock_in(72):
+            success, error = controller.apply_period(
+                battery, False, 100, True, strategic_intent="BATTERY_EXPORT"
+            )
+
+        assert not success
+        assert "maximum discharging power" in error
+        assert battery.discharge_calls == 0
 
     def test_export_power_is_capped_at_the_battery_maximum(
         self, controller: HuaweiController

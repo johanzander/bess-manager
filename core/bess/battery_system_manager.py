@@ -322,6 +322,11 @@ class BatterySystemManager:
         self._scheduler = None
 
         self._runtime_failure_tracker = RuntimeFailureTracker()
+        # ha_statistics load history derived from the lifetime counters, cached
+        # per [today-7, today) window: (window, stats, source_stats).
+        self._derived_load_history: (
+            tuple[tuple[datetime, datetime], list[dict], dict[str, list[dict]]] | None
+        ) = None
         self._health_recovery_tracker = HealthRecoveryTracker()
         self._health_failing_since: dict[str, datetime] = {}
         self._sustained_health_failures: set[str] = set()
@@ -1903,23 +1908,31 @@ class BatterySystemManager:
 
     def _fetch_load_consumption_stats(
         self, start_dt: datetime, end_dt: datetime
-    ) -> tuple[str, list[dict]]:
+    ) -> tuple[str, list[dict], dict[str, list[dict]]]:
         """Fetch hourly house-load 'change' statistics for [start_dt, end_dt).
 
-        Reads the mapped ``lifetime_load_consumption`` sensor when there is
-        one. Otherwise derives the history from the five lifetime counters
-        every platform maps (``LOAD_BALANCE_COUNTERS``), whose recorder
-        history already exists — so the strategy needs neither an extra
-        helper sensor nor days of fresh history on platforms without a load
-        register (Huawei without EMMA, SolaX native).
+        Reads the mapped ``lifetime_load_consumption`` sensor when it has
+        history. Otherwise — unmapped, or mapped but without history yet —
+        derives the history from the five lifetime counters every platform
+        maps (``LOAD_BALANCE_COUNTERS``), whose recorder history already
+        exists. That matches ``get_load_consumption_lifetime``, which derives
+        when the sensor is absent or unreadable.
+
+        The derived history is cached per window: the window is
+        [today-7, today), fixed for the whole day, and the side-by-side
+        comparison fetches it on every prediction run even for users on
+        another strategy.
 
         Returns:
-            (statistic_id, stats) — statistic_id is the load sensor's, or
-            ``DERIVED_LOAD_STATISTIC_ID`` for the derived history.
+            (statistic_id, stats, source_stats) — statistic_id is the load
+            sensor's, or ``DERIVED_LOAD_STATISTIC_ID`` for the derived
+            history. source_stats maps each counter's recorder statistic_id
+            to its raw entries when derived ({} when read from the sensor),
+            so a debug export can let a replay derive the history again.
 
         Raises:
-            HAStatisticsUnavailableError: no load sensor and a counter is
-                unmapped, or the source has no statistics in the window.
+            HAStatisticsUnavailableError: no load sensor history and a counter
+                is unmapped, or a counter has no statistics in the window.
         """
         controller = self.controller
         if controller.is_sensor_configured("lifetime_load_consumption"):
@@ -1929,12 +1942,22 @@ class BatterySystemManager:
             statistic_id, stats = self._fetch_recorder_change_stats(
                 target_sensor, start_dt, end_dt
             )
-            if not stats:
-                raise HAStatisticsUnavailableError(
-                    f"No statistics data returned for {target_sensor} "
-                    f"(statistic_id: {statistic_id}) in the past 7 days"
-                )
-            return statistic_id, stats
+            if stats:
+                return statistic_id, stats, {}
+            logger.warning(
+                "No statistics data for %s (statistic_id: %s) in the past 7 "
+                "days — deriving the load history from the lifetime counters",
+                target_sensor,
+                statistic_id,
+            )
+
+        window = (start_dt, end_dt)
+        if (
+            self._derived_load_history is not None
+            and self._derived_load_history[0] == window
+        ):
+            _, stats, source_stats = self._derived_load_history
+            return DERIVED_LOAD_STATISTIC_ID, stats, source_stats
 
         unmapped = [
             key
@@ -1949,6 +1972,7 @@ class BatterySystemManager:
             )
 
         counter_stats: dict[str, list[dict]] = {}
+        source_stats: dict[str, list[dict]] = {}
         for key in LOAD_BALANCE_COUNTERS:
             entity_id, _ = controller._resolve_entity_id(key)
             statistic_id, stats = self._fetch_recorder_change_stats(
@@ -1960,6 +1984,7 @@ class BatterySystemManager:
                     f"for {key} ({statistic_id}) in the past 7 days"
                 )
             counter_stats[key] = stats
+            source_stats[statistic_id] = stats
 
         stats, incomplete_hours, clamped_hours = derive_load_consumption_stats(
             counter_stats
@@ -1967,7 +1992,7 @@ class BatterySystemManager:
         if incomplete_hours or clamped_hours:
             logger.warning(
                 "Derived load history: %d hour(s) skipped (missing from a "
-                "counter), %d hour(s) clamped to 0 (negative balance), "
+                "counter), %d negative hour(s) carried into the hour before, "
                 "%d hour(s) used",
                 incomplete_hours,
                 clamped_hours,
@@ -1978,9 +2003,12 @@ class BatterySystemManager:
                 "Cannot derive load history: the lifetime counters share no "
                 "hour of statistics in the past 7 days"
             )
-        return DERIVED_LOAD_STATISTIC_ID, stats
+        self._derived_load_history = (window, stats, source_stats)
+        return DERIVED_LOAD_STATISTIC_ID, stats, source_stats
 
-    def _fetch_ha_statistics_raw(self) -> tuple[str, list[dict]]:
+    def _fetch_ha_statistics_raw(
+        self,
+    ) -> tuple[str, list[dict], dict[str, list[dict]]]:
         """Resolve the load-consumption statistic_id and fetch its raw 7-day stats.
 
         Shared by _get_ha_statistics_forecast (which reduces this to a
@@ -1993,10 +2021,11 @@ class BatterySystemManager:
         what the forecast actually uses (issue #706).
 
         Returns:
-            (statistic_id, stats) — stats is the raw HA Recorder
-            list of {"start": ..., "change": ...} entries, residual of any
-            configured managed loads. When the load history is derived from
-            the lifetime counters, statistic_id names that derivation.
+            (statistic_id, stats, source_stats) — stats is the raw HA
+            Recorder list of {"start": ..., "change": ...} entries, residual
+            of any configured managed loads. When the load history is derived
+            from the lifetime counters, statistic_id names that derivation and
+            source_stats holds the counters' raw entries (else {}).
 
         Raises:
             HAStatisticsUnavailableError: no load history can be read — see
@@ -2013,7 +2042,9 @@ class BatterySystemManager:
         start_dt = datetime.combine(start_date, time(0, 0), tzinfo=tz)
         end_dt = datetime.combine(today_date, time(0, 0), tzinfo=tz)
 
-        statistic_id, stats = self._fetch_load_consumption_stats(start_dt, end_dt)
+        statistic_id, stats, source_stats = self._fetch_load_consumption_stats(
+            start_dt, end_dt
+        )
 
         managed_load_sensors = self.home_settings.managed_load_sensors
         if managed_load_sensors:
@@ -2040,7 +2071,7 @@ class BatterySystemManager:
                     statistic_id,
                 )
 
-        return statistic_id, stats
+        return statistic_id, stats, source_stats
 
     def get_ha_statistics_for_debug_export(self) -> dict | None:
         """Best-effort raw HA Recorder statistics, for the debug export.
@@ -2055,10 +2086,14 @@ class BatterySystemManager:
         if self._controller is None:
             return None
         try:
-            statistic_id, stats = self._fetch_ha_statistics_raw()
+            statistic_id, stats, source_stats = self._fetch_ha_statistics_raw()
         except (HAStatisticsUnavailableError, ManagedLoadsError):
             return None
-        return {"statistic_id": statistic_id, "stats": stats}
+        export: dict = {"statistic_id": statistic_id, "stats": stats}
+        if source_stats:
+            # A replay derives the history again from these counters (#941).
+            export["source_stats"] = source_stats
+        return export
 
     def get_consumption_overlay_for_debug_export(self) -> dict:
         """Declared overlay blocks beside the managed loads' measured energy (#863).
@@ -2116,7 +2151,7 @@ class BatterySystemManager:
         (morning/evening peaks, overnight baseline).
         """
 
-        target_sensor, stats = self._fetch_ha_statistics_raw()
+        target_sensor, stats, _ = self._fetch_ha_statistics_raw()
 
         quarterly_profile, hours_with_data = ha_statistics_quarterly_profile(
             stats, time_utils.TIMEZONE

@@ -593,9 +593,10 @@ test.describe('Setup Wizard — undetected inverter platform', () => {
 
   // #730: Huawei (EMMA) and Solis both expose a native lifetime
   // load-consumption entity, but the wizard's platform definitions offered no
-  // field to map it — so their users could never enable the HA Statistics
-  // consumption strategy, which needs a Recorder-tracked lifetime-consumption
-  // sensor. The Lifetime Energy group must now render the field for both.
+  // field to map it. HA Statistics no longer requires that sensor (it derives
+  // the history from the lifetime counters, #940), but a mapped whole-home
+  // meter is still read in preference, so the Lifetime Energy group must
+  // render the field for both.
   test('Huawei Lifetime Energy group includes a load-consumption field', async ({
     page,
   }) => {

@@ -84,29 +84,39 @@ def derive_load_consumption_stats(
 
     Returns:
         ``(stats, incomplete_hours, clamped_hours)``. ``stats`` holds one
-        ``{"start", "change"}`` entry per hour that every counter reported.
-        An hour missing from any counter is left out and counted in
+        ``{"start", "change"}`` entry per hour that every counter reported,
+        in chronological order. An hour missing from any counter — including
+        a row without a ``change`` value — is left out and counted in
         ``incomplete_hours``: deriving it from the rest would drop a whole
-        term of the balance. A negative hourly balance is floored at 0.0 and
-        counted in ``clamped_hours`` — counters that update at different
-        moments can shift a little energy across an hour boundary, and a
-        negative load would corrupt the profile.
+        term of the balance.
+
+        Counters that update at different moments shift energy across an
+        hour boundary, leaving one hour too high and the next negative by
+        about the same amount. A negative hour is set to 0.0 and its deficit
+        is taken from the immediately preceding hour (itself floored at 0),
+        so the total is preserved instead of the high hour staying inflated.
+        Each such hour is counted in ``clamped_hours``.
     """
-    changes_by_counter = {
-        key: {entry["start"]: entry["change"] for entry in counter_stats[key]}
-        for key in LOAD_BALANCE_COUNTERS
-    }
-    all_starts: list = []
-    seen: set = set()
+    changes_by_counter: dict[str, dict] = {}
     for key in LOAD_BALANCE_COUNTERS:
-        for entry in counter_stats[key]:
-            if entry["start"] not in seen:
-                seen.add(entry["start"])
-                all_starts.append(entry["start"])
+        changes_by_counter[key] = {
+            entry["start"]: entry["change"]
+            for entry in counter_stats[key]
+            if entry.get("start") is not None and entry.get("change") is not None
+        }
+    all_starts = sorted(
+        {
+            entry["start"]
+            for key in LOAD_BALANCE_COUNTERS
+            for entry in counter_stats[key]
+            if entry.get("start") is not None
+        }
+    )
 
     stats: list[dict] = []
     incomplete_hours = 0
     clamped_hours = 0
+    previous_start = None
     for start in all_starts:
         changes: dict[str, float] = {}
         for key, arg in LOAD_BALANCE_COUNTERS.items():
@@ -115,10 +125,14 @@ def derive_load_consumption_stats(
                 changes[arg] = change
         if len(changes) < len(LOAD_BALANCE_COUNTERS):
             incomplete_hours += 1
+            previous_start = start
             continue
         load = derive_load_consumption(**changes)
         if load < 0:
             clamped_hours += 1
+            if stats and stats[-1]["start"] == previous_start:
+                stats[-1]["change"] = max(0.0, stats[-1]["change"] + load)
             load = 0.0
         stats.append({"start": start, "change": load})
+        previous_start = start
     return stats, incomplete_hours, clamped_hours

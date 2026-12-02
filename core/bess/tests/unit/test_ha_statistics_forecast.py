@@ -1,6 +1,7 @@
 """Tests for HA Statistics-based consumption forecast."""
 
 from datetime import datetime, timedelta
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -9,6 +10,7 @@ from core.bess.battery_system_manager import (
     BatterySystemManager,
     ha_statistics_quarterly_profile,
 )
+from core.bess.energy_balance import LOAD_BALANCE_COUNTERS
 from core.bess.exceptions import HAStatisticsUnavailableError, ManagedLoadsError
 from core.bess.runtime_failure_tracker import RuntimeFailureTracker
 from core.bess.settings import BatterySettings, HomeSettings
@@ -63,6 +65,7 @@ def _create_manager_with_stats(
     manager.home_settings = home_settings
     manager.battery_settings = battery_settings
     manager._runtime_failure_tracker = RuntimeFailureTracker()
+    manager._derived_load_history = None
 
     return manager
 
@@ -616,3 +619,101 @@ class TestDerivedLoadHistory:
 
         assert result[2 * 4] == pytest.approx(0.0)
         assert result[3 * 4] == pytest.approx(0.25)
+
+
+class TestDerivedLoadHistoryReviewFindings:
+    """Review findings on #941."""
+
+    def test_debug_export_carries_each_counters_raw_stats(self) -> None:
+        """A replay derives the history again from the five counters, so the
+        export must hold their raw stats, not only the derived result (#941)."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        manager = _create_manager_without_load_sensor(stats)
+
+        with patch("core.bess.battery_system_manager.time_utils") as mock_tu:
+            mock_tu.today.return_value = datetime(2026, 5, 12, tzinfo=TIMEZONE).date()
+            mock_tu.TIMEZONE = TIMEZONE
+            export = manager.get_ha_statistics_for_debug_export()
+
+        assert export is not None
+        assert set(export["source_stats"]) == set(_COUNTER_ENTITIES.values())
+        assert export["source_stats"]["sensor.pv_total"] == stats["sensor.pv_total"]
+
+    def test_derived_history_is_fetched_once_per_day(self) -> None:
+        """The window is [today-7, today), fixed for the whole day, so the five
+        counters need not be re-queried on every prediction fetch — users on
+        another strategy pay for it through the side-by-side comparison (#941)."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        manager = _create_manager_without_load_sensor(stats)
+        controller = manager._controller
+        queries: list[list[str]] = []
+        original = controller.get_statistics_during_period
+
+        def counting(statistic_ids: list[str], *args: Any, **kwargs: Any) -> dict:
+            queries.append(statistic_ids)
+            return original(statistic_ids, *args, **kwargs)
+
+        controller.get_statistics_during_period = counting  # type: ignore[method-assign]
+
+        _run_forecast(manager)
+        _run_forecast(manager)
+
+        assert len(queries) == len(LOAD_BALANCE_COUNTERS)
+
+    def test_mapped_load_sensor_without_history_falls_through_to_derived(
+        self,
+    ) -> None:
+        """A just-mapped load sensor has no recorder history yet; the counters
+        do. Same rule as the lifetime reading, which derives when the sensor
+        is absent or unreadable (#941)."""
+        stats = _counter_stats(
+            solar=[0.0] * 24,
+            grid_import=[2.0] * 24,
+            grid_export=[0.0] * 24,
+            charged=[0.0] * 24,
+            discharged=[0.0] * 24,
+        )
+        manager = _create_manager_without_load_sensor(
+            stats,
+            sensors={
+                **_COUNTER_ENTITIES,
+                "lifetime_load_consumption": "sensor.new_load_energy_total",
+            },
+        )
+
+        result = _run_forecast(manager)
+
+        assert all(v == pytest.approx(0.5) for v in result)
+
+    def test_energy_shifted_across_an_hour_boundary_keeps_the_daily_total(
+        self,
+    ) -> None:
+        """3 kWh charged from the grid just before 02:00: the import lands in
+        hour 1, the charge in hour 2. Flooring hour 2 at 0 alone would leave
+        hour 1 overstated; carrying the deficit back keeps the total (#941)."""
+        grid_import = [1.0] * 24
+        grid_import[1] += 3.0
+        stats = _counter_stats(
+            solar=[0.0] * 24,
+            grid_import=grid_import,
+            grid_export=[0.0] * 24,
+            charged=[3.0 if h == 2 else 0.0 for h in range(24)],
+            discharged=[0.0] * 24,
+        )
+        manager = _create_manager_without_load_sensor(stats)
+
+        result = _run_forecast(manager)
+
+        assert sum(result) == pytest.approx(24 * 1.0)
+        assert all(v >= 0.0 for v in result)
+
+    def test_recorder_row_without_change_is_an_absent_hour(self) -> None:
+        """A {start, sum}-only row (e.g. after a statistics repair) must not
+        crash the derivation outside the strategy's fallback (#941)."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        del stats["sensor.pv_total"][5]["change"]
+        manager = _create_manager_without_load_sensor(stats)
+
+        result = _run_forecast(manager)
+
+        assert len(result) == 96

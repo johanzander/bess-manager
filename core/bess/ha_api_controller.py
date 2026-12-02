@@ -12,7 +12,7 @@ import time
 import urllib.parse
 from datetime import datetime
 from functools import partial
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import requests
 import websocket
@@ -23,6 +23,7 @@ from .energy_balance import derive_load_consumption
 from .exceptions import (
     CalendarWindowError,
     ConsumptionOverlayError,
+    HAWritesPausedError,
     PeakShavingSensorError,
     SystemConfigurationError,
 )
@@ -195,6 +196,9 @@ class HomeAssistantAPIController:
         }
         self.max_attempts = 4
         self.retry_base_delay = 2  # seconds (exponential backoff: 2, 4, 8)
+        # Write pause after an unanswered write (#937): 0 = not paused.
+        self._write_pause_s = 0
+        self._writes_paused_until = 0.0  # time.monotonic()
         self.test_mode = False
 
         self._settings_store = settings_store or SettingsStore()
@@ -1261,6 +1265,7 @@ class HomeAssistantAPIController:
         context: dict | None = None,
         optional: bool = False,
         suppress_retry_warnings: bool = False,
+        retry_on_read_timeout: bool = True,
         **kwargs,
     ):
         """Make an API request to Home Assistant with retry logic.
@@ -1278,6 +1283,10 @@ class HomeAssistantAPIController:
                 provider has published data — an expected daily condition, not
                 an error): retry/failure logging is downgraded to debug/info and
                 no runtime failure is recorded
+            retry_on_read_timeout: If False, a read timeout ends the request
+                at once instead of retrying. For writes: HA received the call
+                and is still executing it, so re-sending adds a second call on
+                top of the stuck one (#937)
             **kwargs: Additional arguments for requests
 
         Returns:
@@ -1326,7 +1335,10 @@ class HomeAssistantAPIController:
                         )
                     raise  # Fail immediately on 404
 
-                if attempt < self.max_attempts - 1:  # Not the last attempt
+                retryable = retry_on_read_timeout or not isinstance(
+                    e, requests.ReadTimeout
+                )
+                if retryable and attempt < self.max_attempts - 1:
                     delay = self.retry_base_delay * (2**attempt)
                     log_fn = logger.debug if suppress_retry_warnings else logger.warning
                     log_fn(
@@ -1474,15 +1486,25 @@ class HomeAssistantAPIController:
         )
         operation = operation or f"Call {service_domain}.{service_name}"
 
-        result = self._api_request(
-            "post",
-            path,
-            operation=operation,
-            category=resolved_category,
-            context=context,
-            suppress_retry_warnings=suppress_retry_warnings,
-            json=json_data,
-        )
+        if is_safe_read:
+            result = self._api_request(
+                "post",
+                path,
+                operation=operation,
+                category=resolved_category,
+                context=context,
+                suppress_retry_warnings=suppress_retry_warnings,
+                json=json_data,
+            )
+        else:
+            result = self._paced_write(
+                path,
+                operation=operation,
+                category=resolved_category,
+                context=context,
+                suppress_retry_warnings=suppress_retry_warnings,
+                json=json_data,
+            )
 
         # #886: every write to the inverter, on every platform, passes through
         # here, so this is the one place a write is recorded. The compact debug
@@ -1503,6 +1525,52 @@ class HomeAssistantAPIController:
                 resolved_category, context.get("entity_id")
             )
 
+        return result
+
+    # A write HA does not answer is still running inside HA (it does not cancel
+    # a service call when the client gives up), and with an integration that
+    # has no timeout of its own it never finishes. Each further write would
+    # stack another stuck call, so writes pause, doubling per consecutive
+    # unanswered write up to the cap (#937).
+    _WRITE_PAUSE_INITIAL_S: ClassVar[int] = 60
+    _WRITE_PAUSE_MAX_S: ClassVar[int] = 480
+
+    def _paced_write(self, path: str, **request_kwargs: Any) -> Any:
+        """POST a write unless writes are paused; pause after an unanswered one.
+
+        Raises:
+            HAWritesPausedError: A pause is in effect; HA was not contacted.
+            requests.RequestException: The write failed (a read timeout is not
+                retried, and arms or extends the pause).
+        """
+        remaining = self._writes_paused_until - time.monotonic()
+        if remaining > 0:
+            raise HAWritesPausedError(
+                f"Writes paused for another {remaining:.0f} s: an earlier write "
+                "got no answer from Home Assistant, which may still be "
+                "executing it"
+            )
+
+        try:
+            result = self._api_request(
+                "post", path, retry_on_read_timeout=False, **request_kwargs
+            )
+        except requests.ReadTimeout:
+            self._write_pause_s = min(
+                max(self._WRITE_PAUSE_INITIAL_S, self._write_pause_s * 2),
+                self._WRITE_PAUSE_MAX_S,
+            )
+            self._writes_paused_until = time.monotonic() + self._write_pause_s
+            logger.warning(
+                "Home Assistant did not answer a write within the timeout; "
+                "pausing writes for %d s so they do not pile up behind it",
+                self._write_pause_s,
+            )
+            raise
+
+        if self._write_pause_s:
+            logger.info("Home Assistant answered a write; write pause cleared")
+            self._write_pause_s = 0
         return result
 
     def _get_raw_state(self, sensor_name: str) -> str | None:

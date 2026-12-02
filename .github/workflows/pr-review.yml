@@ -20,13 +20,49 @@ on:
     types: [created]
 
 jobs:
-  review:
-    name: Review PR
+  # Fork PRs are not reviewed here. The review job runs with the Anthropic key
+  # and bot credentials while reading the diff, so a diff from a fork — code
+  # nobody with write access authored — could prompt-inject the reviewer into
+  # leaking them. Contributors are never given those secrets, so this stays a
+  # refusal rather than a hardened path. Before this job, a fork PR's run ended
+  # green with nothing posted (PR #931 waited days on two such runs); now it
+  # says so on the PR. This job uses only GITHUB_TOKEN and never checks out
+  # the PR.
+  fork-check:
+    name: Check PR source
     if: |
       (github.event.comment.user.login == github.repository_owner ||
        github.event.comment.user.login == 'bess-agent') &&
       github.event.issue.pull_request != null &&
       contains(github.event.comment.body, '@claude-bot')
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    outputs:
+      fork: ${{ steps.source.outputs.fork }}
+    steps:
+      - name: Is the PR from a fork?
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number }}
+        run: |
+          fork=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json isCrossRepository --jq .isCrossRepository)
+          echo "fork=$fork" >> "$GITHUB_OUTPUT"
+
+      - name: Say the bot does not review fork PRs
+        if: steps.source.outputs.fork == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number }}
+        run: |
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body \
+            "This PR comes from a fork, so \`@claude-bot\` does not review it: the review bot runs with repository secrets, which are never exposed to fork code. Review it locally instead (\`/code-review $PR\`)."
+
+  review:
+    name: Review PR
+    needs: fork-check
+    if: needs.fork-check.outputs.fork == 'false'
     runs-on: ubuntu-latest
     permissions:
       contents: read

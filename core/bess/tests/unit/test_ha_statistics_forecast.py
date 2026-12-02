@@ -846,3 +846,62 @@ class TestDerivedLoadHistoryReReview:
         assert result[1 * 4] == pytest.approx(0.0)
         assert result[2 * 4] == pytest.approx(0.5)
         assert sum(result) == pytest.approx(24 * 1.0)
+
+    def test_load_sensor_warning_clears_when_the_sensor_is_unmapped(self) -> None:
+        """Unmapping the unusable sensor — what the warning suggests — must
+        clear it; the derived history is then the intended source (#941)."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        manager = _create_manager_without_load_sensor(
+            stats,
+            sensors={
+                **_COUNTER_ENTITIES,
+                "lifetime_load_consumption": "sensor.typo_energy_total",
+            },
+        )
+        _run_forecast(manager)
+
+        remap(manager, lifetime_load_consumption=None)
+        _run_forecast(manager)
+
+        assert not manager._runtime_failure_tracker.has_active_failure(
+            "HA_STATISTICS_LOAD_SENSOR"
+        )
+
+    def test_load_sensor_warning_clears_when_the_strategy_changes(self) -> None:
+        """On another strategy the sensor's recorder history does not matter;
+        the side-by-side comparison still reaches here and must clear it."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        manager = _create_manager_without_load_sensor(
+            stats,
+            sensors={
+                **_COUNTER_ENTITIES,
+                "lifetime_load_consumption": "sensor.typo_energy_total",
+            },
+        )
+        _run_forecast(manager)
+
+        manager.home_settings.consumption_strategy = "fixed"
+        _run_forecast(manager)
+
+        assert not manager._runtime_failure_tracker.has_active_failure(
+            "HA_STATISTICS_LOAD_SENSOR"
+        )
+
+    def test_unusable_load_sensor_is_logged_at_error(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """rules.md: continuing on a fallback requires the failure to reach the
+        tracker and be logged at ERROR."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        manager = _create_manager_without_load_sensor(
+            stats,
+            sensors={
+                **_COUNTER_ENTITIES,
+                "lifetime_load_consumption": "sensor.typo_energy_total",
+            },
+        )
+
+        with caplog.at_level("ERROR", logger="core.bess.battery_system_manager"):
+            _run_forecast(manager)
+
+        assert any("sensor.typo_energy_total" in r.message for r in caplog.records)

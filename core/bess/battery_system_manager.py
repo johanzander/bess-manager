@@ -1973,12 +1973,11 @@ class BatterySystemManager:
                 f"{statistic_id}) has only {hours_with_data}/24 hours of "
                 f"recorder history in the past 7 days"
             )
-            logger.warning(
-                "ha_statistics: %s — deriving the load history from the "
-                "lifetime counters",
-                load_sensor_problem,
-            )
             self._report_unusable_load_sensor(load_sensor_problem)
+        else:
+            self._runtime_failure_tracker.dismiss_by_category(
+                "HA_STATISTICS_LOAD_SENSOR"
+            )
 
         unmapped = [
             key
@@ -2050,14 +2049,30 @@ class BatterySystemManager:
         return DERIVED_LOAD_STATISTIC_ID, stats, source_stats
 
     def _report_unusable_load_sensor(self, problem: str) -> None:
-        """Show a mapped load sensor ha_statistics can't use on the dashboard.
+        """Report a mapped load sensor ha_statistics can't use.
 
-        Only when ha_statistics is the active strategy: the side-by-side
-        comparison also reaches here for users on another strategy, for whom
-        the sensor's recorder history does not matter.
+        Only when ha_statistics is the active strategy is this a failure: it
+        is logged at ERROR and shown on the dashboard, as continuing on the
+        derived history requires (rules.md). The side-by-side comparison also
+        reaches here for users on another strategy, for whom the sensor's
+        recorder history does not matter — there it is logged and any earlier
+        report is cleared.
         """
         if self.home_settings.consumption_strategy != "ha_statistics":
+            logger.info(
+                "ha_statistics comparison: %s — deriving the load history from "
+                "the lifetime counters",
+                problem,
+            )
+            self._runtime_failure_tracker.dismiss_by_category(
+                "HA_STATISTICS_LOAD_SENSOR"
+            )
             return
+        logger.error(
+            "ha_statistics: %s — deriving the load history from the lifetime "
+            "counters",
+            problem,
+        )
         if self._runtime_failure_tracker.has_active_failure(
             "HA_STATISTICS_LOAD_SENSOR"
         ):

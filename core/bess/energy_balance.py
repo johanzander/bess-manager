@@ -9,6 +9,8 @@ omitted the battery terms entirely and reported load plus net battery charge
 (issue #528). One definition, two callers, so they cannot drift again.
 """
 
+from datetime import UTC, datetime, timedelta
+
 
 def derive_load_consumption(
     *,
@@ -71,6 +73,18 @@ LOAD_BALANCE_COUNTERS: dict[str, str] = {
 }
 
 
+def statistic_start(start: object) -> datetime:
+    """The start of an HA Recorder statistics row as an aware datetime.
+
+    HA returns millisecond epoch numbers (seconds in older versions) or ISO
+    strings. Raises ValueError, TypeError or OverflowError on anything else.
+    """
+    if isinstance(start, (int, float)):
+        seconds = start / 1000 if start > 1e12 else start
+        return datetime.fromtimestamp(seconds, tz=UTC)
+    return datetime.fromisoformat(str(start))
+
+
 def derive_load_consumption_stats(
     counter_stats: dict[str, list[dict]],
 ) -> tuple[list[dict], int, int]:
@@ -91,11 +105,11 @@ def derive_load_consumption_stats(
         term of the balance.
 
         Counters that update at different moments shift energy across an
-        hour boundary, leaving one hour too high and the next negative by
-        about the same amount. A negative hour is set to 0.0 and its deficit
-        is taken from the immediately preceding hour (itself floored at 0),
-        so the total is preserved instead of the high hour staying inflated.
-        Each such hour is counted in ``clamped_hours``.
+        hour boundary, leaving one hour too high and an adjacent one negative
+        by about the same amount. A negative hour is set to 0.0 and its
+        deficit is taken from the higher of its neighbours exactly one hour
+        before or after (floored at 0), so the total is preserved. Each such
+        hour is counted in ``clamped_hours``.
     """
     changes_by_counter: dict[str, dict] = {}
     for key in LOAD_BALANCE_COUNTERS:
@@ -104,19 +118,15 @@ def derive_load_consumption_stats(
             for entry in counter_stats[key]
             if entry.get("start") is not None and entry.get("change") is not None
         }
-    all_starts = sorted(
-        {
-            entry["start"]
-            for key in LOAD_BALANCE_COUNTERS
-            for entry in counter_stats[key]
-            if entry.get("start") is not None
-        }
-    )
+    all_starts = {
+        entry["start"]
+        for key in LOAD_BALANCE_COUNTERS
+        for entry in counter_stats[key]
+        if entry.get("start") is not None
+    }
 
-    stats: list[dict] = []
+    hours: list[tuple[datetime, object, float]] = []
     incomplete_hours = 0
-    clamped_hours = 0
-    previous_start = None
     for start in all_starts:
         changes: dict[str, float] = {}
         for key, arg in LOAD_BALANCE_COUNTERS.items():
@@ -125,14 +135,27 @@ def derive_load_consumption_stats(
                 changes[arg] = change
         if len(changes) < len(LOAD_BALANCE_COUNTERS):
             incomplete_hours += 1
-            previous_start = start
             continue
-        load = derive_load_consumption(**changes)
-        if load < 0:
-            clamped_hours += 1
-            if stats and stats[-1]["start"] == previous_start:
-                stats[-1]["change"] = max(0.0, stats[-1]["change"] + load)
-            load = 0.0
-        stats.append({"start": start, "change": load})
-        previous_start = start
+        hours.append(
+            (statistic_start(start), start, derive_load_consumption(**changes))
+        )
+    hours.sort(key=lambda hour: hour[0])
+
+    loads = {when: load for when, _, load in hours}
+    clamped_hours = 0
+    for when, _, _ in hours:
+        if loads[when] >= 0:
+            continue
+        clamped_hours += 1
+        neighbours = [
+            n
+            for n in (when - timedelta(hours=1), when + timedelta(hours=1))
+            if n in loads
+        ]
+        if neighbours:
+            high = max(neighbours, key=lambda n: loads[n])
+            loads[high] = max(0.0, loads[high] + loads[when])
+        loads[when] = 0.0
+
+    stats = [{"start": start, "change": loads[when]} for when, start, _ in hours]
     return stats, incomplete_hours, clamped_hours

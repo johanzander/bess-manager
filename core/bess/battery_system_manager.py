@@ -28,7 +28,11 @@ from .dp_battery_algorithm import (
     print_optimization_results,
 )
 from .dp_schedule import DPSchedule
-from .energy_balance import LOAD_BALANCE_COUNTERS, derive_load_consumption_stats
+from .energy_balance import (
+    LOAD_BALANCE_COUNTERS,
+    derive_load_consumption_stats,
+    statistic_start,
+)
 from .entsoe_source import EntsoeSource
 from .exceptions import (
     ConsumptionOverlayError,
@@ -110,6 +114,10 @@ _POWER_DOWN_OCTOPOINTS_LOOKBACK_DAYS = 14
 # Stands in for a recorder statistic_id when the ha_statistics load history is
 # derived from the lifetime counters, so logs and the debug export say so.
 DERIVED_LOAD_STATISTIC_ID = "derived:lifetime_energy_balance"
+
+# Hours of the day that must carry data for the ha_statistics profile to be
+# used; fewer, and the forecast falls back to the fixed profile.
+HA_STATISTICS_MIN_HOURS = 12
 
 
 def ha_statistics_quarterly_profile(
@@ -323,9 +331,15 @@ class BatterySystemManager:
 
         self._runtime_failure_tracker = RuntimeFailureTracker()
         # ha_statistics load history derived from the lifetime counters, cached
-        # per [today-7, today) window: (window, stats, source_stats).
+        # per [today-7, today) window and counter entities:
+        # ((start, end, entity_ids), stats, source_stats).
         self._derived_load_history: (
-            tuple[tuple[datetime, datetime], list[dict], dict[str, list[dict]]] | None
+            tuple[
+                tuple[datetime, datetime, tuple[str, ...]],
+                list[dict],
+                dict[str, list[dict]],
+            ]
+            | None
         ) = None
         self._health_recovery_tracker = HealthRecoveryTracker()
         self._health_failing_since: dict[str, datetime] = {}
@@ -1912,16 +1926,19 @@ class BatterySystemManager:
         """Fetch hourly house-load 'change' statistics for [start_dt, end_dt).
 
         Reads the mapped ``lifetime_load_consumption`` sensor when it has
-        history. Otherwise — unmapped, or mapped but without history yet —
+        history for at least ``HA_STATISTICS_MIN_HOURS`` hours of the day.
+        Otherwise — unmapped, or mapped with too little history (newly mapped,
+        or misconfigured; the latter is reported on the dashboard) —
         derives the history from the five lifetime counters every platform
         maps (``LOAD_BALANCE_COUNTERS``), whose recorder history already
         exists. That matches ``get_load_consumption_lifetime``, which derives
         when the sensor is absent or unreadable.
 
-        The derived history is cached per window: the window is
-        [today-7, today), fixed for the whole day, and the side-by-side
-        comparison fetches it on every prediction run even for users on
-        another strategy.
+        The derived history is cached per window and counter entities: the
+        window is [today-7, today), fixed for the whole day, and the
+        side-by-side comparison fetches it on every prediction run even for
+        users on another strategy. A window missing its last hour (fetched
+        before HA compiled it) is not cached.
 
         Returns:
             (statistic_id, stats, source_stats) — statistic_id is the load
@@ -1935,6 +1952,7 @@ class BatterySystemManager:
                 is unmapped, or a counter has no statistics in the window.
         """
         controller = self.controller
+        load_sensor_problem = ""
         if controller.is_sensor_configured("lifetime_load_consumption"):
             target_sensor, _ = controller._resolve_entity_id(
                 "lifetime_load_consumption"
@@ -1942,22 +1960,25 @@ class BatterySystemManager:
             statistic_id, stats = self._fetch_recorder_change_stats(
                 target_sensor, start_dt, end_dt
             )
-            if stats:
-                return statistic_id, stats, {}
-            logger.warning(
-                "No statistics data for %s (statistic_id: %s) in the past 7 "
-                "days — deriving the load history from the lifetime counters",
-                target_sensor,
-                statistic_id,
+            _, hours_with_data = ha_statistics_quarterly_profile(
+                stats, time_utils.TIMEZONE
             )
-
-        window = (start_dt, end_dt)
-        if (
-            self._derived_load_history is not None
-            and self._derived_load_history[0] == window
-        ):
-            _, cached_stats, cached_source = self._derived_load_history
-            return DERIVED_LOAD_STATISTIC_ID, cached_stats, cached_source
+            if hours_with_data >= HA_STATISTICS_MIN_HOURS:
+                self._runtime_failure_tracker.dismiss_by_category(
+                    "HA_STATISTICS_LOAD_SENSOR"
+                )
+                return statistic_id, stats, {}
+            load_sensor_problem = (
+                f"the mapped load sensor {target_sensor} (statistic_id: "
+                f"{statistic_id}) has only {hours_with_data}/24 hours of "
+                f"recorder history in the past 7 days"
+            )
+            logger.warning(
+                "ha_statistics: %s — deriving the load history from the "
+                "lifetime counters",
+                load_sensor_problem,
+            )
+            self._report_unusable_load_sensor(load_sensor_problem)
 
         unmapped = [
             key
@@ -1965,23 +1986,41 @@ class BatterySystemManager:
             if not controller.is_sensor_configured(key)
         ]
         if unmapped:
-            raise HAStatisticsUnavailableError(
-                "ha_statistics needs either the 'lifetime_load_consumption' "
-                "sensor or all five lifetime counters to derive it from; "
-                f"unmapped: {', '.join(unmapped)}"
+            needed = (
+                f"{load_sensor_problem}, and all five lifetime counters are "
+                f"needed to derive it"
+                if load_sensor_problem
+                else (
+                    "ha_statistics needs either the 'lifetime_load_consumption' "
+                    "sensor or all five lifetime counters to derive it from"
+                )
             )
+            raise HAStatisticsUnavailableError(
+                f"{needed}; unmapped: {', '.join(unmapped)}"
+            )
+
+        entity_ids = {
+            key: controller._resolve_entity_id(key)[0] for key in LOAD_BALANCE_COUNTERS
+        }
+        cache_key = (start_dt, end_dt, tuple(entity_ids.values()))
+        if (
+            self._derived_load_history is not None
+            and self._derived_load_history[0] == cache_key
+        ):
+            _, cached_stats, cached_source = self._derived_load_history
+            return DERIVED_LOAD_STATISTIC_ID, cached_stats, cached_source
 
         counter_stats: dict[str, list[dict]] = {}
         source_stats: dict[str, list[dict]] = {}
-        for key in LOAD_BALANCE_COUNTERS:
-            entity_id, _ = controller._resolve_entity_id(key)
+        for key, entity_id in entity_ids.items():
             statistic_id, stats = self._fetch_recorder_change_stats(
                 entity_id, start_dt, end_dt
             )
             if not stats:
+                cause = f"{load_sensor_problem}; " if load_sensor_problem else ""
                 raise HAStatisticsUnavailableError(
-                    f"Cannot derive load history: no statistics data returned "
-                    f"for {key} ({statistic_id}) in the past 7 days"
+                    f"{cause}Cannot derive load history: no statistics data "
+                    f"returned for {key} ({statistic_id}) in the past 7 days"
                 )
             counter_stats[key] = stats
             source_stats[statistic_id] = stats
@@ -1992,7 +2031,7 @@ class BatterySystemManager:
         if incomplete_hours or clamped_hours:
             logger.warning(
                 "Derived load history: %d hour(s) skipped (missing from a "
-                "counter), %d negative hour(s) carried into the hour before, "
+                "counter), %d negative hour(s) carried into a neighbouring hour, "
                 "%d hour(s) used",
                 incomplete_hours,
                 clamped_hours,
@@ -2003,8 +2042,34 @@ class BatterySystemManager:
                 "Cannot derive load history: the lifetime counters share no "
                 "hour of statistics in the past 7 days"
             )
-        self._derived_load_history = (window, stats, source_stats)
+        # Cache only a complete window: a fetch just after midnight, before
+        # HA compiled the last hour, would otherwise keep that gap all day.
+        last_hour = end_dt - timedelta(hours=1)
+        if statistic_start(stats[-1]["start"]) >= last_hour:
+            self._derived_load_history = (cache_key, stats, source_stats)
         return DERIVED_LOAD_STATISTIC_ID, stats, source_stats
+
+    def _report_unusable_load_sensor(self, problem: str) -> None:
+        """Show a mapped load sensor ha_statistics can't use on the dashboard.
+
+        Only when ha_statistics is the active strategy: the side-by-side
+        comparison also reaches here for users on another strategy, for whom
+        the sensor's recorder history does not matter.
+        """
+        if self.home_settings.consumption_strategy != "ha_statistics":
+            return
+        if self._runtime_failure_tracker.has_active_failure(
+            "HA_STATISTICS_LOAD_SENSOR"
+        ):
+            return
+        self._runtime_failure_tracker.record_failure(
+            category="HA_STATISTICS_LOAD_SENSOR",
+            operation=(
+                "Consumption forecast using HA Statistics — mapped load sensor "
+                "unusable, load history derived from the lifetime counters"
+            ),
+            error=HAStatisticsUnavailableError(problem),
+        )
 
     def _fetch_ha_statistics_raw(
         self,
@@ -2157,7 +2222,7 @@ class BatterySystemManager:
             stats, time_utils.TIMEZONE
         )
 
-        if hours_with_data < 12:
+        if hours_with_data < HA_STATISTICS_MIN_HOURS:
             raise HAStatisticsUnavailableError(
                 f"Insufficient statistics data: only {hours_with_data}/24 hours "
                 f"have data for {target_sensor}"

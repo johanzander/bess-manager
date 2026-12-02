@@ -49,10 +49,12 @@ WORKING_MODE_TOU = "time_of_use_luna2000"
 EXCESS_PV_CHARGE = "charge"
 EXCESS_PV_FED_TO_GRID = "fed_to_grid"
 
-# The forcible discharge is re-issued at every 15-min period tick. One minute
-# past the quarter bridges tick jitter so export doesn't lapse between
-# quarters; the next non-export period stops it explicitly, and if BESS dies
-# the battery stops on its own a minute after the plan's quarter ended.
+# The forcible discharge is issued once per 15-min quarter of an export. One
+# minute past a quarter bridges tick jitter so export doesn't lapse between
+# quarters; the next non-export period stops it explicitly. If BESS dies, the
+# battery stops on its own at most 16 minutes after the last command — which,
+# for one issued mid-quarter (a retry, an inhibit release), is up to ~15
+# minutes into the next quarter.
 FORCIBLE_EXPORT_DURATION_MIN = 16
 FORCIBLE_MODE_DISCHARGE = "Discharge"
 # The values huawei_solar publishes as the status sensor's "mode" attribute:
@@ -157,6 +159,9 @@ class HuaweiController(InverterController):
         """Initialize the Huawei controller."""
         super().__init__(battery_settings)
         self._periods: list[dict] = []
+        # (quarter, power_w) of the forced discharge BESS last issued and has
+        # not yet stopped; None when BESS has none running.
+        self._forced_export: tuple[int, int] | None = None
 
     def apply_period(
         self,
@@ -192,42 +197,69 @@ class HuaweiController(InverterController):
         ``discharge_rate`` arrives post-inhibit, so an inhibited export
         quarter (rate 0) stops the battery like any non-export period.
 
-        Requires the forcible status sensor: knowing whether a stop is due
-        means reading the battery, not trusting BESS's own record of what it
-        started (#551) — a restart mid-export would otherwise leave it
-        running. Unmapped, BATTERY_EXPORT stays a TOU discharge period.
+        The command is issued once per quarter: a period re-applied within
+        the quarter (the discharge-inhibit check re-applies it every minute
+        while a write fails) does not re-send it, or a failing select would
+        turn into a Modbus write flood (#943).
+
+        Stopping uses two signals. A forced discharge BESS issued itself is
+        stopped without reading the status sensor, which may not have
+        refreshed yet. Otherwise the sensor decides — reading the battery,
+        not BESS's own record (#551), so one left running by a restart is
+        stopped too. With the sensor mapped, BESS therefore owns forcible
+        discharge: one running outside a BATTERY_EXPORT period is stopped,
+        whoever started it. Unmapped, BATTERY_EXPORT stays a TOU discharge
+        period.
         """
         if not controller.is_sensor_configured("huawei_forcible_status"):
             return True, ""
 
         if strategic_intent == "BATTERY_EXPORT" and discharge_rate > 0:
-            power_w = round(discharge_rate / 100 * self.max_discharge_power_kw * 1000)
-            # huawei_solar rejects a power above the battery's own maximum, and
-            # BESS's setting can be configured higher than that register.
-            if controller.is_sensor_configured("battery_discharging_power_rate"):
-                battery_max_w = controller.get_discharging_power_rate()
-                if battery_max_w is not None:
-                    power_w = min(power_w, int(battery_max_w))
-            try:
-                controller.huawei_forcible_discharge(
-                    power_w=power_w, duration_min=FORCIBLE_EXPORT_DURATION_MIN
-                )
-            except Exception as e:
-                return False, f"huawei_forcible_discharge({power_w}W) failed: {e}"
-            return True, ""
+            return self._start_forcible_export(controller, discharge_rate)
 
         try:
-            mode = controller.get_huawei_forcible_mode()
-            if mode not in FORCIBLE_MODES:
-                return False, f"unrecognised forcible status mode '{mode}'"
-            if mode != FORCIBLE_MODE_DISCHARGE:
-                return True, ""
+            if self._forced_export is None:
+                mode = controller.get_huawei_forcible_mode()
+                if mode not in FORCIBLE_MODES:
+                    return False, f"unrecognised forcible status mode '{mode}'"
+                if mode != FORCIBLE_MODE_DISCHARGE:
+                    return True, ""
             logger.info(
                 "HUAWEI HARDWARE: export period over, stopping forcible discharge"
             )
             controller.huawei_stop_forcible_charge()
         except Exception as e:
             return False, f"stopping forcible discharge failed: {e}"
+        self._forced_export = None
+        return True, ""
+
+    def _start_forcible_export(
+        self, controller: Any, discharge_rate: int
+    ) -> tuple[bool, str]:
+        power_w = round(discharge_rate / 100 * self.max_discharge_power_kw * 1000)
+        # huawei_solar rejects a power above the battery's own maximum, and
+        # BESS's setting can be configured higher than that register.
+        if controller.is_sensor_configured("battery_discharging_power_rate"):
+            battery_max_w = controller.get_discharging_power_rate()
+            if battery_max_w is None:
+                logger.warning(
+                    "Battery maximum discharging power has no state — forcible "
+                    "discharge not capped at it (%d W requested)",
+                    power_w,
+                )
+            else:
+                power_w = min(power_w, int(battery_max_w))
+
+        quarter = time_utils.get_current_period_index()
+        if self._forced_export == (quarter, power_w):
+            return True, ""
+        try:
+            controller.huawei_forcible_discharge(
+                power_w=power_w, duration_min=FORCIBLE_EXPORT_DURATION_MIN
+            )
+        except Exception as e:
+            return False, f"huawei_forcible_discharge({power_w}W) failed: {e}"
+        self._forced_export = (quarter, power_w)
         return True, ""
 
     def _write_period_to_hardware(

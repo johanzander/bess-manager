@@ -1,6 +1,7 @@
 """Tests for period-level hardware write retry logic."""
 
 from collections.abc import Iterator
+from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -10,6 +11,7 @@ from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.execution_model import LOAD_SUPPORT_CEILING
 from core.bess.runtime_failure_tracker import RuntimeFailureTracker
 from core.bess.settings import BatterySettings
+from core.bess.time_utils import TIMEZONE
 
 
 def _make_bsm_with_mocks():
@@ -149,6 +151,45 @@ class TestSchedulePeriodRetry:
         assert bsm._inverter_controller.apply_period.call_args[0][2] == 0
         assert bsm._last_applied_discharge_rate == 0
 
+    def test_dropped_retry_still_reports_the_failure(
+        self, wall_clock_period: dict[str, int]
+    ) -> None:
+        """A retry exists only because a write failed. Dropping it at the end
+        of the period must not drop the failure: the period_apply banner
+        (#875) appears only once retries end (#939)."""
+        bsm = _make_bsm_with_mocks()
+
+        bsm._schedule_period_retry(68, False, 60, strategic_intent="BATTERY_EXPORT")
+        wall_clock_period["period"] = 69
+        bsm._scheduler.add_job.call_args[0][0]()
+
+        bsm._runtime_failure_tracker.record_failure.assert_called_once()
+
+    def test_second_retry_fires_eight_minutes_after_the_original_write(
+        self,
+    ) -> None:
+        """The delays are from the original write (+3, +8). Measuring the
+        second from the first retry put it at +11 — past the end of most
+        periods, where it is now dropped (#939)."""
+        bsm = _make_bsm_with_mocks()
+        bsm._inverter_controller.apply_period.return_value = (False, "timeout")
+        bsm._controller.get_discharge_inhibit_active.return_value = False
+        start = datetime(2026, 1, 1, 17, 0, tzinfo=TIMEZONE)
+
+        with patch(
+            "core.bess.battery_system_manager.time_utils.now", return_value=start
+        ):
+            bsm._schedule_period_retry(68, False, 60)
+        first = bsm._scheduler.add_job.call_args[0][1].run_date
+        with patch(
+            "core.bess.battery_system_manager.time_utils.now", return_value=first
+        ):
+            bsm._scheduler.add_job.call_args[0][0]()
+        second = bsm._scheduler.add_job.call_args[0][1].run_date
+
+        assert first - start == timedelta(minutes=3)
+        assert second - start == timedelta(minutes=8)
+
     def test_retry_for_a_period_that_has_ended_is_dropped(
         self, wall_clock_period: dict[str, int]
     ) -> None:
@@ -165,7 +206,6 @@ class TestSchedulePeriodRetry:
 
         bsm._inverter_controller.apply_period.assert_not_called()
         assert bsm._scheduler.add_job.call_count == 1
-        bsm._runtime_failure_tracker.record_failure.assert_not_called()
 
     def test_retry_callback_failure_schedules_second_retry(self):
         bsm = _make_bsm_with_mocks()

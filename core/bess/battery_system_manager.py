@@ -3973,7 +3973,10 @@ class BatterySystemManager:
     ) -> bool:
         """Schedule a one-shot retry of period hardware write.
 
-        Retries twice within the 15-min period window (at +3 min and +8 min).
+        Retries twice within the 15-min period window, at +3 min and +8 min
+        from the original write. A retry that fires after its period ended is
+        dropped (the next period's write set the hardware) but still reports
+        the failure.
         Returns whether a retry was scheduled; it is not when the scheduler
         does not exist yet (startup applies a period before it is created), and
         the caller must then report the failure itself. No period_apply banner
@@ -4001,7 +4004,10 @@ class BatterySystemManager:
 
         from apscheduler.triggers.date import DateTrigger
 
-        delay_min = self._PERIOD_RETRY_DELAYS_MIN[attempt - 1]
+        # The delays count from the original write; a nested retry is
+        # scheduled from the moment the previous one fired.
+        delays = self._PERIOD_RETRY_DELAYS_MIN
+        delay_min = delays[attempt - 1] - (delays[attempt - 2] if attempt > 1 else 0)
         retry_time = time_utils.now() + timedelta(minutes=delay_min)
         pt = format_period(period)
 
@@ -4009,11 +4015,18 @@ class BatterySystemManager:
             # The next period's own write has already set the hardware; replaying
             # this one's controls would overwrite it (e.g. restart an export
             # that period just stopped, #939).
+            # The write still failed, though: report it, since the banner is
+            # raised only once retries end (#875).
             if time_utils.get_current_period_index() != period:
                 logger.info(
                     "Period %d (%s) has ended — dropping its pending retry",
                     period,
                     pt,
+                )
+                self._report_period_apply_failure(
+                    f"Period {period} ({pt}): Failed to apply optimization "
+                    f"before the period ended ({attempt} attempt(s))",
+                    "the period ended with its hardware write still failing",
                 )
                 return
             logger.info(
@@ -4023,12 +4036,12 @@ class BatterySystemManager:
                 attempt + 1,
                 max_attempts + 1,
             )
-            retry_authorized = self._inhibit_gated(discharge_authorized)
-            # Same gate as the scheduled write: the inhibit is live state and
-            # may have started after the first attempt captured the rate.
-            retry_rate = (
-                0 if self.controller.get_discharge_inhibit_active() else discharge_rate
-            )
+            # Same gates as the scheduled write: the inhibit is live state and
+            # may have started after the first attempt captured these. Read
+            # once, so the rate and the authorization can't disagree.
+            inhibit_active = self.controller.get_discharge_inhibit_active()
+            retry_authorized = discharge_authorized and not inhibit_active
+            retry_rate = 0 if inhibit_active else discharge_rate
             success, error_msg = self._inverter_controller.apply_period(
                 self.controller,
                 grid_charge,
@@ -4046,7 +4059,7 @@ class BatterySystemManager:
                         period,
                         pt,
                         attempt,
-                        self._PERIOD_RETRY_DELAYS_MIN[attempt] - delay_min,
+                        delays[attempt] - delays[attempt - 1],
                         error_msg,
                     )
                     self._schedule_period_retry(

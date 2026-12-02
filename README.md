@@ -1,11 +1,11 @@
 <div align="center">
 
-# ChargeIQ
+# BESS Manager
 
 ### Smart battery optimization for Home Assistant
 
 **Install it, forget it, and slash your energy bills.**<br>
-ChargeIQ continuously optimizes your battery against live electricity prices, solar forecasts, and your household patterns.
+BESS Manager continuously optimizes your battery against live electricity prices, solar forecasts, and your household patterns.
 
 [![Release](https://img.shields.io/github/v/release/johanzander/bess-manager?style=flat-square)](https://github.com/johanzander/bess-manager/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/johanzander/bess-manager/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/johanzander/bess-manager/actions/workflows/ci.yml)
@@ -21,7 +21,7 @@ ChargeIQ continuously optimizes your battery against live electricity prices, so
 
 </div>
 
-## Why ChargeIQ
+## Why BESS Manager
 
 <table>
 <tr>
@@ -120,7 +120,7 @@ Full instructions: **[Installation guide](https://johanzander.github.io/bess-man
 
 ## Sponsorship
 
-ChargeIQ is free and open source. If it's saving you money on your energy bill, consider sponsoring — it directly funds the AI tools used to build new features.
+BESS Manager is free and open source. If it's saving you money on your energy bill, consider sponsoring — it directly funds the AI tools used to build new features.
 
 [![Sponsor](https://img.shields.io/badge/❤️_Sponsor_on_GitHub-ea4aaa?style=for-the-badge)](https://github.com/sponsors/johanzander)
 

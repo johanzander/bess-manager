@@ -3,9 +3,9 @@ hide:
   - navigation
 ---
 
-# ChargeIQ — Smart Battery Optimization for Home Assistant
+# BESS Manager — Smart Battery Optimization for Home Assistant
 
-**Install it, forget it, and slash your energy bills.** ChargeIQ continuously optimizes your battery against live electricity prices, solar forecasts, and your household patterns.
+**Install it, forget it, and slash your energy bills.** BESS Manager continuously optimizes your battery against live electricity prices, solar forecasts, and your household patterns.
 
 [Get started](INSTALLATION.md){ .md-button .md-button--primary }
 [User guide](USER_GUIDE.md){ .md-button }

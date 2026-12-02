@@ -83,7 +83,7 @@ hide:
 ## Quick install
 
 1. In Home Assistant, go to **Settings → Add-ons → Add-on Store**, open the menu (⋮) → **Repositories**, and add `https://github.com/johanzander/bess-manager`
-2. Find **BESS Battery Manager** in the store, click **Install**, then **Start**
+2. Find **BESS Manager** in the store, click **Install**, then **Start**
 3. Open the web UI and follow the setup wizard
 
 Full instructions: [Installation guide](INSTALLATION.md)

@@ -646,6 +646,7 @@ class TestDerivedLoadHistoryReviewFindings:
         stats = _counter_stats(*([[1.0] * 24] * 5))
         manager = _create_manager_without_load_sensor(stats)
         controller = manager._controller
+        assert controller is not None
         queries: list[list[str]] = []
         original = controller.get_statistics_during_period
 

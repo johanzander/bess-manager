@@ -1956,8 +1956,8 @@ class BatterySystemManager:
             self._derived_load_history is not None
             and self._derived_load_history[0] == window
         ):
-            _, stats, source_stats = self._derived_load_history
-            return DERIVED_LOAD_STATISTIC_ID, stats, source_stats
+            _, cached_stats, cached_source = self._derived_load_history
+            return DERIVED_LOAD_STATISTIC_ID, cached_stats, cached_source
 
         unmapped = [
             key

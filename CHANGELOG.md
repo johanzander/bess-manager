@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Documentation website** — the guides are published as a searchable site on GitHub Pages, and the README links to it. ([#942](https://github.com/johanzander/bess-manager/issues/942)) (thanks [@JohanAlvedal](https://github.com/JohanAlvedal))
+
 ### Fixed
 
 - **A stalled inverter cloud no longer floods Home Assistant with retried writes** — BESS stops re-sending writes HA has not answered and pauses further writes until HA responds again. ([#937](https://github.com/johanzander/bess-manager/issues/937))

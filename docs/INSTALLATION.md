@@ -1,6 +1,6 @@
 # BESS Manager Installation Guide
 
-Complete guide for installing and configuring BESS Battery Manager for Home Assistant.
+Complete guide for installing and configuring BESS Manager for Home Assistant.
 
 ## Prerequisites
 
@@ -35,6 +35,24 @@ Complete guide for installing and configuring BESS Battery Manager for Home Assi
 - BESS controls the inverter via VPP active-power commands
 - Auto-detection uses the HA entity registry (`platform` and `unique_id` fields), which are immutable and unaffected by entity renaming. If you have renamed entity IDs and removed the original suffixes, use the setup wizard to map them manually
 
+**Growatt MIX/SPA/SPH via solax_modbus (local Modbus)**
+
+- A Growatt DC-coupled (GEN3) inverter with battery storage
+- The [homeassistant-solax-modbus](https://github.com/wills106/homeassistant-solax-modbus) HACS integration with the **Growatt plugin** enabled
+- Monitoring and dashboards work out of the box; schedule control requires the VPP control mode *(experimental)*
+
+**Solis via solis_modbus (local Modbus)**
+
+- A Solis hybrid inverter with battery storage
+- The [solis_modbus](https://github.com/Pho3niX90/solis_modbus) integration (available via HACS) installed in Home Assistant
+- BESS writes the inverter's Grid Time of Use v2 charge and discharge periods
+
+**Huawei LUNA2000 via huawei_solar (local Modbus)** *(experimental)*
+
+- A Huawei inverter with a LUNA2000 battery
+- The [huawei_solar](https://github.com/wlcrs/huawei_solar) integration (available via HACS) installed in Home Assistant
+- BESS writes the battery's time-of-use charge/discharge periods through the integration's `set_tou_periods` service
+
 For detailed entity requirements per platform, see [docs/INVERTER_PLATFORMS.md](INVERTER_PLATFORMS.md).
 
 ### Electricity Price Integration (Required)
@@ -43,6 +61,7 @@ One of:
 
 - **Nordpool** integration — for Nordic and European spot price markets
 - **Octopus Energy** integration — for UK market (via HACS)
+- **ENTSO-e Transparency Platform** integration — for European day-ahead spot prices, e.g. Belgian Belpex (via HACS)
 
 ### Solar Forecast (Optional)
 
@@ -61,7 +80,7 @@ BESS works without solar panels or a solar forecast. If you have PV and want sol
    ```
    https://github.com/johanzander/bess-manager
    ```
-6. Close the dialog — **BESS Battery Manager** now appears in the store
+6. Close the dialog — **BESS Manager** now appears in the store
 7. Click it, then click **Install**
 
 ## Step 2: Historical Data (Automatic)
@@ -217,29 +236,36 @@ the web interface (**Settings → Home** and **Settings → Sensors**); see the
 [User Guide](USER_GUIDE.md#managed-loads--excluding-a-regular-habit-from-the-baseline)
 for the template sensor format and worked examples.
 
-## Step 4: Configure BESS Manager
+## Step 4: Start the Add-on
+
+1. Start BESS Manager
+2. Open the web interface via Ingress (Settings → Add-ons → BESS Manager → Open Web UI)
+3. The Setup Wizard launches automatically on first boot — follow it to configure sensors
+4. Check add-on logs for any errors if the wizard does not appear
+
+## Step 5: Configure BESS Manager
 
 Battery, pricing, home, and sensor settings are all configured through the **web interface**.
 The only add-on configuration setting is `influxdb` (see Step 2).
 
-### 4a: First-Time Setup Wizard
+### 5a: First-Time Setup Wizard
 
 When you open the web interface for the first time, a **Setup Wizard** will launch automatically.
 It scans Home Assistant for connected integrations and fills in sensor entity IDs automatically.
 Walk through the wizard to:
 
-1. Auto-discover your inverter (Growatt or SolaX), Nordpool, Solcast and other integrations
+1. Auto-discover your inverter, price integration, Solcast and other integrations
 2. Review and adjust any detected sensor entity IDs
 3. Confirm the configuration — BESS applies it immediately without a restart
 
-If you need to re-run the wizard later, click **Auto-Configure** on the **Settings → Sensors** tab.
+If you need to re-run the wizard later, click **Auto-Configure** on the **Settings → Integrations** tab.
 
-### 4b: Configure Settings
+### 5b: Configure Settings
 
 All settings are available under the **Settings** page in the top navigation. There are five tabs:
 
 - **Integrations** — Inverter platform selection and sensor entity IDs for each integration
-- **Electricity Pricing** — Nordpool/Octopus provider, price area, VAT, markup, additional costs, tax reduction
+- **Electricity Pricing** — Nordpool/Octopus/ENTSO-e provider, price area, VAT, markup, additional costs, tax reduction
 - **Battery** — Capacity, power limits, SOC range, cycle cost
 - **Home** — Consumption, currency, fuse size, voltage, phase count, safety margin
 - **System** — Demo mode, AI analyst, diagnostics and debug export
@@ -404,13 +430,6 @@ The Min/Max SOC limits you set in **Settings → Battery** are the master values
 
 The DoD is already factored into the warranty cycle count, so you don't need to manually adjust the `cycle_cost` calculation based on DoD.
 
-## Step 5: Start the Add-on
-
-1. Start BESS Manager
-2. Open the web interface via Ingress (Settings → Add-ons → BESS Manager → Open Web UI)
-3. The Setup Wizard launches automatically on first boot — follow it to configure sensors
-4. Check add-on logs for any errors if the wizard does not appear
-
 ## Troubleshooting
 
 **Problem:** Optimization not working
@@ -423,7 +442,7 @@ The DoD is already factored into the warranty cycle count, so you don't need to 
 
 **Problem:** Battery charges during expensive hours, discharges during cheap hours
 
-**Solution:** Check `cycle_cost` is in correct currency (see Step 4)
+**Solution:** Check `cycle_cost` is in correct currency (see Step 5)
 
 ### Troubleshooting InfluxDB (legacy)
 

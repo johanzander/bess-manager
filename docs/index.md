@@ -10,7 +10,7 @@ hide:
 [Get started](INSTALLATION.md){ .md-button .md-button--primary }
 [User guide](USER_GUIDE.md){ .md-button }
 
-![Dashboard Overview](assets/dashboard.png)
+![Dashboard Overview](https://raw.githubusercontent.com/johanzander/bess-manager/main/assets/dashboard.png)
 
 <div class="grid cards" markdown>
 

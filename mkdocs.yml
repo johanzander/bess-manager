@@ -63,6 +63,11 @@ markdown_extensions:
   - tables
   - toc:
       permalink: true
+      # GitHub-style heading anchors, so links written for GitHub
+      # (e.g. "managed-loads--excluding-…" from an em dash) work here too.
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
   - pymdownx.details
   - pymdownx.superfences:
       custom_fences:

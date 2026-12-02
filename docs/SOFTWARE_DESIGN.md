@@ -175,12 +175,14 @@ class StoredSchedule:
 
 **Purpose**: Converts optimization results to inverter-specific commands.
 
-**Base class** `InverterController` provides shared intent-to-control mapping, hourly settings aggregation, and the abstract schedule interface. Four subclasses implement hardware-specific logic:
+**Base class** `InverterController` provides shared intent-to-control mapping, hourly settings aggregation, and the abstract schedule interface. Six subclasses implement hardware-specific logic:
 
 - **GrowattMinController** — Growatt MIN/MID/MOD (AC-coupled, cloud). Groups quarterly periods into TOU intervals (max 9 segments). Only creates segments for battery-first/grid-first; idle periods use load-first default. Writes via `growatt_server.update_time_segment` service call.
 - **SolaxModbusGrowattController** — Growatt MIN/MID/MOD (AC-coupled, local Modbus). Subclasses `GrowattMinController` — identical scheduling algorithm. Overrides only the I/O layer: writes via `select.select_option` (4 per slot) + `button.press` (1 per slot). Reads via entity state queries.
 - **GrowattSphController** — Growatt SPH (DC-coupled). Uses separate charge/discharge period lists (max 3 each) with global power and SOC settings per write call. Writes via `growatt_server.write_ac_charge_times` / `write_ac_discharge_times`.
 - **SolaxController** — SolaX (Modbus VPP). Issues per-period active-power commands instead of storing a persistent TOU schedule. Idle/solar periods disable VPP; charge/discharge periods set a watt target with autorepeat.
+- **SolisModbusController** — Solis hybrids (`solis_modbus`, local Modbus). Grid Time of Use v2: up to 6 charge and 6 discharge periods, written directly to HA `time`/`switch` entities on every schedule write.
+- **HuaweiController** — Huawei LUNA2000 (`huawei_solar`, local Modbus). Deploys a persistent charge/discharge period list (max 14) atomically via the `huawei_solar.set_tou_periods` service, gated by the battery working mode. Per period it points the "Excess PV energy use in TOU" select at the plan (`fed_to_grid` or `charge`), written only on change.
 
 **Per-period control** (shared across all platforms): At each 15-minute period boundary, `_write_period_to_hardware()` issues generic HA entity calls:
 - `switch.turn_on` / `switch.turn_off` — grid charge enable/disable
@@ -188,7 +190,7 @@ class StoredSchedule:
 
 These resolve to platform-specific entities via the sensor config (e.g. `grid_charge` → `switch.rkm…_charge_from_grid` on Growatt cloud, or `switch.solax_charger_switch` on solax_modbus).
 
-**Entity suffix maps** (`ENTITY_SUFFIX_MAP` and `SOLAX_ENTITY_SUFFIX_MAP` in `ha_api_controller.py`) define the full mapping from unique_id suffixes to BESS sensor keys. See `docs/INVERTER_PLATFORMS.md` for the user-facing entity reference.
+**Entity suffix maps** (one per platform in `ha_api_controller.py` — `GROWATT_MIN_SUFFIX_MAP`, `GROWATT_SPH_SUFFIX_MAP`, `SOLAX_GROWATT_MIN_SUFFIX_MAP`, `SOLAX_GROWATT_SPH_SUFFIX_MAP`, `SOLAX_NATIVE_SUFFIX_MAP`, `SOLIS_SUFFIX_MAP`, `HUAWEI_SUFFIX_MAP`) define the full mapping from unique_id suffixes to BESS sensor keys. See `docs/INVERTER_PLATFORMS.md` for the user-facing entity reference.
 
 ### PriceManager
 

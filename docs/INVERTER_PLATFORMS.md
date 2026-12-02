@@ -970,7 +970,7 @@ slot and reports the missing entities in the health check.
 | `huawei_working_mode` | select | `storage_working_mode_settings` | Battery working mode (gating TOU writes) |
 | `huawei_tou_periods` | sensor | `storage_huawei_luna2000_time_of_use_charging_and_discharging_periods` | Optional: programmed TOU periods, read back at startup (#431) |
 | `huawei_excess_pv_mode` | select | `storage_excess_pv_energy_use_in_tou` | Optional: PV surplus to battery or grid outside a TOU period, set per period from the plan |
-| `local_load_power` | sensor | `active_power` | Home consumption (W) |
+| `local_load_power` | sensor | — (no load register outside an EMMA) | Optional "Household Load Power": not auto-mapped. Left empty, BESS derives live home load from the power balance (#598). Do not map `active_power` — it is the inverter's signed AC output and goes negative while grid-charging (#818) |
 | `pv_power` | sensor | `input_power` | Real-time solar PV power (W) |
 | `import_power` / `export_power` | sensor | `power_meter_active_power` (separate power-meter device, signed) | Net grid power (W); both keys map to this entity, split by sign at read time (`grid_power_polarity`, `"export_positive"` — issue #438) |
 

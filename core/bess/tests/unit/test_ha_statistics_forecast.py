@@ -905,3 +905,45 @@ class TestDerivedLoadHistoryReReview:
             _run_forecast(manager)
 
         assert any("sensor.typo_energy_total" in r.message for r in caplog.records)
+
+    def test_load_sensor_warning_waits_for_a_successful_derivation(self) -> None:
+        """The warning says the history was derived from the counters; if the
+        derivation fails, that would contradict the fixed-profile fallback
+        banner shown alongside it (#941)."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        del stats["sensor.pv_total"]
+        manager = _create_manager_without_load_sensor(
+            stats,
+            sensors={
+                **_COUNTER_ENTITIES,
+                "lifetime_load_consumption": "sensor.typo_energy_total",
+            },
+        )
+
+        with pytest.raises(HAStatisticsUnavailableError):
+            _run_forecast(manager)
+
+        assert not manager._runtime_failure_tracker.has_active_failure(
+            "HA_STATISTICS_LOAD_SENSOR"
+        )
+
+    def test_unusable_load_sensor_is_logged_at_error_once(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Every forecast call re-checks the sensor; an ERROR each time would
+        flood the log while the warning is already on the dashboard."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        manager = _create_manager_without_load_sensor(
+            stats,
+            sensors={
+                **_COUNTER_ENTITIES,
+                "lifetime_load_consumption": "sensor.typo_energy_total",
+            },
+        )
+
+        with caplog.at_level("ERROR", logger="core.bess.battery_system_manager"):
+            _run_forecast(manager)
+            _run_forecast(manager)
+
+        errors = [r for r in caplog.records if "sensor.typo_energy_total" in r.message]
+        assert len(errors) == 1

@@ -108,7 +108,8 @@ def derive_load_consumption_stats(
         hour boundary, leaving one hour too high and an adjacent one negative
         by about the same amount. A negative hour is set to 0.0 and its
         deficit is taken from the higher of its neighbours exactly one hour
-        before or after (floored at 0), so the total is preserved. Each such
+        before or after (floored at 0). That keeps the total whenever the
+        neighbour can absorb the deficit; any remainder is lost. Each such
         hour is counted in ``clamped_hours``.
     """
     changes_by_counter: dict[str, dict] = {}

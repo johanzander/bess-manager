@@ -1973,7 +1973,6 @@ class BatterySystemManager:
                 f"{statistic_id}) has only {hours_with_data}/24 hours of "
                 f"recorder history in the past 7 days"
             )
-            self._report_unusable_load_sensor(load_sensor_problem)
         else:
             self._runtime_failure_tracker.dismiss_by_category(
                 "HA_STATISTICS_LOAD_SENSOR"
@@ -2007,6 +2006,8 @@ class BatterySystemManager:
             and self._derived_load_history[0] == cache_key
         ):
             _, cached_stats, cached_source = self._derived_load_history
+            if load_sensor_problem:
+                self._report_unusable_load_sensor(load_sensor_problem)
             return DERIVED_LOAD_STATISTIC_ID, cached_stats, cached_source
 
         counter_stats: dict[str, list[dict]] = {}
@@ -2046,6 +2047,9 @@ class BatterySystemManager:
         last_hour = end_dt - timedelta(hours=1)
         if statistic_start(stats[-1]["start"]) >= last_hour:
             self._derived_load_history = (cache_key, stats, source_stats)
+        # Only now: the report says the history was derived from the counters.
+        if load_sensor_problem:
+            self._report_unusable_load_sensor(load_sensor_problem)
         return DERIVED_LOAD_STATISTIC_ID, stats, source_stats
 
     def _report_unusable_load_sensor(self, problem: str) -> None:
@@ -2068,15 +2072,16 @@ class BatterySystemManager:
                 "HA_STATISTICS_LOAD_SENSOR"
             )
             return
+        # Logged once, when first recorded: every forecast call re-checks.
+        if self._runtime_failure_tracker.has_active_failure(
+            "HA_STATISTICS_LOAD_SENSOR"
+        ):
+            return
         logger.error(
             "ha_statistics: %s — deriving the load history from the lifetime "
             "counters",
             problem,
         )
-        if self._runtime_failure_tracker.has_active_failure(
-            "HA_STATISTICS_LOAD_SENSOR"
-        ):
-            return
         self._runtime_failure_tracker.record_failure(
             category="HA_STATISTICS_LOAD_SENSOR",
             operation=(

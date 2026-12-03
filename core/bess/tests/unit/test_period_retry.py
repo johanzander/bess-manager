@@ -358,6 +358,28 @@ class TestApplyPeriodScheduleRetry:
         bsm.adjust_charging_power = MagicMock()
         bsm._controller.get_discharge_inhibit_active.return_value = False
 
+    def test_retries_count_from_when_a_blocking_write_started(self) -> None:
+        """A first write that blocks on timeouts must not push its retries
+        later: +3/+8 are from when the write began (#939)."""
+        bsm = _make_bsm_with_mocks()
+        self._prepare_period(bsm, (False, "timeout"))
+        start = datetime(2026, 1, 1, 17, 0, tzinfo=TIMEZONE)
+        clock = {"now": start}
+
+        def blocking_write(*_args: Any, **_kwargs: Any) -> tuple[bool, str]:
+            clock["now"] = start + timedelta(minutes=2)
+            return False, "timeout"
+
+        bsm._inverter_controller.apply_period.side_effect = blocking_write
+        with patch(
+            "core.bess.battery_system_manager.time_utils.now",
+            side_effect=lambda: clock["now"],
+        ):
+            bsm._apply_period_schedule(68)
+
+        first = bsm._scheduler.add_job.call_args[0][1].run_date
+        assert first - start == timedelta(minutes=3)
+
     def test_failure_triggers_retry_without_a_banner(self) -> None:
         """#875: a banner while retries are pending reports a problem that
         usually resolves itself minutes later."""

@@ -27,7 +27,7 @@ every period and stopped when the export ends.
 
 import logging
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from . import time_utils
@@ -159,18 +159,18 @@ class HuaweiController(InverterController):
         """Initialize the Huawei controller."""
         super().__init__(battery_settings)
         self._periods: list[dict] = []
-        # (quarter, power_w) of the last forced discharge BESS issued
-        # successfully and has not stopped since — so a re-apply in the same
-        # quarter doesn't re-send it.
-        self._forced_export: tuple[int, int] | None = None
+        # At most one start and one stop command per quarter, whatever
+        # re-applies the period (the discharge-inhibit check does so every
+        # minute while a write fails): on a stalled link (#937) anything more
+        # is the #943 write flood. Each holds ((date, quarter), power_w, ok) /
+        # ((date, quarter), ok) of the last attempt; a later quarter tries
+        # again, and the battery ends a forced discharge itself in 16 min.
+        self._export_attempt: tuple[tuple[date, int], int, bool] | None = None
+        self._stop_attempt: tuple[tuple[date, int], bool] | None = None
         # True from the moment BESS sends a forced discharge — before the call
         # returns, since one that times out may still have reached the battery
         # (#937) — until BESS's own stop succeeds.
         self._stop_owed = False
-        # The quarter in which BESS last stopped a forced discharge, so a
-        # status sensor still reading Discharge doesn't trigger a stop on
-        # every re-apply in that quarter.
-        self._stopped_in_quarter: int | None = None
 
     def apply_period(
         self,
@@ -206,21 +206,19 @@ class HuaweiController(InverterController):
         ``discharge_rate`` arrives post-inhibit, so an inhibited export
         quarter (rate 0) stops the battery like any non-export period.
 
-        The command is issued once per quarter: a period re-applied within
-        the quarter (the discharge-inhibit check re-applies it every minute
-        while a write fails) does not re-send it, or a failing select would
-        turn into a Modbus write flood (#943).
+        At most one start and one stop command go out per quarter. A repeat
+        within the quarter returns the first attempt's result without
+        writing again, so a failure stays reported but doesn't flood the link.
 
         Stopping uses two signals. A forced discharge BESS sent itself —
         including one whose call raised, since it may still have reached the
         battery — is stopped without reading the status sensor, which may not
-        have refreshed yet. Otherwise the sensor decides, except in a quarter
-        where BESS already stopped one (the sensor may still read Discharge) — reading the battery,
-        not BESS's own record (#551), so one left running by a restart is
-        stopped too. With the sensor mapped, BESS therefore owns forcible
-        discharge: one running outside a BATTERY_EXPORT period is stopped,
-        whoever started it. Unmapped, BATTERY_EXPORT stays a TOU discharge
-        period.
+        have refreshed yet. Otherwise the status sensor decides: it reads the
+        battery, not BESS's own record (#551), so one left running by a
+        restart is stopped too. With the sensor mapped, BESS therefore owns
+        forcible discharge: one running outside a BATTERY_EXPORT period is
+        stopped, whoever started it. Unmapped, BATTERY_EXPORT stays a TOU
+        discharge period.
         """
         if not controller.is_sensor_configured("huawei_forcible_status"):
             return True, ""
@@ -228,26 +226,39 @@ class HuaweiController(InverterController):
         if strategic_intent == "BATTERY_EXPORT" and discharge_rate > 0:
             return self._start_forcible_export(controller, discharge_rate)
 
-        quarter = time_utils.get_current_period_index()
-        try:
-            if not self._stop_owed:
-                if self._stopped_in_quarter == quarter:
-                    return True, ""
-                mode = controller.get_huawei_forcible_mode()
-                if mode not in FORCIBLE_MODES:
-                    return False, f"unrecognised forcible status mode '{mode}'"
-                if mode != FORCIBLE_MODE_DISCHARGE:
-                    return True, ""
-            logger.info(
-                "HUAWEI HARDWARE: export period over, stopping forcible discharge"
+        quarter = self._quarter()
+        if self._stop_attempt is not None and self._stop_attempt[0] == quarter:
+            if self._stop_attempt[1]:
+                return True, ""
+            return False, (
+                "stopping forcible discharge failed earlier this quarter — "
+                "next attempt next quarter"
             )
+        if not self._stop_owed:
+            try:
+                mode = controller.get_huawei_forcible_mode()
+            except Exception as e:
+                return False, f"reading forcible status failed: {e}"
+            if mode not in FORCIBLE_MODES:
+                return False, f"unrecognised forcible status mode '{mode}'"
+            if mode != FORCIBLE_MODE_DISCHARGE:
+                return True, ""
+        logger.info("HUAWEI HARDWARE: export period over, stopping forcible discharge")
+        self._stop_attempt = (quarter, False)
+        try:
             controller.huawei_stop_forcible_charge()
         except Exception as e:
             return False, f"stopping forcible discharge failed: {e}"
-        self._forced_export = None
+        self._stop_attempt = (quarter, True)
         self._stop_owed = False
-        self._stopped_in_quarter = quarter
+        self._export_attempt = None
         return True, ""
+
+    @staticmethod
+    def _quarter() -> tuple[date, int]:
+        """The current quarter, dated: the index alone repeats every day."""
+        now = time_utils.now()
+        return now.date(), time_utils.timestamp_to_period_index(now)
 
     def _start_forcible_export(
         self, controller: Any, discharge_rate: int
@@ -264,18 +275,25 @@ class HuaweiController(InverterController):
                 )
             power_w = min(power_w, int(battery_max_w))
 
-        quarter = time_utils.get_current_period_index()
-        if self._forced_export == (quarter, power_w):
-            return True, ""
+        quarter = self._quarter()
+        attempt = self._export_attempt
+        if attempt is not None and attempt[:2] == (quarter, power_w):
+            if attempt[2]:
+                return True, ""
+            return False, (
+                f"huawei_forcible_discharge({power_w}W) failed earlier this "
+                "quarter — next attempt next quarter"
+            )
         self._stop_owed = True
-        self._stopped_in_quarter = None
+        self._stop_attempt = None
+        self._export_attempt = (quarter, power_w, False)
         try:
             controller.huawei_forcible_discharge(
                 power_w=power_w, duration_min=FORCIBLE_EXPORT_DURATION_MIN
             )
         except Exception as e:
             return False, f"huawei_forcible_discharge({power_w}W) failed: {e}"
-        self._forced_export = (quarter, power_w)
+        self._export_attempt = (quarter, power_w, True)
         return True, ""
 
     def _write_period_to_hardware(

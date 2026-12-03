@@ -1,6 +1,8 @@
 """Behavioral tests for the Huawei LUNA2000 inverter controller."""
 
-from contextlib import AbstractContextManager
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -8,6 +10,7 @@ import pytest
 from core.bess.exceptions import SystemConfigurationError
 from core.bess.huawei_controller import HuaweiController
 from core.bess.settings import BatterySettings
+from core.bess.time_utils import TIMEZONE
 
 
 def make_intents(hourly: dict[int, str], default: str = "IDLE") -> list[str]:
@@ -1161,6 +1164,14 @@ class FakeBatteryWhoseStartTimesOut(FakeForcibleBattery):
         return "Stop"
 
 
+class FakeBatteryWhoseStopFails(FakeForcibleBattery):
+    """stop_forcible_charge times out (a stalled Modbus link, #937)."""
+
+    def huawei_stop_forcible_charge(self) -> None:
+        self.stop_calls += 1
+        raise TimeoutError("HA did not answer within 10 s")
+
+
 class FakeBatteryWithStuckDischargeStatus(FakeForcibleBattery):
     """The status sensor still reads Discharge after BESS's stop."""
 
@@ -1217,12 +1228,18 @@ def forced_discharge_per_period(
     return forced
 
 
-def wall_clock_in(period: int) -> AbstractContextManager[MagicMock]:
-    """Pin the wall clock to a quarter, as the period tick sees it."""
-    return patch(
-        "core.bess.huawei_controller.time_utils.get_current_period_index",
-        return_value=period,
-    )
+@contextmanager
+def wall_clock_in(period: int, day: int = 1) -> Iterator[None]:
+    """Pin the wall clock to a quarter of a day, as the period tick sees it."""
+    now = datetime(2026, 12, day, period // 4, (period % 4) * 15, tzinfo=TIMEZONE)
+    with (
+        patch("core.bess.huawei_controller.time_utils.now", return_value=now),
+        patch(
+            "core.bess.huawei_controller.time_utils.timestamp_to_period_index",
+            side_effect=lambda ts, *_a, **_k: ts.hour * 4 + ts.minute // 15,
+        ),
+    ):
+        yield
 
 
 def export_day() -> tuple[list[str], list[float]]:
@@ -1462,6 +1479,86 @@ class TestForcibleBatteryExport:
                 )
 
         assert battery.stop_calls == 1
+
+    def test_failed_start_is_not_resent_within_the_quarter(
+        self, controller: HuaweiController
+    ) -> None:
+        """At most one start command per quarter: on a stalled link (#937) a
+        failing start re-sent on every per-minute re-apply is the #943 write
+        flood. The period keeps reporting the failure (#939)."""
+        controller.apply_intents(make_schedule_mock(export_day()[0]))
+        battery = FakeBatteryWhoseStartTimesOut()
+
+        with wall_clock_in(72):
+            results = [
+                controller.apply_period(
+                    battery, False, 100, True, strategic_intent="BATTERY_EXPORT"
+                )
+                for _ in range(15)
+            ]
+
+        assert battery.discharge_calls == 1
+        assert not any(success for success, _ in results)
+
+    def test_failed_start_is_tried_again_next_quarter(
+        self, controller: HuaweiController
+    ) -> None:
+        controller.apply_intents(make_schedule_mock(export_day()[0]))
+        battery = FakeBatteryWhoseStartTimesOut()
+
+        for period in (72, 73):
+            with wall_clock_in(period):
+                controller.apply_period(
+                    battery, False, 100, True, strategic_intent="BATTERY_EXPORT"
+                )
+
+        assert battery.discharge_calls == 2
+
+    def test_failed_stop_is_not_resent_within_the_quarter(
+        self, controller: HuaweiController
+    ) -> None:
+        """Same bound for stops; the battery ends a forced discharge on its own
+        within 16 minutes, and the next quarter tries again."""
+        controller.apply_intents(make_schedule_mock(export_day()[0]))
+        battery = FakeBatteryWhoseStopFails()
+
+        with wall_clock_in(72):
+            controller.apply_period(
+                battery, False, 100, True, strategic_intent="BATTERY_EXPORT"
+            )
+        with wall_clock_in(73):
+            results = [
+                controller.apply_period(
+                    battery, False, 0, False, strategic_intent="IDLE"
+                )
+                for _ in range(5)
+            ]
+        assert battery.stop_calls == 1
+        assert not any(success for success, _ in results)
+
+        with wall_clock_in(74):
+            controller.apply_period(battery, False, 0, False, strategic_intent="IDLE")
+        assert battery.stop_calls == 2
+
+    def test_same_quarter_on_a_later_day_checks_the_status_again(
+        self, controller: HuaweiController
+    ) -> None:
+        """The quarter index repeats every day; a stop yesterday at 18:15 must
+        not skip today's 18:15 check for a forced discharge BESS didn't start."""
+        controller.apply_intents(make_schedule_mock(export_day()[0]))
+        battery = FakeForcibleBattery()
+
+        with wall_clock_in(72, day=1):
+            controller.apply_period(
+                battery, False, 100, True, strategic_intent="BATTERY_EXPORT"
+            )
+        with wall_clock_in(73, day=1):
+            controller.apply_period(battery, False, 0, False, strategic_intent="IDLE")
+        battery.mode = "Discharge"  # e.g. a user automation, overnight
+        with wall_clock_in(73, day=2):
+            controller.apply_period(battery, False, 0, False, strategic_intent="IDLE")
+
+        assert battery.stop_calls == 2
 
     def test_export_power_is_capped_at_the_battery_maximum(
         self, controller: HuaweiController

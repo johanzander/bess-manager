@@ -3838,6 +3838,9 @@ class BatterySystemManager:
         # This is complementary to _hardware_write_pending (which retries the
         # full TOU schedule on the next hourly cycle).  This retry targets the
         # per-period write at finer granularity within the 15-min window.
+        # Taken before the call: a write that blocks on timeouts must not push
+        # its retries later.
+        write_at = time_utils.now()
         success, error_msg = self._inverter_controller.apply_period(
             self.controller,
             grid_charge,
@@ -3859,6 +3862,7 @@ class BatterySystemManager:
                 charge_rate=charge_rate,
                 discharge_authorized=self._desired_discharge_authorized,
                 last_error=error_msg,
+                first_write_at=write_at,
             )
             if not retry_scheduled:
                 self._report_period_apply_failure(

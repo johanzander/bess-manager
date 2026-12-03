@@ -639,8 +639,11 @@ alongside the TOU working mode): once per export quarter BESS issues it at the
 plan's discharge power — capped at the battery's maximum discharging power
 register; if that register has no state the period fails rather than send an
 uncapped command — for 16 minutes, one minute past the quarter so export doesn't
-lapse between ticks. Re-applying the period within the quarter does not
-re-send it. When the plan leaves BATTERY_EXPORT, or discharge inhibit zeroes
+lapse between ticks. At most one start and one stop command go out per
+quarter: re-applying the period within the quarter (the discharge-inhibit
+check does so every minute while a write fails) returns the first attempt's
+result without writing again, so a stalled link isn't flooded; a failed
+command is tried again the next quarter. When the plan leaves BATTERY_EXPORT, or discharge inhibit zeroes
 the rate, BESS calls `stop_forcible_charge`: straight away for a forced
 discharge it issued itself (the status sensor may not have refreshed yet),
 otherwise when the forcible status sensor reports `Discharge` — so one left

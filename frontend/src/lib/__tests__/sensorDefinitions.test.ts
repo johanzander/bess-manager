@@ -9,12 +9,10 @@ import {
 } from '../sensorDefinitions';
 
 describe('lifetime_load_consumption field availability', () => {
-  // The HA Statistics consumption strategy (HomeFormSection) is enabled only
-  // when a `lifetime_load_consumption` sensor is configured. A platform whose
-  // wizard definition omits the field can never enable that strategy — even
-  // when the user has a whole-home energy meter in HA (#730). Huawei/EMMA and
-  // Solis both expose a real lifetime consumption entity, so both must offer
-  // the field.
+  // Huawei/EMMA and Solis both expose a real lifetime consumption entity, so
+  // both must offer the field (#730). HA Statistics no longer requires it —
+  // without one the history is derived from the five lifetime counters
+  // (#940) — but a mapped whole-home meter is still read in preference.
   it.each(['huawei_solar_luna2000', 'solis_modbus'])(
     '%s exposes an optional lifetime_load_consumption field',
     (platformId) => {

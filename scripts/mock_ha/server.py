@@ -289,6 +289,31 @@ def _apply_sensor_overrides(raw: str) -> None:
         _sensors[entity_id]["state"] = state
 
 
+def _load_ha_statistics(ha_statistics: dict) -> bool:
+    """Register a debug export's captured recorder statistics for replay.
+
+    A history derived from the lifetime counters also carries each
+    counter's raw entries ("source_stats"): the replayed backend queries
+    those counters to derive the history again, so they are served too.
+
+    Returns:
+        Whether any captured statistics were registered.
+    """
+    statistic_id = ha_statistics.get("statistic_id")
+    stats = ha_statistics.get("stats")
+    if not (statistic_id and stats):
+        return False
+    captured = {statistic_id: stats, **(ha_statistics.get("source_stats") or {})}
+    for sid, entries in captured.items():
+        _ha_statistics_raw[sid] = entries
+        logger.info(
+            "Loaded real recorder statistics for %s: %d entries (exact replay)",
+            sid,
+            len(entries),
+        )
+    return True
+
+
 def _load_scenario() -> None:
     """Load scenario JSON from /scenarios/{SCENARIO}.json."""
     scenario_name = os.environ.get("SCENARIO", "")
@@ -315,17 +340,7 @@ def _load_scenario() -> None:
     _ac_discharge_times.update(scenario.get("ac_discharge_times", {}))
     _timezone = scenario.get("timezone", "UTC")
 
-    ha_statistics = scenario.get("ha_statistics") or {}
-    statistic_id = ha_statistics.get("statistic_id")
-    stats = ha_statistics.get("stats")
-    if statistic_id and stats:
-        _ha_statistics_raw[statistic_id] = stats
-        logger.info(
-            "Loaded real recorder statistics for %s: %d entries (exact replay)",
-            statistic_id,
-            len(stats),
-        )
-    else:
+    if not _load_ha_statistics(scenario.get("ha_statistics") or {}):
         _hourly_consumption_kwh.update(
             _hourly_consumption_from_periods(scenario.get("historical_periods") or [])
         )

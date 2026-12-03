@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Added
 
 - **HA Statistics consumption forecast works without a load sensor** — on platforms with no load register (e.g. Huawei without EMMA), the load history is derived from the lifetime solar, grid and battery counters, with full history immediately. ([#940](https://github.com/johanzander/bess-manager/issues/940))
+- **Documentation website** — the guides are published as a searchable site on GitHub Pages, and the README links to it. ([#942](https://github.com/johanzander/bess-manager/issues/942)) (thanks [@JohanAlvedal](https://github.com/JohanAlvedal))
 
 ### Fixed
 

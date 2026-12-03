@@ -1,36 +1,66 @@
-# ChargeIQ — Smart Battery Optimization for Home Assistant
+<div align="center">
 
-**Install it, forget it, and slash your energy bills.** ChargeIQ continuously optimizes your battery against live electricity prices, solar forecasts, and your household patterns.
+# BESS Manager
+
+### Smart battery optimization for Home Assistant
+
+**Install it, forget it, and slash your energy bills.**<br>
+BESS Manager continuously optimizes your battery against live electricity prices, solar forecasts, and your household patterns.
+
+[![Release](https://img.shields.io/github/v/release/johanzander/bess-manager?style=flat-square)](https://github.com/johanzander/bess-manager/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/johanzander/bess-manager/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/johanzander/bess-manager/actions/workflows/ci.yml)
+[![Docs](https://img.shields.io/badge/docs-website-teal?style=flat-square)](https://johanzander.github.io/bess-manager/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+
+[**📖 Documentation**](https://johanzander.github.io/bess-manager/) ·
+[**🚀 Installation**](https://johanzander.github.io/bess-manager/INSTALLATION/) ·
+[**🔌 Inverters**](https://johanzander.github.io/bess-manager/INVERTER_PLATFORMS/) ·
+[**💬 Issues**](https://github.com/johanzander/bess-manager/issues)
 
 ![Dashboard Overview](./assets/dashboard.png)
 
----
+</div>
 
-### Setup in Minutes, Not Hours
+## Why BESS Manager
 
-No YAML files. No manual entering of entity IDs. The setup wizard auto-discovers your inverter, price source, and solar forecast from Home Assistant — just confirm and go.
+<table>
+<tr>
+<td width="50%" valign="top">
 
-![Setup Wizard](./assets/wizard.png)
+### ⚡ Setup in minutes
+No YAML, no manual entity IDs. The setup wizard auto-discovers your inverter, price source and solar forecast from Home Assistant.
 
-### See Exactly Where Your Money Goes
+<img src="./assets/wizard.png" alt="Setup Wizard">
 
-ChargeIQ tracks every kWh and every cent. Compare three scenarios side by side — what you'd pay with **grid only**, with **solar only**, and with **solar + optimized battery** — so you can see exactly how much value the battery adds.
+</td>
+<td width="50%" valign="top">
 
-![Scenario Comparison](./assets/scenario-analysis.png)
+### 💰 See where your money goes
+Compare **grid only**, **solar only** and **solar + optimized battery** side by side — see exactly what the battery adds.
 
-### Predictions You Can Trust
+<img src="./assets/scenario-analysis.png" alt="Scenario Comparison">
 
-See how accurate the forecasts are — solar, consumption, and savings — with predicted-vs-actual comparisons so you know it's working, not guessing.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
 
-![Insights](./assets/insights.png)
+### 📈 Predictions you can trust
+Predicted-vs-actual for solar, consumption and savings — so you know it's working, not guessing.
 
-### Ask Your Battery Why
+<img src="./assets/insights.png" alt="Insights">
 
-Something look off? The built-in AI Analyst explains every decision in plain language. Ask "why did the battery charge at 3am?" or "why are today's savings lower than yesterday?" and get a real answer backed by actual system data.
+</td>
+<td width="50%" valign="top">
 
-<img src="./assets/bess-analyst.png" width="400" alt="AI Analyst">
+### 🤖 Ask your battery why
+The built-in AI Analyst explains every decision in plain language: *"why did the battery charge at 3am?"*
 
----
+<img src="./assets/bess-analyst.png" alt="AI Analyst">
+
+</td>
+</tr>
+</table>
 
 ## Features
 
@@ -42,57 +72,57 @@ Something look off? The built-in AI Analyst explains every decision in plain lan
 | **Battery protection** | Models cycle degradation cost — won't chase marginal gains that wear out your battery |
 | **Fuse protection** | Plans schedules to keep grid import (and optionally export) within your main fuse's limit, and on inverters with charge-rate control (Growatt MIN/TOU) also throttles charging against real-time phase current |
 | **Time-of-day grid tariffs** | Hourly grid transport fees (e.g. Danish DSOs), with optional summer/winter profiles, priced into every buy decision |
-| **Peak shaving** | Cap grid import during a configured time window, independent of price — for capacity/demand tariffs that charge by your peak import power |
+| **Peak shaving** | Cap grid import during a configured time window, independent of price — for capacity/demand tariffs |
 | **EV aware** | Automatically pauses battery discharge when your EV is charging |
-| **Planned loads** | Declare upcoming EV charging or other known consumption changes so forecasts — and the dashboard — account for them, then check what happened against the plan |
+| **Planned loads** | Declare upcoming EV charging or other known consumption changes so forecasts — and the dashboard — account for them |
 | **Re-optimization** | Continuously updates as prices, solar, and consumption data change |
 | **AI Analyst** | Chat with your battery system — ask questions, get explanations |
 
-## Supported Hardware & Markets
+## Supported hardware & markets
 
-### Inverters
-- **Growatt MIC/MIN/MOD/MID** — via Growatt Server (cloud) or Modbus (local, TOU or VPP control mode *(VPP experimental)*)
-- **Growatt SPH** — via Growatt Server (cloud) or Modbus (local, VPP control mode *(experimental)*)
-- **SolaX** — via Solax modbus integration
-- **Solis** — via the [solis_modbus](https://github.com/Pho3niX90/solis_modbus) integration (local Modbus)
-- **Huawei LUNA2000** *(experimental)* — via huawei_solar integration (local Modbus)
+| Inverters | Electricity markets | Optional |
+|---|---|---|
+| **Growatt MIC/MIN/MOD/MID** — cloud or Modbus (TOU, VPP *exp.*) | **Nordpool** — SE, NO, FI, DK, EE, LT, LV | **Solcast** / other solar forecast |
+| **Growatt SPH** — cloud or Modbus (VPP *exp.*) | **Octopus Energy Agile** — UK import/export | **InfluxDB** — historical data |
+| **SolaX** — Solax modbus | **ENTSO-e / Belpex** — European day-ahead | **Tibber** — power monitoring |
+| **Solis** — [solis_modbus](https://github.com/Pho3niX90/solis_modbus) | | |
+| **Huawei LUNA2000** *(experimental)* — huawei_solar | | |
 
-### Electricity Markets
-- **Nordpool** — Nordic spot market (SE, NO, FI, DK, EE, LT, LV)
-- **Octopus Energy Agile** — UK market with separate import/export rates
-- **ENTSO-e / Belpex** — European day-ahead spot prices via the ENTSO-e Transparency Platform (e.g. Belgian Belpex)
+Setup details per platform: **[Inverter platforms](https://johanzander.github.io/bess-manager/INVERTER_PLATFORMS/)**
 
-### Optional Integrations
-- **Solcast** or other solar forecast for production predictions
-- **InfluxDB** for historical data persistence
-- **Tibber** for power monitoring
-
-> **Want support for your inverter?** We're actively looking for testers with GivEnergy, Huawei, and other systems. [Open an issue](https://github.com/johanzander/bess-manager/issues) or join the discussion! [Sponsoring](https://github.com/johanzander/bess-manager#sponsorship) helps prioritize new hardware support.
+> [!TIP]
+> **Want support for your inverter?** We're actively looking for testers with GivEnergy, Huawei, and other systems. [Open an issue](https://github.com/johanzander/bess-manager/issues) — [sponsoring](#sponsorship) helps prioritize new hardware support.
 
 ## Installation
 
-1. In Home Assistant, go to **Settings → Add-ons → Add-on Store**, click the menu (⋮) → **Repositories**, and add: `https://github.com/johanzander/bess-manager`
-2. Find **BESS Battery Manager** in the store, click **Install**, then **Start**
+[![Open your Home Assistant instance and show the add add-on repository dialog with a specific repository URL pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjohanzander%2Fbess-manager)
+
+1. Add the repository — click the button above, or go to **Settings → Add-ons → Add-on Store → ⋮ → Repositories** and add `https://github.com/johanzander/bess-manager`
+2. Find **BESS Manager** in the store, click **Install**, then **Start**
 3. Open the web UI and follow the setup wizard
 
-Full instructions: **[Installation Guide](docs/INSTALLATION.md)**
+Full instructions: **[Installation guide](https://johanzander.github.io/bess-manager/INSTALLATION/)**
 
 ## Documentation
 
-- [Installation Guide](docs/INSTALLATION.md) — Getting started
-- [User Guide](docs/USER_GUIDE.md) — Understanding the interface
-- [Development Guide](docs/DEVELOPMENT.md) — Contributing
+| | |
+|---|---|
+| 🚀 [Installation guide](https://johanzander.github.io/bess-manager/INSTALLATION/) | Prerequisites, setup wizard, price sources, consumption forecast |
+| 📊 [User guide](https://johanzander.github.io/bess-manager/USER_GUIDE/) | Dashboard, charts and optimization strategies explained |
+| 🔌 [Inverter platforms](https://johanzander.github.io/bess-manager/INVERTER_PLATFORMS/) | Per-inverter setup and capabilities |
+| 🧮 [Algorithm explained](https://johanzander.github.io/bess-manager/ALGORITHM_EXPLAINED/) | How the optimizer decides |
+| 🛠️ [Development guide](https://johanzander.github.io/bess-manager/DEVELOPMENT/) | Contributing |
 
 ## Community
 
-- **Issues & feature requests**: [GitHub Issues](https://github.com/johanzander/bess-manager/issues)
-- **Discussion**: [Home Assistant Community Forum](https://community.home-assistant.io/)
+- **Issues & feature requests:** [GitHub Issues](https://github.com/johanzander/bess-manager/issues)
+- **Discussion:** [Home Assistant Community Forum](https://community.home-assistant.io/)
 
 ## Sponsorship
 
-ChargeIQ is free and open source. If it's saving you money on your energy bill, consider sponsoring — it directly funds the AI tools used to build new features.
+BESS Manager is free and open source. If it's saving you money on your energy bill, consider sponsoring — it directly funds the AI tools used to build new features.
 
-[❤️ Sponsor on GitHub](https://github.com/sponsors/johanzander)
+[![Sponsor](https://img.shields.io/badge/❤️_Sponsor_on_GitHub-ea4aaa?style=for-the-badge)](https://github.com/sponsors/johanzander)
 
 ## License
 

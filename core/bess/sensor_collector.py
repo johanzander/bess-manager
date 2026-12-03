@@ -21,6 +21,9 @@ from .settings import BatterySettings
 
 logger = logging.getLogger(__name__)
 
+# {period: {entity_id: value}} for one day, as the recorder batch helpers return it.
+_Batch = dict[int, dict[str, float]]
+
 
 class SensorCollector:
     """Collects sensor data from Home Assistant and calculates energy flows with strategic intent reconstruction."""
@@ -39,10 +42,8 @@ class SensorCollector:
         )
 
         # Batch mode: fetch all periods in 1-2 queries instead of 176 (98% faster)
-        self._batch_cache = {}  # {date: {period: {sensor: value}}}
-        self._batch_cache_loaded_on = (
-            {}
-        )  # {date: date_loaded} - tracks when each batch was loaded
+        self._batch_cache: dict[date, _Batch] = {}
+        self._batch_cache_loaded_on: dict[date, date] = {}
 
         # Simple cache: last known cumulative sensor readings (for current - previous = delta)
         self._last_readings: dict[str, float] | None = None
@@ -74,8 +75,8 @@ class SensorCollector:
             "battery_discharge_power": "battery_discharged",
         }
         self.power_sensors = self._resolve_power_sensor_ids()
-        self._power_batch_cache: dict = {}  # {date: {period: {sensor: kwh_value}}}
-        self._power_batch_cache_loaded_on: dict = {}
+        self._power_batch_cache: dict[date, _Batch] = {}
+        self._power_batch_cache_loaded_on: dict[date, date] = {}
 
         # Live power-sample buffer for in-process runtime gap-fill (#387)
         self._power_sample_buffer = PowerSampleBuffer()
@@ -484,157 +485,119 @@ class SensorCollector:
         return energy_data
 
     def discard_batch(self, target_date: date) -> None:
-        """Drop the cached recorder batch for a date so the next read re-fetches it."""
+        """Drop the cached recorder batches for a date so the next read re-fetches them."""
         # pop, not del: the finalize job and the schedule update run on
         # different scheduler threads and may both drop the same entry.
-        self._batch_cache.pop(target_date, None)
-        self._batch_cache_loaded_on.pop(target_date, None)
+        for cache in (
+            self._batch_cache,
+            self._batch_cache_loaded_on,
+            self._power_batch_cache,
+            self._power_batch_cache_loaded_on,
+        ):
+            cache.pop(target_date, None)
 
-    def _ensure_batch_data_loaded(self, target_date) -> bool:
-        """Ensure batch data is loaded for the target date.
+    @staticmethod
+    def _fresh_cached_batch(
+        cache: dict[date, _Batch], loaded_on: dict[date, date], target_date: date
+    ) -> _Batch | None:
+        """Return a cached batch that still holds the whole day, or None.
 
-        For PAST dates (yesterday or earlier), the batch is re-fetched if it was loaded
-        on a different day than today. This prevents stale cache issues when the system
-        runs continuously across midnight - the batch loaded on Jan 15 at 23:45 would
-        miss data from 23:45-23:59, but on Jan 16 we need complete Jan 15 data.
-
-        Args:
-            target_date: Date to load data for
-
-        Returns:
-            True if data was loaded successfully, False otherwise
+        A past day's batch only holds the whole day if it was loaded after the
+        day ended: one loaded at 23:45 lacks the day's last quarter.
         """
+        data = cache.get(target_date)
+        if data is None:
+            return None
         today = time_utils.today()
+        if target_date < today and loaded_on.get(target_date) != today:
+            return None
+        return data
 
-        # Check if already cached
-        if target_date in self._batch_cache:
-            # For past dates, verify the cache was loaded TODAY (after the day ended)
-            # This ensures we have complete data for that day
-            if target_date < today:
-                loaded_on = self._batch_cache_loaded_on.get(target_date)
-                if loaded_on != today or not self._batch_cache.get(target_date):
-                    logger.info(
-                        "Invalidating stale batch cache for %s (loaded on %s, today is %s)",
-                        target_date.strftime("%Y-%m-%d"),
-                        loaded_on.strftime("%Y-%m-%d") if loaded_on else "unknown",
-                        today.strftime("%Y-%m-%d"),
-                    )
-                    self.discard_batch(target_date)
-                else:
-                    return True
-            else:
-                # For today, invalidate empty caches so we retry after
-                # transient recorder failures (e.g. first boot).
-                if not self._batch_cache.get(target_date):
-                    logger.info(
-                        "Invalidating empty batch cache for today %s",
-                        target_date.strftime("%Y-%m-%d"),
-                    )
-                    self.discard_batch(target_date)
-                else:
-                    return True
+    def _load_batch(self, target_date: date) -> _Batch | None:
+        """Cumulative sensor values at each period boundary of a date, or None.
 
-        # Fetch batch data
+        The caller reads periods from the returned dict rather than from the
+        cache, which another thread may discard in between. A failed load is
+        not cached, so the next request queries the recorder again and picks
+        up data it ingested late.
+        """
+        cached = self._fresh_cached_batch(
+            self._batch_cache, self._batch_cache_loaded_on, target_date
+        )
+        if cached is not None:
+            return cached
+
         logger.info(
             "Loading batch data for %s (%d sensors)",
             target_date.strftime("%Y-%m-%d"),
             len(self.cumulative_sensors),
         )
-
         result = get_sensor_data_batch(
             self.ha_controller, self.cumulative_sensors, target_date
         )
-
-        if result.get("status") == "success":
-            data = result.get("data", {})
-            if not data:
-                logger.warning(
-                    "Batch data for %s returned no periods — the recorder has "
-                    "no history for these sensors in that range.",
-                    target_date.strftime("%Y-%m-%d"),
-                )
-                # The empty entry marks the failed load; the next request for
-                # this date sees it and queries the recorder again, so data
-                # the recorder ingests late is still picked up.
-                self._batch_cache[target_date] = {}
-                self._batch_cache_loaded_on[target_date] = today
-                return False
-            self._batch_cache[target_date] = data
-            self._batch_cache_loaded_on[target_date] = today
-            logger.info(
-                "Batch data loaded: %d periods for %s (loaded on %s)",
-                len(data),
-                target_date.strftime("%Y-%m-%d"),
-                today.strftime("%Y-%m-%d"),
-            )
-            return True
-        else:
+        if result.get("status") != "success":
             logger.warning(
                 "Failed to load batch data for %s: %s",
                 target_date.strftime("%Y-%m-%d"),
                 result.get("message", "Unknown error"),
             )
-            # Cache the failure so we don't hammer the recorder on every period.
-            self._batch_cache[target_date] = {}
-            self._batch_cache_loaded_on[target_date] = today
-            return False
+            return None
+        data: _Batch = result.get("data", {})
+        if not data:
+            logger.warning(
+                "Batch data for %s returned no periods — the recorder has "
+                "no history for these sensors in that range.",
+                target_date.strftime("%Y-%m-%d"),
+            )
+            return None
+        self._batch_cache_loaded_on[target_date] = time_utils.today()
+        self._batch_cache[target_date] = data
+        logger.info(
+            "Batch data loaded: %d periods for %s",
+            len(data),
+            target_date.strftime("%Y-%m-%d"),
+        )
+        return data
 
-    def _ensure_power_batch_loaded(self, target_date) -> bool:
-        """Load power sensor batch data for a date (lazy, cached like cumulative batch).
-
-        Returns:
-            True if data was loaded successfully, False otherwise
-        """
-        today = time_utils.today()
-
-        if target_date in self._power_batch_cache:
-            if target_date < today:
-                loaded_on = self._power_batch_cache_loaded_on.get(target_date)
-                if loaded_on != today:
-                    del self._power_batch_cache[target_date]
-                    if target_date in self._power_batch_cache_loaded_on:
-                        del self._power_batch_cache_loaded_on[target_date]
-                else:
-                    return True
-            else:
-                return True
+    def _load_power_batch(self, target_date: date) -> _Batch | None:
+        """Per-period power-sensor energy for a date, or None; cached like _load_batch."""
+        cached = self._fresh_cached_batch(
+            self._power_batch_cache, self._power_batch_cache_loaded_on, target_date
+        )
+        if cached is not None:
+            return cached
 
         if not self.power_sensors:
             logger.debug("No power sensors configured, skipping power batch load")
-            return False
+            return None
 
         logger.info(
             "Loading power sensor batch for %s (%d sensors)",
             target_date.strftime("%Y-%m-%d"),
             len(self.power_sensors),
         )
-
         result = get_power_sensor_data_batch(
             self.ha_controller, self.power_sensors, target_date
         )
-
-        if result.get("status") == "success":
-            data = result.get("data", {})
-            if not data:
-                logger.warning(
-                    "Power sensor batch for %s returned no periods", target_date
-                )
-                return False
-            self._power_batch_cache[target_date] = data
-            self._power_batch_cache_loaded_on[target_date] = today
-            logger.info(
-                "Power sensor batch loaded: %d periods for %s",
-                len(data),
-                target_date.strftime("%Y-%m-%d"),
-            )
-            return True
-        else:
+        if result.get("status") != "success":
             logger.warning(
                 "Failed to load power sensor batch for %s: %s",
                 target_date.strftime("%Y-%m-%d"),
                 result.get("message", "Unknown error"),
             )
-            return False
+            return None
+        data: _Batch = result.get("data", {})
+        if not data:
+            logger.warning("Power sensor batch for %s returned no periods", target_date)
+            return None
+        self._power_batch_cache_loaded_on[target_date] = time_utils.today()
+        self._power_batch_cache[target_date] = data
+        logger.info(
+            "Power sensor batch loaded: %d periods for %s",
+            len(data),
+            target_date.strftime("%Y-%m-%d"),
+        )
+        return data
 
     def _build_power_entity_to_flow_map(self) -> dict[str, str]:
         """Build mapping from power sensor entity IDs (with sensor. prefix) to flow names.
@@ -657,10 +620,11 @@ class SensorCollector:
 
         Returns flow dict compatible with energy_flow_calculator output, or None if unavailable.
         """
-        if not self._ensure_power_batch_loaded(target_date):
+        batch = self._load_power_batch(target_date)
+        if batch is None:
             return None
 
-        period_data = self._power_batch_cache.get(target_date, {}).get(period)
+        period_data = batch.get(period)
         if not period_data:
             return None
 
@@ -702,15 +666,14 @@ class SensorCollector:
         now = time_utils.now()
         target_date = now.date() + timedelta(days=date_offset)
 
-        # Ensure batch data is loaded for this date
-        if not self._ensure_batch_data_loaded(target_date):
+        batch = self._load_batch(target_date)
+        if batch is None:
             logger.error(
                 "Failed to load batch data for %s", target_date.strftime("%Y-%m-%d")
             )
             return None
 
-        # Get data from cache
-        period_data = self._batch_cache.get(target_date, {}).get(period)
+        period_data = batch.get(period)
         if not period_data:
             logger.warning(
                 "Period %d not found in batch cache for %s",

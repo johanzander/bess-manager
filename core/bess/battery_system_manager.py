@@ -386,8 +386,8 @@ class BatterySystemManager:
     VALID_CONTROL_MODES: ClassVar[set[str]] = {"tou", "vpp"}
 
     # A day whose closing quarter the recorder still cannot supply after this
-    # many days is left as recorded: the recorder has most likely purged it,
-    # and every retry re-reads the day's file.
+    # many days is reported and left as recorded: the recorder has most
+    # likely purged it, and every retry re-reads the day's file.
     CLOSING_QUARTER_RETRY_DAYS: ClassVar[int] = 3
 
     # Strategies whose forecast is a window of full calendar days ending at
@@ -2133,54 +2133,62 @@ class BatterySystemManager:
         if os.environ.get("BESS_HISTORICAL_SEED_FILE", ""):
             return
         today = time_utils.today()
-        failed = False
         for days_ago in range(self.CLOSING_QUARTER_RETRY_DAYS, 0, -1):
             day = today - timedelta(days=days_ago)
             try:
                 self._finalize_closing_quarter(day)
+            except HistoricalDataUnavailableError as e:
+                if days_ago < self.CLOSING_QUARTER_RETRY_DAYS:
+                    # Expected while the recorder catches up; retried next run.
+                    logger.warning("Closing quarter for %s remains pending: %s", day, e)
+                else:
+                    self._report_unfinalized_day(day, e)
             except Exception as e:
-                # Days are independent: one that cannot be finalized must not
-                # keep the newer days pending too. Not silent: the failure
-                # reaches the dashboard and the day stays pending.
-                failed = True
-                logger.error(
-                    "Closing quarter for %s could not be finalized: %s", day, e
-                )
-                self._runtime_failure_tracker.record_failure_once(
-                    category="CLOSING_QUARTER_FINALIZATION",
-                    operation=f"Finalizing the closing quarter of {day}",
-                    error=e,
-                )
-        if not failed:
-            self._runtime_failure_tracker.dismiss_by_category(
-                "CLOSING_QUARTER_FINALIZATION"
-            )
+                # Days are independent: one that fails must not keep the
+                # newer days pending too.
+                self._report_unfinalized_day(day, e)
+
+    def _report_unfinalized_day(self, day: date, error: Exception) -> None:
+        """Surface a day whose closing quarter stays a prediction.
+
+        Not silent degradation: the day stays pending for the next run, and
+        the failure reaches the log at ERROR and the dashboard, where the
+        user dismisses it.
+        """
+        logger.error("Closing quarter for %s could not be finalized: %s", day, error)
+        self._runtime_failure_tracker.record_failure_once(
+            category="CLOSING_QUARTER_FINALIZATION",
+            operation=(
+                f"Finalizing the last quarter of {day}; that day's totals "
+                "still use its prediction"
+            ),
+            error=error,
+        )
 
     def _finalize_closing_quarter(self, day: date) -> None:
-        """Replace one completed day's predicted closing quarter with recorder actuals."""
+        """Replace one completed day's predicted closing quarter with recorder actuals.
+
+        Raises:
+            HistoricalDataUnavailableError: the recorder cannot supply it yet.
+            ValueError: the stored day does not have exactly one closing row.
+            OSError: the finalized day could not be saved.
+        """
         view = self.daily_view_store.load_day(day)
         if view is None or not view.finalization_pending:
             return
         closing_period = get_period_count(day) - 1
         closing = [p for p in view.periods if p.period == closing_period]
         if len(closing) != 1:
-            logger.warning(
-                "Closing quarter for %s not finalized: the stored day has %d rows for it",
-                day,
-                len(closing),
+            raise ValueError(
+                f"the stored day has {len(closing)} rows for its closing quarter"
             )
-            return
         original = closing[0]
         # A batch loaded just after midnight, before the recorder committed
         # the day's last readings, would otherwise be finalized for good.
         self.sensor_collector.discard_batch(day)
-        try:
-            energy = self.sensor_collector.collect_energy_data(
-                closing_period, target_date=day
-            )
-        except HistoricalDataUnavailableError as e:
-            logger.warning("Closing quarter for %s remains pending: %s", day, e)
-            return
+        energy = self.sensor_collector.collect_energy_data(
+            closing_period, target_date=day
+        )
         # Energy comes from the recorder; the price stays the one the
         # day was recorded with.
         economic = EconomicData.from_energy_data(
@@ -2206,11 +2214,7 @@ class BatterySystemManager:
             ),
         )
         if not finalized:
-            logger.warning(
-                "Closing quarter for %s remains pending: the day could not be saved",
-                day,
-            )
-            return
+            raise OSError("the finalized day could not be stored")
         logger.info("Closing quarter for %s finalized from the recorder", day)
 
     def _get_price_data(
@@ -2654,13 +2658,8 @@ class BatterySystemManager:
         recent_dates = self.daily_view_store.list_available_dates()[
             -_POWER_DOWN_OCTOPOINTS_LOOKBACK_DAYS:
         ]
-        for day_str in recent_dates:
-            day = date.fromisoformat(day_str)
-            if day == today:
-                continue  # Handled above, from the in-memory list.
-            view = self.daily_view_store.load_day(day)
-            if view is None or not view.power_down_sessions:
-                continue
+
+        def award_octopoints(view: DailyView) -> DailyView | None:
             new_sessions = list(view.power_down_sessions)
             changed = False
             for i, record in enumerate(new_sessions):
@@ -2675,12 +2674,15 @@ class BatterySystemManager:
                     "Power Down session %s awarded %d Octopoints (backfilled on %s)",
                     record.session_start.isoformat(),
                     points,
-                    day,
+                    view.date,
                 )
-            if changed:
-                self.daily_view_store.save_day(
-                    replace(view, power_down_sessions=new_sessions)
-                )
+            return replace(view, power_down_sessions=new_sessions) if changed else None
+
+        for day_str in recent_dates:
+            day = date.fromisoformat(day_str)
+            if day == today:
+                continue  # Handled above, from the in-memory list.
+            self.daily_view_store.update_day(day, award_octopoints)
 
     def _get_planned_intent_for_period(self, period: int) -> str | None:
         """Get the DP-planned strategic intent for a period.

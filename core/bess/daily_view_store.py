@@ -13,6 +13,8 @@ than duplicating that logic — see _daily_view_from_dict in prediction_snapshot
 import json
 import logging
 import os
+import threading
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import date
 from pathlib import Path
@@ -33,12 +35,19 @@ class DailyViewStore:
 
     def __init__(self, persist_dir: Path = PERSIST_DIR):
         self._persist_dir = persist_dir
+        # Serializes writes: the finalize job and the Power Down Octopoints
+        # backfill both rewrite past days from different scheduler threads.
+        self._write_lock = threading.Lock()
 
     def _is_today(self, path: Path) -> bool:
         return path.stem == time_utils.today().isoformat()
 
     def save_day(self, view: DailyView) -> bool:
         """Persist the given day's full view, overwriting any existing file for that date."""
+        with self._write_lock:
+            return self._write_day(view)
+
+    def _write_day(self, view: DailyView) -> bool:
         temporary: Path | None = None
         try:
             self._persist_dir.mkdir(parents=True, exist_ok=True)
@@ -64,6 +73,21 @@ class DailyViewStore:
             if temporary is not None and temporary.exists():
                 temporary.unlink()
 
+    def update_day(
+        self, day: date, change: Callable[[DailyView], DailyView | None]
+    ) -> bool:
+        """Load a saved day, apply change, and save the result as one step.
+
+        change returns the new view, or None to leave the day as it is.
+        Returns True only if a changed view was saved.
+        """
+        with self._write_lock:
+            view = self.load_day(day)
+            if view is None:
+                return False
+            changed = change(view)
+            return changed is not None and self._write_day(changed)
+
     def finalize_period(self, day: date, period: PeriodData) -> bool:
         """Atomically replace a completed day's closing prediction with actuals."""
         if (
@@ -74,14 +98,12 @@ class DailyViewStore:
             raise ValueError(
                 "Finalization requires an actual closing quarter of a completed day"
             )
-        view = self.load_day(day)
-        if view is None:
-            return False
-        if sum(p.period == period.period for p in view.periods) != 1:
-            return False
-        rows = [period if p.period == period.period else p for p in view.periods]
-        return self.save_day(
-            replace(
+
+        def replace_closing_row(view: DailyView) -> DailyView | None:
+            if sum(p.period == period.period for p in view.periods) != 1:
+                return None
+            rows = [period if p.period == period.period else p for p in view.periods]
+            return replace(
                 view,
                 periods=rows,
                 actual_count=sum(p.data_source == "actual" for p in rows),
@@ -90,7 +112,8 @@ class DailyViewStore:
                 total_savings=sum(p.economic.hourly_savings for p in rows),
                 finalization_pending=False,
             )
-        )
+
+        return self.update_day(day, replace_closing_row)
 
     def load_day(self, day: date) -> DailyView | None:
         """Load the persisted view for a specific day, or None if not saved."""

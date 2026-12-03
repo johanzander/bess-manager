@@ -1,6 +1,7 @@
 """Tests for HA Statistics-based consumption forecast."""
 
 from datetime import datetime, timedelta
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -9,6 +10,7 @@ from core.bess.battery_system_manager import (
     BatterySystemManager,
     ha_statistics_quarterly_profile,
 )
+from core.bess.energy_balance import LOAD_BALANCE_COUNTERS
 from core.bess.exceptions import HAStatisticsUnavailableError, ManagedLoadsError
 from core.bess.runtime_failure_tracker import RuntimeFailureTracker
 from core.bess.settings import BatterySettings, HomeSettings
@@ -63,6 +65,7 @@ def _create_manager_with_stats(
     manager.home_settings = home_settings
     manager.battery_settings = battery_settings
     manager._runtime_failure_tracker = RuntimeFailureTracker()
+    manager._derived_load_history = None
 
     return manager
 
@@ -446,3 +449,501 @@ class TestQuarterlyProfileExtraction:
         manager = _create_manager_with_stats(controller, {stat_id: stats})
 
         assert manager._get_ha_statistics_forecast() == pytest.approx(expected)
+
+
+_COUNTER_ENTITIES = {
+    "lifetime_solar_energy": "sensor.pv_total",
+    "lifetime_import_from_grid": "sensor.grid_import_total",
+    "lifetime_export_to_grid": "sensor.grid_export_total",
+    "lifetime_battery_charged": "sensor.battery_charged_total",
+    "lifetime_battery_discharged": "sensor.battery_discharged_total",
+}
+
+
+def _create_manager_without_load_sensor(
+    stats_response: dict, sensors: dict[str, str] | None = None
+) -> BatterySystemManager:
+    """A manager whose controller resolves sensors like the real one does:
+    an unmapped key raises instead of falling back to a dummy entity ID."""
+    controller = MockHomeAssistantController()
+    manager = _create_manager_with_stats(controller, stats_response)
+    controller.sensors = dict(_COUNTER_ENTITIES if sensors is None else sensors)
+
+    def strict_resolve(sensor_key: str) -> tuple[str, str]:
+        if sensor_key not in controller.sensors:
+            raise ValueError(f"No entity ID configured for sensor '{sensor_key}'")
+        return controller.sensors[sensor_key], "configured"
+
+    controller._resolve_entity_id = strict_resolve  # type: ignore[method-assign]
+    return manager
+
+
+def _run_forecast(manager: BatterySystemManager) -> list[float]:
+    with patch("core.bess.battery_system_manager.time_utils") as mock_tu:
+        mock_tu.today.return_value = datetime(2026, 5, 12, tzinfo=TIMEZONE).date()
+        mock_tu.TIMEZONE = TIMEZONE
+        return manager._get_ha_statistics_forecast()
+
+
+def _counter_stats(
+    solar: list[float],
+    grid_import: list[float],
+    grid_export: list[float],
+    charged: list[float],
+    discharged: list[float],
+) -> dict[str, list[dict]]:
+    return {
+        "sensor.pv_total": _make_hourly_stats(solar),
+        "sensor.grid_import_total": _make_hourly_stats(grid_import),
+        "sensor.grid_export_total": _make_hourly_stats(grid_export),
+        "sensor.battery_charged_total": _make_hourly_stats(charged),
+        "sensor.battery_discharged_total": _make_hourly_stats(discharged),
+    }
+
+
+class TestDerivedLoadHistory:
+    """Without a load-consumption sensor, ha_statistics derives the load history
+    from the five lifetime counters every platform already maps, so the
+    strategy works immediately with full recorder history."""
+
+    def test_forecast_follows_energy_balance_of_the_counters(self) -> None:
+        solar = [0.0] * 24
+        solar[12] = 3.0
+        stats = _counter_stats(
+            solar=solar,
+            grid_import=[1.5] * 24,
+            grid_export=[0.5 if h == 12 else 0.0 for h in range(24)],
+            charged=[1.0 if h == 12 else 0.0 for h in range(24)],
+            discharged=[0.0 if h == 12 else 0.5 for h in range(24)],
+        )
+        manager = _create_manager_without_load_sensor(stats)
+
+        result = _run_forecast(manager)
+
+        # Noon: 3.0 + 1.5 + 0.0 - 1.0 - 0.5 = 3.0 kWh/h. Other hours:
+        # 0.0 + 1.5 + 0.5 - 0.0 - 0.0 = 2.0 kWh/h.
+        assert len(result) == 96
+        assert result[12 * 4] == pytest.approx(0.75)
+        assert result[3 * 4] == pytest.approx(0.5)
+        assert sum(result) == pytest.approx(3.0 + 23 * 2.0)
+
+    def test_managed_load_is_subtracted_from_derived_history(self) -> None:
+        stats = _counter_stats(
+            solar=[0.0] * 24,
+            grid_import=[3.0] * 24,
+            grid_export=[0.0] * 24,
+            charged=[0.0] * 24,
+            discharged=[0.0] * 24,
+        )
+        stats["sensor.ev_charger_energy_total"] = _make_hourly_stats([1.0] * 24)
+        manager = _create_manager_without_load_sensor(stats)
+        manager.home_settings.managed_load_sensors = ["sensor.ev_charger_energy_total"]
+
+        result = _run_forecast(manager)
+
+        assert all(v == pytest.approx(0.5) for v in result)
+
+    def test_configured_load_sensor_takes_precedence(self) -> None:
+        stats = _counter_stats(
+            solar=[0.0] * 24,
+            grid_import=[4.0] * 24,
+            grid_export=[0.0] * 24,
+            charged=[0.0] * 24,
+            discharged=[0.0] * 24,
+        )
+        stats["sensor.load_energy_total"] = _make_hourly_stats([2.0] * 24)
+        manager = _create_manager_without_load_sensor(
+            stats,
+            sensors={
+                **_COUNTER_ENTITIES,
+                "lifetime_load_consumption": "sensor.load_energy_total",
+            },
+        )
+
+        result = _run_forecast(manager)
+
+        assert all(v == pytest.approx(0.5) for v in result)
+
+    def test_unmapped_counter_makes_strategy_unavailable(self) -> None:
+        sensors = dict(_COUNTER_ENTITIES)
+        del sensors["lifetime_battery_charged"]
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        manager = _create_manager_without_load_sensor(stats, sensors=sensors)
+
+        with pytest.raises(HAStatisticsUnavailableError, match="battery_charged"):
+            _run_forecast(manager)
+
+    def test_counter_without_statistics_makes_strategy_unavailable(self) -> None:
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        del stats["sensor.battery_discharged_total"]
+        manager = _create_manager_without_load_sensor(stats)
+
+        with pytest.raises(HAStatisticsUnavailableError):
+            _run_forecast(manager)
+
+    def test_hour_missing_from_one_counter_is_not_derived_from_the_rest(
+        self,
+    ) -> None:
+        """Deriving an hour from four counters would drop a whole term (here
+        the battery charge), overstating load — the hour must be left out."""
+        stats = _counter_stats(
+            solar=[0.0] * 24,
+            grid_import=[3.0] * 24,
+            grid_export=[0.0] * 24,
+            charged=[1.0] * 24,
+            discharged=[0.0] * 24,
+        )
+        stats["sensor.battery_charged_total"] = [
+            e
+            for e in stats["sensor.battery_charged_total"]
+            if datetime.fromtimestamp(e["start"] / 1000, TIMEZONE).hour != 5
+        ]
+        manager = _create_manager_without_load_sensor(stats)
+
+        result = _run_forecast(manager)
+
+        assert result[5 * 4] == pytest.approx(0.0)
+        assert result[6 * 4] == pytest.approx(0.5)
+
+    def test_inconsistent_hour_never_forecasts_negative_load(self) -> None:
+        stats = _counter_stats(
+            solar=[0.0] * 24,
+            grid_import=[1.0] * 24,
+            grid_export=[0.0] * 24,
+            charged=[3.0 if h == 2 else 0.0 for h in range(24)],
+            discharged=[0.0] * 24,
+        )
+        manager = _create_manager_without_load_sensor(stats)
+
+        result = _run_forecast(manager)
+
+        assert result[2 * 4] == pytest.approx(0.0)
+        assert result[3 * 4] == pytest.approx(0.25)
+
+
+class TestDerivedLoadHistoryReviewFindings:
+    """Review findings on #941."""
+
+    def test_debug_export_carries_each_counters_raw_stats(self) -> None:
+        """A replay derives the history again from the five counters, so the
+        export must hold their raw stats, not only the derived result (#941)."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        manager = _create_manager_without_load_sensor(stats)
+
+        with patch("core.bess.battery_system_manager.time_utils") as mock_tu:
+            mock_tu.today.return_value = datetime(2026, 5, 12, tzinfo=TIMEZONE).date()
+            mock_tu.TIMEZONE = TIMEZONE
+            export = manager.get_ha_statistics_for_debug_export()
+
+        assert export is not None
+        assert set(export["source_stats"]) == set(_COUNTER_ENTITIES.values())
+        assert export["source_stats"]["sensor.pv_total"] == stats["sensor.pv_total"]
+
+    def test_derived_history_is_fetched_once_per_day(self) -> None:
+        """The window is [today-7, today), fixed for the whole day, so the five
+        counters need not be re-queried on every prediction fetch — users on
+        another strategy pay for it through the side-by-side comparison (#941)."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        manager = _create_manager_without_load_sensor(stats)
+        controller = manager._controller
+        assert controller is not None
+        queries: list[list[str]] = []
+        original = controller.get_statistics_during_period
+
+        def counting(statistic_ids: list[str], *args: Any, **kwargs: Any) -> dict:
+            queries.append(statistic_ids)
+            return original(statistic_ids, *args, **kwargs)
+
+        controller.get_statistics_during_period = counting  # type: ignore[method-assign]
+
+        _run_forecast(manager)
+        _run_forecast(manager)
+
+        assert len(queries) == len(LOAD_BALANCE_COUNTERS)
+
+    def test_mapped_load_sensor_without_history_falls_through_to_derived(
+        self,
+    ) -> None:
+        """A just-mapped load sensor has no recorder history yet; the counters
+        do. Same rule as the lifetime reading, which derives when the sensor
+        is absent or unreadable (#941)."""
+        stats = _counter_stats(
+            solar=[0.0] * 24,
+            grid_import=[2.0] * 24,
+            grid_export=[0.0] * 24,
+            charged=[0.0] * 24,
+            discharged=[0.0] * 24,
+        )
+        manager = _create_manager_without_load_sensor(
+            stats,
+            sensors={
+                **_COUNTER_ENTITIES,
+                "lifetime_load_consumption": "sensor.new_load_energy_total",
+            },
+        )
+
+        result = _run_forecast(manager)
+
+        assert all(v == pytest.approx(0.5) for v in result)
+
+    def test_energy_shifted_across_an_hour_boundary_keeps_the_daily_total(
+        self,
+    ) -> None:
+        """3 kWh charged from the grid just before 02:00: the import lands in
+        hour 1, the charge in hour 2. Flooring hour 2 at 0 alone would leave
+        hour 1 overstated; carrying the deficit back keeps the total (#941)."""
+        grid_import = [1.0] * 24
+        grid_import[1] += 3.0
+        stats = _counter_stats(
+            solar=[0.0] * 24,
+            grid_import=grid_import,
+            grid_export=[0.0] * 24,
+            charged=[3.0 if h == 2 else 0.0 for h in range(24)],
+            discharged=[0.0] * 24,
+        )
+        manager = _create_manager_without_load_sensor(stats)
+
+        result = _run_forecast(manager)
+
+        assert sum(result) == pytest.approx(24 * 1.0)
+        assert all(v >= 0.0 for v in result)
+
+    def test_recorder_row_without_change_is_an_absent_hour(self) -> None:
+        """A {start, sum}-only row (e.g. after a statistics repair) must not
+        crash the derivation outside the strategy's fallback (#941)."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        del stats["sensor.pv_total"][5]["change"]
+        manager = _create_manager_without_load_sensor(stats)
+
+        result = _run_forecast(manager)
+
+        assert len(result) == 96
+
+
+def _counting_queries(manager: BatterySystemManager) -> list[list[str]]:
+    controller = manager._controller
+    assert controller is not None
+    queries: list[list[str]] = []
+    original = controller.get_statistics_during_period
+
+    def counting(statistic_ids: list[str], *args: Any, **kwargs: Any) -> dict:
+        queries.append(statistic_ids)
+        return original(statistic_ids, *args, **kwargs)
+
+    controller.get_statistics_during_period = counting  # type: ignore[method-assign]
+    return queries
+
+
+def remap(manager: BatterySystemManager, **changes: str | None) -> None:
+    """Change sensor mappings; None unmaps the key."""
+    controller = manager._controller
+    assert controller is not None
+    sensors = {**controller.sensors, **changes}
+    controller.sensors = {k: v for k, v in sensors.items() if v is not None}
+
+
+class TestDerivedLoadHistoryReReview:
+    """Re-review findings on #941."""
+
+    def test_load_sensor_with_too_little_history_falls_through_to_derived(
+        self,
+    ) -> None:
+        """A sensor mapped this morning has a few hours; the counters have 7
+        days. Choosing the sensor only to fail the 12-hour check would leave
+        the forecast on the fixed profile for a day (#941)."""
+        stats = _counter_stats(
+            solar=[0.0] * 24,
+            grid_import=[2.0] * 24,
+            grid_export=[0.0] * 24,
+            charged=[0.0] * 24,
+            discharged=[0.0] * 24,
+        )
+        stats["sensor.new_load_energy_total"] = _make_hourly_stats([9.0] * 24)[-3:]
+        manager = _create_manager_without_load_sensor(
+            stats,
+            sensors={
+                **_COUNTER_ENTITIES,
+                "lifetime_load_consumption": "sensor.new_load_energy_total",
+            },
+        )
+
+        result = _run_forecast(manager)
+
+        assert all(v == pytest.approx(0.5) for v in result)
+
+    def test_unusable_load_sensor_is_reported_on_the_dashboard(self) -> None:
+        """A mapped load sensor without recorder history (a typo, no
+        state_class) is a configuration error; falling through to the
+        counters must not hide it (rules.md: failures reach the tracker)."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        manager = _create_manager_without_load_sensor(
+            stats,
+            sensors={
+                **_COUNTER_ENTITIES,
+                "lifetime_load_consumption": "sensor.typo_energy_total",
+            },
+        )
+
+        _run_forecast(manager)
+
+        assert manager._runtime_failure_tracker.has_active_failure(
+            "HA_STATISTICS_LOAD_SENSOR"
+        )
+
+    def test_history_missing_its_last_hour_is_not_cached(self) -> None:
+        """A fetch just after midnight, before HA compiled the 23:00 hour,
+        must not freeze that gap until the next midnight (#941)."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        for entries in stats.values():
+            entries.pop()
+        manager = _create_manager_without_load_sensor(stats)
+        queries = _counting_queries(manager)
+
+        _run_forecast(manager)
+        _run_forecast(manager)
+
+        assert len(queries) == 2 * len(LOAD_BALANCE_COUNTERS)
+
+    def test_remapped_counter_is_not_served_from_the_cache(self) -> None:
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        stats["sensor.new_pv_total"] = stats["sensor.pv_total"]
+        manager = _create_manager_without_load_sensor(stats)
+        queries = _counting_queries(manager)
+
+        _run_forecast(manager)
+        remap(manager, lifetime_solar_energy="sensor.new_pv_total")
+        _run_forecast(manager)
+
+        assert ["sensor.new_pv_total"] in queries
+
+    def test_unmapped_counter_is_not_served_from_the_cache(self) -> None:
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        manager = _create_manager_without_load_sensor(stats)
+
+        _run_forecast(manager)
+        remap(manager, lifetime_battery_charged=None)
+
+        with pytest.raises(HAStatisticsUnavailableError, match="unmapped"):
+            _run_forecast(manager)
+
+    def test_deficit_is_taken_from_the_high_neighbour_after_it(self) -> None:
+        """Charge lands in hour 1 and its grid import in hour 2: the high hour
+        is the one after the negative hour, not before (#941)."""
+        grid_import = [1.0] * 24
+        grid_import[2] += 3.0
+        stats = _counter_stats(
+            solar=[0.0] * 24,
+            grid_import=grid_import,
+            grid_export=[0.0] * 24,
+            charged=[3.0 if h == 1 else 0.0 for h in range(24)],
+            discharged=[0.0] * 24,
+        )
+        manager = _create_manager_without_load_sensor(stats)
+
+        result = _run_forecast(manager)
+
+        assert result[0 * 4] == pytest.approx(0.25)
+        assert result[1 * 4] == pytest.approx(0.0)
+        assert result[2 * 4] == pytest.approx(0.5)
+        assert sum(result) == pytest.approx(24 * 1.0)
+
+    def test_load_sensor_warning_clears_when_the_sensor_is_unmapped(self) -> None:
+        """Unmapping the unusable sensor — what the warning suggests — must
+        clear it; the derived history is then the intended source (#941)."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        manager = _create_manager_without_load_sensor(
+            stats,
+            sensors={
+                **_COUNTER_ENTITIES,
+                "lifetime_load_consumption": "sensor.typo_energy_total",
+            },
+        )
+        _run_forecast(manager)
+
+        remap(manager, lifetime_load_consumption=None)
+        _run_forecast(manager)
+
+        assert not manager._runtime_failure_tracker.has_active_failure(
+            "HA_STATISTICS_LOAD_SENSOR"
+        )
+
+    def test_load_sensor_warning_clears_when_the_strategy_changes(self) -> None:
+        """On another strategy the sensor's recorder history does not matter;
+        the side-by-side comparison still reaches here and must clear it."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        manager = _create_manager_without_load_sensor(
+            stats,
+            sensors={
+                **_COUNTER_ENTITIES,
+                "lifetime_load_consumption": "sensor.typo_energy_total",
+            },
+        )
+        _run_forecast(manager)
+
+        manager.home_settings.consumption_strategy = "fixed"
+        _run_forecast(manager)
+
+        assert not manager._runtime_failure_tracker.has_active_failure(
+            "HA_STATISTICS_LOAD_SENSOR"
+        )
+
+    def test_unusable_load_sensor_is_logged_at_error(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """rules.md: continuing on a fallback requires the failure to reach the
+        tracker and be logged at ERROR."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        manager = _create_manager_without_load_sensor(
+            stats,
+            sensors={
+                **_COUNTER_ENTITIES,
+                "lifetime_load_consumption": "sensor.typo_energy_total",
+            },
+        )
+
+        with caplog.at_level("ERROR", logger="core.bess.battery_system_manager"):
+            _run_forecast(manager)
+
+        assert any("sensor.typo_energy_total" in r.message for r in caplog.records)
+
+    def test_load_sensor_warning_waits_for_a_successful_derivation(self) -> None:
+        """The warning says the history was derived from the counters; if the
+        derivation fails, that would contradict the fixed-profile fallback
+        banner shown alongside it (#941)."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        del stats["sensor.pv_total"]
+        manager = _create_manager_without_load_sensor(
+            stats,
+            sensors={
+                **_COUNTER_ENTITIES,
+                "lifetime_load_consumption": "sensor.typo_energy_total",
+            },
+        )
+
+        with pytest.raises(HAStatisticsUnavailableError):
+            _run_forecast(manager)
+
+        assert not manager._runtime_failure_tracker.has_active_failure(
+            "HA_STATISTICS_LOAD_SENSOR"
+        )
+
+    def test_unusable_load_sensor_is_logged_at_error_once(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Every forecast call re-checks the sensor; an ERROR each time would
+        flood the log while the warning is already on the dashboard."""
+        stats = _counter_stats(*([[1.0] * 24] * 5))
+        manager = _create_manager_without_load_sensor(
+            stats,
+            sensors={
+                **_COUNTER_ENTITIES,
+                "lifetime_load_consumption": "sensor.typo_energy_total",
+            },
+        )
+
+        with caplog.at_level("ERROR", logger="core.bess.battery_system_manager"):
+            _run_forecast(manager)
+            _run_forecast(manager)
+
+        errors = [r for r in caplog.records if "sensor.typo_energy_total" in r.message]
+        assert len(errors) == 1

@@ -152,3 +152,28 @@ def test_fall_back_day_repeated_hour_uses_its_first_occurrence() -> None:
     overrides = _replay_soc().replay_soc_overrides(scenario, "02:30")
 
     assert float(overrides[_SOC_ENTITY]) == pytest.approx(50.0 / _CAPACITY * 100)
+
+
+def test_mock_ha_serves_the_captured_counter_stats_of_a_derived_history() -> None:
+    """A derived-history export carries each counter's raw stats; the replay
+    queries those counters to derive the history again, so the mock must
+    serve them (#941)."""
+    server = _load_module("mock_ha_server", "scripts/mock_ha/server.py")
+    counter = [{"start": "2026-05-05T00:00:00+00:00", "change": 1.5}]
+
+    server._load_ha_statistics(
+        {
+            "statistic_id": "derived:lifetime_energy_balance",
+            "stats": [{"start": "2026-05-05T00:00:00+00:00", "change": 1.5}],
+            "source_stats": {"sensor.grid_import_total": counter},
+        }
+    )
+
+    assert (
+        server._real_recorder_statistics(
+            "sensor.grid_import_total",
+            "2026-05-05T00:00:00+00:00",
+            "2026-05-06T00:00:00+00:00",
+        )
+        == counter
+    )

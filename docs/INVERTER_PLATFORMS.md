@@ -65,7 +65,7 @@ declares which it supports, mapped to BESS sensor keys): **charge window**
 **reserve / discharge-stop SOC** · **charge rate** · **discharge rate** ·
 **grid-charge enable**.
 
-### The six platforms as coordinates
+### The seven platforms as coordinates
 
 | Platform | Transport | Scheduling model | Controller | Detection marker / service | Suffix map |
 |----------|-----------|------------------|------------|----------------------------|-----------|
@@ -120,7 +120,7 @@ can't bridge that; open an issue describing what it needs.
 
 ## How BESS Controls Each Platform
 
-### Growatt MIN (Cloud) — `growatt_min`
+### Growatt MIN (Cloud) — `growatt_server_min`
 
 BESS writes a 24-hour TOU (Time of Use) schedule to the inverter using up to
 9 time slots. Each slot specifies a time range and battery mode (battery_first
@@ -135,7 +135,7 @@ growatt_server.update_time_segment(segment_id, start_time, end_time, mode, enabl
 - Grid charge enable/disable: `switch.turn_on` / `switch.turn_off`
 - Charge/discharge rate: `number.set_value`
 
-### Growatt MIN (Local) — `growatt_solax_modbus` (GEN4)
+### Growatt MIN (Local) — `solax_modbus_growatt_min` (GEN4)
 
 Uses a **single TOU segment** (slot 1) with a full-day time window
 (`00:00-23:59`). The battery mode is updated per-period via `apply_period()`
@@ -213,7 +213,7 @@ re-derived at dispatch) and exposed as `PeriodData.decision.curtailed`
 distinct from a genuinely profitable export — see
 `core/bess/dp_battery_algorithm.py`'s `_build_period_data`.
 
-### Growatt MIX/SPH (Local) — `growatt_solax_modbus_gen3` (GEN3)
+### Growatt MIX/SPH (Local) — `solax_modbus_growatt_sph` (GEN3)
 
 GEN3 models (MIX/SPA/SPH) connected via the solax_modbus Growatt plugin.
 These use **mode-specific time slots** rather than numbered TOU slots:
@@ -238,7 +238,7 @@ load consumption but no `total_yield`. BESS derives
 ### Growatt VPP control mode (GEN3 + GEN4) — *(experimental)*
 
 *Not yet real-world validated — see
-[`docs/agents/memory/project_platform_maturity.md`](agents/memory/project_platform_maturity.md).*
+[`docs/agents/memory/project_platform_maturity.md`](https://github.com/johanzander/bess-manager/blob/main/docs/agents/memory/project_platform_maturity.md).*
 
 `solax_modbus_growatt_min` (GEN4) and `solax_modbus_growatt_sph` (GEN3) both
 support a second control strategy, `control_mode="vpp"`, selectable via the
@@ -345,7 +345,7 @@ and exporting. The DP's SOLAR_EXPORT-below-max candidate (issue #313)
 assumes charging can be blocked, an assumption that only holds for
 TOU-style hardware rate control unless VPP mode is given an equivalent
 signal — see
-[`docs/superpowers/specs/2026-07-20-vpp-passive-charge-block-design.md`](superpowers/specs/2026-07-20-vpp-passive-charge-block-design.md)
+[`docs/superpowers/specs/2026-07-20-vpp-passive-charge-block-design.md`](https://github.com/johanzander/bess-manager/blob/main/docs/superpowers/specs/2026-07-20-vpp-passive-charge-block-design.md)
 for the full design (a `block_passive_charging` flag threaded through
 `InverterController.apply_period`, computed once from intent, acted on only
 by forced-power/VPP-style controllers).
@@ -468,7 +468,7 @@ GEN4 default flips to `"vpp"`, then the `"tou"` code path and setting are
 removed entirely in a later release — no user migration needed, since this is
 a setting inside the existing platform IDs, not a new platform ID.
 
-### Growatt SPH (Cloud) — `growatt_sph`
+### Growatt SPH (Cloud) — `growatt_server_sph`
 
 SPH inverters use separate charge and discharge period lists (max 3 each)
 rather than TOU slots. Each write sets all periods at once with global power
@@ -484,7 +484,7 @@ growatt_server.write_ac_discharge_times(periods, power, stop_soc)
 number or switch entities for SPH models. All control (power rates, SOC
 limits, grid charge) is embedded in the service call parameters.
 
-### SolaX — `solax`
+### SolaX — `solax_modbus_native`
 
 SolaX inverters have no persistent TOU schedule. BESS issues VPP (Virtual
 Power Plant) commands at each 15-minute period boundary. Commands auto-expire
@@ -716,7 +716,7 @@ configuration.
 (mapping "1234567" to day-of-week slots) and out-of-period battery behavior
 remain unverified on real hardware — currently specified per the `huawei_solar`
 integration's source code (`services.py`). See
-[`docs/superpowers/specs/2026-07-22-issue-120-huawei-inverter-platform-design.md`](superpowers/specs/2026-07-22-issue-120-huawei-inverter-platform-design.md)
+[`docs/superpowers/specs/2026-07-22-issue-120-huawei-inverter-platform-design.md`](https://github.com/johanzander/bess-manager/blob/main/docs/superpowers/specs/2026-07-22-issue-120-huawei-inverter-platform-design.md)
 for design rationale and open items.
 
 ---
@@ -993,7 +993,7 @@ slot and reports the missing entities in the health check.
 | `huawei_tou_periods` | sensor | `storage_huawei_luna2000_time_of_use_charging_and_discharging_periods` | Optional: programmed TOU periods, read back at startup (#431) |
 | `huawei_excess_pv_mode` | select | `storage_excess_pv_energy_use_in_tou` | Optional: PV surplus to battery or grid outside a TOU period, set per period from the plan |
 | `huawei_forcible_status` | sensor | `forcible_charge_discharge_write` | Optional: forcible charge/discharge status (`mode` attribute); enables battery export via forcible discharge |
-| `local_load_power` | sensor | `active_power` | Home consumption (W) |
+| `local_load_power` | sensor | — (no load register outside an EMMA) | Optional "Household Load Power": not auto-mapped. Left empty, BESS derives live home load from the power balance (#598). Do not map `active_power` — it is the inverter's signed AC output and goes negative while grid-charging (#818) |
 | `pv_power` | sensor | `input_power` | Real-time solar PV power (W) |
 | `import_power` / `export_power` | sensor | `power_meter_active_power` (separate power-meter device, signed) | Net grid power (W); both keys map to this entity, split by sign at read time (`grid_power_polarity`, `"export_positive"` — issue #438) |
 

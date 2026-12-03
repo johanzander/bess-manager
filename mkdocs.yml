@@ -1,0 +1,87 @@
+site_name: BESS Manager
+site_description: Smart battery optimization for Home Assistant
+repo_url: https://github.com/johanzander/bess-manager
+repo_name: johanzander/bess-manager
+edit_uri: edit/main/docs/
+
+docs_dir: docs
+
+# Agent instructions and design/plan archives are for contributors' tooling,
+# not end-user documentation.
+exclude_docs: |
+  agents/
+  superpowers/
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Installation: INSTALLATION.md
+      - User guide: USER_GUIDE.md
+      - Inverter platforms: INVERTER_PLATFORMS.md
+  - How it works:
+      - Algorithm explained: ALGORITHM_EXPLAINED.md
+  - Developers:
+      - Development guide: DEVELOPMENT.md
+      - Software design: SOFTWARE_DESIGN.md
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: teal
+      accent: amber
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: teal
+      accent: amber
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  icon:
+    logo: material/battery-charging-high
+    repo: fontawesome/brands/github
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      # GitHub-style heading anchors, so links written for GitHub
+      # (e.g. "managed-loads--excluding-…" from an em dash) work here too.
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+
+plugins:
+  - search

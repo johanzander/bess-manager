@@ -1156,6 +1156,10 @@ class FakeBatteryWhoseStartTimesOut(FakeForcibleBattery):
         super().huawei_forcible_discharge(power_w, duration_min)
         raise TimeoutError("HA did not answer within 10 s")
 
+    def get_huawei_forcible_mode(self) -> str:
+        # And the status sensor hasn't refreshed: it still reads Stop.
+        return "Stop"
+
 
 class FakeBatteryWithStuckDischargeStatus(FakeForcibleBattery):
     """The status sensor still reads Discharge after BESS's stop."""
@@ -1428,17 +1432,12 @@ class TestForcibleBatteryExport:
         without relying on a status sensor that may read Stop (#939)."""
         controller.apply_intents(make_schedule_mock(export_day()[0]))
         battery = FakeBatteryWhoseStartTimesOut()
-        battery.mode = "Stop"
 
         with wall_clock_in(72):
             success, _ = controller.apply_period(
                 battery, False, 100, True, strategic_intent="BATTERY_EXPORT"
             )
         assert not success
-        battery_status_lags = FakeBatteryWithLaggingStatus.get_huawei_forcible_mode
-        battery.get_huawei_forcible_mode = (  # type: ignore[method-assign]
-            lambda: battery_status_lags(battery)
-        )
         with wall_clock_in(73):
             controller.apply_period(battery, False, 0, False, strategic_intent="IDLE")
 

@@ -276,14 +276,18 @@ class HuaweiController(InverterController):
             power_w = min(power_w, int(battery_max_w))
 
         quarter = self._quarter()
+        # After a failed start no other start goes out this quarter, whatever
+        # its power (a re-plan and an older retry can alternate); after a
+        # successful one only a real power change is sent.
         attempt = self._export_attempt
-        if attempt is not None and attempt[:2] == (quarter, power_w):
-            if attempt[2]:
+        if attempt is not None and attempt[0] == quarter:
+            if not attempt[2]:
+                return False, (
+                    f"huawei_forcible_discharge({attempt[1]}W) failed earlier "
+                    "this quarter — next attempt next quarter"
+                )
+            if attempt[1] == power_w:
                 return True, ""
-            return False, (
-                f"huawei_forcible_discharge({power_w}W) failed earlier this "
-                "quarter — next attempt next quarter"
-            )
         self._stop_owed = True
         self._stop_attempt = None
         self._export_attempt = (quarter, power_w, False)

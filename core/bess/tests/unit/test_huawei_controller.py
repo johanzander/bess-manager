@@ -1500,6 +1500,23 @@ class TestForcibleBatteryExport:
         assert battery.discharge_calls == 1
         assert not any(success for success, _ in results)
 
+    def test_failed_start_is_not_resent_at_another_power_within_the_quarter(
+        self, controller: HuaweiController
+    ) -> None:
+        """A mid-quarter re-plan changes the power while a retry still carries
+        the old one; alternating them must not defeat the one-start bound on
+        a stalled link (#939)."""
+        controller.apply_intents(make_schedule_mock(export_day()[0]))
+        battery = FakeBatteryWhoseStartTimesOut()
+
+        with wall_clock_in(72):
+            for rate in (100, 60, 100, 60):
+                controller.apply_period(
+                    battery, False, rate, True, strategic_intent="BATTERY_EXPORT"
+                )
+
+        assert battery.discharge_calls == 1
+
     def test_failed_start_is_tried_again_next_quarter(
         self, controller: HuaweiController
     ) -> None:

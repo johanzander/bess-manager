@@ -159,9 +159,18 @@ class HuaweiController(InverterController):
         """Initialize the Huawei controller."""
         super().__init__(battery_settings)
         self._periods: list[dict] = []
-        # (quarter, power_w) of the forced discharge BESS last issued and has
-        # not yet stopped; None when BESS has none running.
+        # (quarter, power_w) of the last forced discharge BESS issued
+        # successfully and has not stopped since — so a re-apply in the same
+        # quarter doesn't re-send it.
         self._forced_export: tuple[int, int] | None = None
+        # True from the moment BESS sends a forced discharge — before the call
+        # returns, since one that times out may still have reached the battery
+        # (#937) — until BESS's own stop succeeds.
+        self._stop_owed = False
+        # The quarter in which BESS last stopped a forced discharge, so a
+        # status sensor still reading Discharge doesn't trigger a stop on
+        # every re-apply in that quarter.
+        self._stopped_in_quarter: int | None = None
 
     def apply_period(
         self,
@@ -202,9 +211,11 @@ class HuaweiController(InverterController):
         while a write fails) does not re-send it, or a failing select would
         turn into a Modbus write flood (#943).
 
-        Stopping uses two signals. A forced discharge BESS issued itself is
-        stopped without reading the status sensor, which may not have
-        refreshed yet. Otherwise the sensor decides — reading the battery,
+        Stopping uses two signals. A forced discharge BESS sent itself —
+        including one whose call raised, since it may still have reached the
+        battery — is stopped without reading the status sensor, which may not
+        have refreshed yet. Otherwise the sensor decides, except in a quarter
+        where BESS already stopped one (the sensor may still read Discharge) — reading the battery,
         not BESS's own record (#551), so one left running by a restart is
         stopped too. With the sensor mapped, BESS therefore owns forcible
         discharge: one running outside a BATTERY_EXPORT period is stopped,
@@ -217,8 +228,11 @@ class HuaweiController(InverterController):
         if strategic_intent == "BATTERY_EXPORT" and discharge_rate > 0:
             return self._start_forcible_export(controller, discharge_rate)
 
+        quarter = time_utils.get_current_period_index()
         try:
-            if self._forced_export is None:
+            if not self._stop_owed:
+                if self._stopped_in_quarter == quarter:
+                    return True, ""
                 mode = controller.get_huawei_forcible_mode()
                 if mode not in FORCIBLE_MODES:
                     return False, f"unrecognised forcible status mode '{mode}'"
@@ -231,6 +245,8 @@ class HuaweiController(InverterController):
         except Exception as e:
             return False, f"stopping forcible discharge failed: {e}"
         self._forced_export = None
+        self._stop_owed = False
+        self._stopped_in_quarter = quarter
         return True, ""
 
     def _start_forcible_export(
@@ -251,6 +267,8 @@ class HuaweiController(InverterController):
         quarter = time_utils.get_current_period_index()
         if self._forced_export == (quarter, power_w):
             return True, ""
+        self._stop_owed = True
+        self._stopped_in_quarter = None
         try:
             controller.huawei_forcible_discharge(
                 power_w=power_w, duration_min=FORCIBLE_EXPORT_DURATION_MIN

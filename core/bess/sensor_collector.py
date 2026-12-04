@@ -7,7 +7,7 @@ in-process ``PowerSampleBuffer`` (#387).
 """
 
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import ClassVar
 
 from . import time_utils
@@ -23,6 +23,10 @@ logger = logging.getLogger(__name__)
 
 # {period: {entity_id: value}} for one day, as the recorder batch helpers return it.
 _Batch = dict[int, dict[str, float]]
+
+# How long after midnight the HA recorder may still be committing the previous
+# day's last readings (its commit interval is seconds by default).
+_RECORDER_COMMIT_MARGIN = timedelta(minutes=5)
 
 
 class SensorCollector:
@@ -43,7 +47,7 @@ class SensorCollector:
 
         # Batch mode: fetch all periods in 1-2 queries instead of 176 (98% faster)
         self._batch_cache: dict[date, _Batch] = {}
-        self._batch_cache_loaded_on: dict[date, date] = {}
+        self._batch_cache_fetched_at: dict[date, datetime] = {}
 
         # Simple cache: last known cumulative sensor readings (for current - previous = delta)
         self._last_readings: dict[str, float] | None = None
@@ -76,7 +80,7 @@ class SensorCollector:
         }
         self.power_sensors = self._resolve_power_sensor_ids()
         self._power_batch_cache: dict[date, _Batch] = {}
-        self._power_batch_cache_loaded_on: dict[date, date] = {}
+        self._power_batch_cache_fetched_at: dict[date, datetime] = {}
 
         # Live power-sample buffer for in-process runtime gap-fill (#387)
         self._power_sample_buffer = PowerSampleBuffer()
@@ -193,7 +197,6 @@ class SensorCollector:
             if historical_day
             else time_utils.timestamp_to_period_index(now)
         )
-        date_offset = (requested_date - now.date()).days
         if period >= current_period:
             raise ValueError(
                 f"Period {period} is still in progress or in the future, cannot collect complete data"
@@ -216,31 +219,17 @@ class SensorCollector:
             )
 
             # Get current period readings from the HA recorder
-            current_readings = self._get_period_readings(
-                period, date_offset=date_offset
-            )
+            current_readings = self._get_period_readings(period, requested_date)
             if not current_readings:
                 raise HistoricalDataUnavailableError(
                     f"No recorder history available for period {period}. Cannot calculate energy flows."
                 )
 
-            # Get previous period readings from the HA recorder
-            if period == 0:
-                # Period 0 needs yesterday's last period
-                prev_period = (
-                    time_utils.get_period_count(requested_date - timedelta(days=1)) - 1
-                )
-                date_offset -= 1
-            else:
-                # All other periods need previous period from today
-                prev_period = period - 1
-
-            previous_readings = self._get_period_readings(
-                prev_period, date_offset=date_offset
-            )
+            prev_date, prev_period = self._previous_boundary(requested_date, period)
+            previous_readings = self._get_period_readings(prev_period, prev_date)
             if not previous_readings:
                 raise HistoricalDataUnavailableError(
-                    f"No recorder history available for period {prev_period} (date_offset={date_offset}). "
+                    f"No recorder history available for period {prev_period} of {prev_date}. "
                     f"Cannot calculate delta for period {period}."
                 )
         else:
@@ -261,20 +250,11 @@ class SensorCollector:
                 logger.info(
                     f"Period {period}: First runtime collection, querying the HA recorder for previous period"
                 )
-                if period == 0:
-                    prev_period = (
-                        time_utils.get_period_count(requested_date - timedelta(days=1))
-                        - 1
-                    )
-                    date_offset -= 1
-                else:
-                    prev_period = period - 1
-                previous_readings = self._get_period_readings(
-                    prev_period, date_offset=date_offset
-                )
+                prev_date, prev_period = self._previous_boundary(requested_date, period)
+                previous_readings = self._get_period_readings(prev_period, prev_date)
                 if not previous_readings:
                     raise HistoricalDataUnavailableError(
-                        f"No recorder history available for period {prev_period} (date_offset={date_offset})"
+                        f"No recorder history available for period {prev_period} of {prev_date}"
                     )
             else:
                 # Use cached readings from previous period (START of period)
@@ -484,32 +464,37 @@ class SensorCollector:
 
         return energy_data
 
-    def discard_batch(self, target_date: date) -> None:
+    def _discard_batch(self, target_date: date) -> None:
         """Drop the cached recorder batches for a date so the next read re-fetches them."""
         # pop, not del: the finalize job and the schedule update run on
         # different scheduler threads and may both drop the same entry.
         for cache in (
             self._batch_cache,
-            self._batch_cache_loaded_on,
+            self._batch_cache_fetched_at,
             self._power_batch_cache,
-            self._power_batch_cache_loaded_on,
+            self._power_batch_cache_fetched_at,
         ):
             cache.pop(target_date, None)
 
     @staticmethod
     def _fresh_cached_batch(
-        cache: dict[date, _Batch], loaded_on: dict[date, date], target_date: date
+        cache: dict[date, _Batch], fetched_at: dict[date, datetime], target_date: date
     ) -> _Batch | None:
-        """Return a cached batch that still holds the whole day, or None.
+        """Return a cached batch that holds the whole of a past day, or None.
 
-        A past day's batch only holds the whole day if it was loaded after the
-        day ended: one loaded at 23:45 lacks the day's last quarter.
+        Today's batch is reused as it is. A past day's batch is only whole if
+        its fetch started after the day ended and the recorder had committed
+        the day's last readings: one fetched at 23:45, or a few seconds after
+        midnight, lacks the closing quarter.
         """
         data = cache.get(target_date)
-        if data is None:
-            return None
-        today = time_utils.today()
-        if target_date < today and loaded_on.get(target_date) != today:
+        if data is None or target_date >= time_utils.today():
+            return data
+        started = fetched_at.get(target_date)
+        day_end = time_utils.period_start(
+            target_date, time_utils.get_period_count(target_date)
+        )
+        if started is None or started < day_end + _RECORDER_COMMIT_MARGIN:
             return None
         return data
 
@@ -522,7 +507,7 @@ class SensorCollector:
         up data it ingested late.
         """
         cached = self._fresh_cached_batch(
-            self._batch_cache, self._batch_cache_loaded_on, target_date
+            self._batch_cache, self._batch_cache_fetched_at, target_date
         )
         if cached is not None:
             return cached
@@ -532,6 +517,7 @@ class SensorCollector:
             target_date.strftime("%Y-%m-%d"),
             len(self.cumulative_sensors),
         )
+        fetch_started = time_utils.now()
         result = get_sensor_data_batch(
             self.ha_controller, self.cumulative_sensors, target_date
         )
@@ -550,7 +536,7 @@ class SensorCollector:
                 target_date.strftime("%Y-%m-%d"),
             )
             return None
-        self._batch_cache_loaded_on[target_date] = time_utils.today()
+        self._batch_cache_fetched_at[target_date] = fetch_started
         self._batch_cache[target_date] = data
         logger.info(
             "Batch data loaded: %d periods for %s",
@@ -562,7 +548,7 @@ class SensorCollector:
     def _load_power_batch(self, target_date: date) -> _Batch | None:
         """Per-period power-sensor energy for a date, or None; cached like _load_batch."""
         cached = self._fresh_cached_batch(
-            self._power_batch_cache, self._power_batch_cache_loaded_on, target_date
+            self._power_batch_cache, self._power_batch_cache_fetched_at, target_date
         )
         if cached is not None:
             return cached
@@ -576,6 +562,7 @@ class SensorCollector:
             target_date.strftime("%Y-%m-%d"),
             len(self.power_sensors),
         )
+        fetch_started = time_utils.now()
         result = get_power_sensor_data_batch(
             self.ha_controller, self.power_sensors, target_date
         )
@@ -590,7 +577,7 @@ class SensorCollector:
         if not data:
             logger.warning("Power sensor batch for %s returned no periods", target_date)
             return None
-        self._power_batch_cache_loaded_on[target_date] = time_utils.today()
+        self._power_batch_cache_fetched_at[target_date] = fetch_started
         self._power_batch_cache[target_date] = data
         logger.info(
             "Power sensor batch loaded: %d periods for %s",
@@ -646,14 +633,21 @@ class SensorCollector:
         )
         return flows
 
-    def _get_period_readings(
-        self, period: int, date_offset: int = 0
-    ) -> dict[str, float] | None:
-        """Get sensor readings for a specific period from the HA recorder.
+    @staticmethod
+    def _previous_boundary(day: date, period: int) -> tuple[date, int]:
+        """The (date, period) whose end is where the given period starts."""
+        if period == 0:
+            previous_day = day - timedelta(days=1)
+            return previous_day, time_utils.get_period_count(previous_day) - 1
+        return day, period - 1
 
-        Args:
-            period: Period index (0-95 for normal day)
-            date_offset: Days offset (0=today, -1=yesterday, 1=tomorrow)
+    def _get_period_readings(
+        self, period: int, target_date: date
+    ) -> dict[str, float] | None:
+        """Get sensor readings at the end of a period of a date from the HA recorder.
+
+        Takes the date itself, not an offset from today, so a call that runs
+        across midnight still reads the day it was asked for.
 
         Returns:
             Dictionary of sensor readings at period boundary, or None if unavailable
@@ -661,10 +655,6 @@ class SensorCollector:
         if period < 0:
             logger.error("Invalid period: %d", period)
             return None
-
-        # Use recorder batch mode
-        now = time_utils.now()
-        target_date = now.date() + timedelta(days=date_offset)
 
         batch = self._load_batch(target_date)
         if batch is None:
@@ -683,14 +673,14 @@ class SensorCollector:
             # A completed day's recorder ingestion can lag; re-fetch it on the
             # next retry. Today's batch is kept, so a gap in today's history
             # does not re-fetch the whole day once per missing period.
-            if target_date < now.date():
-                self.discard_batch(target_date)
+            if target_date < time_utils.today():
+                self._discard_batch(target_date)
             return None
 
         logger.debug(
-            "Period %d (offset %d): Using cached batch data (%d sensors)",
+            "Period %d of %s: Using cached batch data (%d sensors)",
             period,
-            date_offset,
+            target_date,
             len(period_data),
         )
 
@@ -802,15 +792,17 @@ class SensorCollector:
         self._power_sample_buffer.record(current_period, readings)
 
     def warm_readings_cache(self) -> None:
-        """Seed _last_readings from live HA sensors.
+        """Seed the runtime delta baseline from live HA sensors.
 
-        Call this after pre-seeding the historical store (e.g. from a debug log
-        replay) so that the first runtime collection has a valid baseline to
-        compute deltas against, instead of falling back to the recorder.
+        Call this where the next runtime collection must measure from now: at
+        midnight, and after pre-seeding the historical store (e.g. from a
+        debug log replay). Without live readings the baseline is dropped, so
+        that collection reads its start from the recorder instead of from an
+        older baseline.
         """
         readings = self._get_period_readings_from_live_sensors()
+        self._last_readings = readings or None
         if readings:
-            self._last_readings = readings
             logger.info(
                 "Sensor readings cache warmed from live sensors (%d sensors)",
                 len(readings),

@@ -318,6 +318,7 @@ class BatterySystemManager:
         self._scheduler = None
 
         self._runtime_failure_tracker = RuntimeFailureTracker()
+        self._closing_quarter_expiry_checked_on: date | None = None
         self._health_recovery_tracker = HealthRecoveryTracker()
         self._health_failing_since: dict[str, datetime] = {}
         self._sustained_health_failures: set[str] = set()
@@ -386,7 +387,7 @@ class BatterySystemManager:
     VALID_CONTROL_MODES: ClassVar[set[str]] = {"tou", "vpp"}
 
     # A day whose closing quarter the recorder still cannot supply after this
-    # many days is reported and left as recorded: the recorder has most
+    # many days is reported once and left as recorded: the recorder has most
     # likely purged it, and every retry re-reads the day's file.
     CLOSING_QUARTER_RETRY_DAYS: ClassVar[int] = 3
 
@@ -2096,6 +2097,10 @@ class BatterySystemManager:
             # dashboard is still showing today, and clearing there wiped
             # today's real sensor data early (issue #380 follow-up).
             self.historical_store.clear()
+            # Yesterday's closing quarter is finalized from the recorder, so
+            # today's first quarter must measure from midnight, not from the
+            # 23:45 readings, or the two days both count 23:45-00:00.
+            self.sensor_collector.warm_readings_cache()
             # Yesterday's Power Down outcomes are already in yesterday's file;
             # the new day's view starts with none.
             self._power_down_session_outcomes = []
@@ -2133,37 +2138,61 @@ class BatterySystemManager:
         if os.environ.get("BESS_HISTORICAL_SEED_FILE", ""):
             return
         today = time_utils.today()
+        if self._closing_quarter_expiry_checked_on != today:
+            self._give_up_on_expired_closing_quarters(today)
+            self._closing_quarter_expiry_checked_on = today
         for days_ago in range(self.CLOSING_QUARTER_RETRY_DAYS, 0, -1):
             day = today - timedelta(days=days_ago)
             try:
                 self._finalize_closing_quarter(day)
-            except HistoricalDataUnavailableError as e:
-                if days_ago < self.CLOSING_QUARTER_RETRY_DAYS:
-                    # Expected while the recorder catches up; retried next run.
-                    logger.warning("Closing quarter for %s remains pending: %s", day, e)
-                else:
-                    self._report_unfinalized_day(day, e)
-            except Exception as e:
-                # Days are independent: one that fails must not keep the
-                # newer days pending too.
-                self._report_unfinalized_day(day, e)
+            except (HistoricalDataUnavailableError, ValueError, OSError) as e:
+                # Retried next run; a day that never succeeds is reported
+                # once its retries run out.
+                logger.warning("Closing quarter for %s remains pending: %s", day, e)
+            except Exception:
+                # A bug, not a data problem: reported now, with its
+                # traceback. Days are independent, so the newer days still
+                # run, and this one stays pending.
+                logger.exception("Closing quarter for %s could not be finalized", day)
 
-    def _report_unfinalized_day(self, day: date, error: Exception) -> None:
-        """Surface a day whose closing quarter stays a prediction.
+    def _give_up_on_expired_closing_quarters(self, today: date) -> None:
+        """Stop retrying every day whose retries ran out, and report each once.
 
-        Not silent degradation: the day stays pending for the next run, and
-        the failure reaches the log at ERROR and the dashboard, where the
-        user dismisses it.
+        Checks every saved day older than the retry window, not just the one
+        that left it today, so a day whose last retry day passed while the
+        add-on was stopped is still reported. Runs once a day: it reads every
+        saved day.
+
+        Not silent degradation: such a day's totals keep the prediction for
+        its closing quarter, so the user is told on the dashboard and at
+        ERROR. Reporting at expiry, once per day, keeps a persistent failure
+        from re-raising a dismissed banner every run.
         """
-        logger.error("Closing quarter for %s could not be finalized: %s", day, error)
-        self._runtime_failure_tracker.record_failure_once(
-            category="CLOSING_QUARTER_FINALIZATION",
-            operation=(
-                f"Finalizing the last quarter of {day}; that day's totals "
-                "still use its prediction"
-            ),
-            error=error,
-        )
+
+        def stop_retrying(view: DailyView) -> DailyView | None:
+            if not view.finalization_pending:
+                return None
+            return replace(view, finalization_pending=False)
+
+        oldest_retried = today - timedelta(days=self.CLOSING_QUARTER_RETRY_DAYS)
+        for day_str in self.daily_view_store.list_available_dates():
+            day = date.fromisoformat(day_str)
+            if day >= oldest_retried:
+                continue
+            if not self.daily_view_store.update_day(day, stop_retrying):
+                continue
+            error = HistoricalDataUnavailableError(
+                f"The last quarter of {day} could not be finalized from the HA "
+                f"recorder within {self.CLOSING_QUARTER_RETRY_DAYS} days; that "
+                "day's totals use its prediction for it"
+            )
+            logger.error("%s", error)
+            self._runtime_failure_tracker.record_failure(
+                category="CLOSING_QUARTER_FINALIZATION",
+                operation=f"Finalizing {day} from the HA recorder",
+                error=error,
+                context={"day": day.isoformat()},
+            )
 
     def _finalize_closing_quarter(self, day: date) -> None:
         """Replace one completed day's predicted closing quarter with recorder actuals.
@@ -2183,9 +2212,6 @@ class BatterySystemManager:
                 f"the stored day has {len(closing)} rows for its closing quarter"
             )
         original = closing[0]
-        # A batch loaded just after midnight, before the recorder committed
-        # the day's last readings, would otherwise be finalized for good.
-        self.sensor_collector.discard_batch(day)
         energy = self.sensor_collector.collect_energy_data(
             closing_period, target_date=day
         )

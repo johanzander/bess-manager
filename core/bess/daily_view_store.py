@@ -18,7 +18,6 @@ from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import date
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from . import time_utils
 from .daily_view_builder import DailyView
@@ -48,19 +47,16 @@ class DailyViewStore:
             return self._write_day(view)
 
     def _write_day(self, view: DailyView) -> bool:
-        temporary: Path | None = None
+        path = self._persist_dir / f"{view.date.isoformat()}.json"
+        # Written beside the file, then swapped in: a crash or failed write
+        # must not destroy the previous snapshot. One fixed name per day is
+        # safe under the write lock, keeps the umask's file mode (unlike
+        # tempfile's 0600), and a crash leaves at most one leftover per day,
+        # which the next write of that day replaces.
+        temporary = path.with_suffix(".json.tmp")
         try:
             self._persist_dir.mkdir(parents=True, exist_ok=True)
-            path = self._persist_dir / f"{view.date.isoformat()}.json"
-            # A crash or failed write must not destroy the previous snapshot.
-            with NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=self._persist_dir,
-                suffix=".tmp",
-                delete=False,
-            ) as f:
-                temporary = Path(f.name)
+            with open(temporary, "w", encoding="utf-8") as f:
                 json.dump(asdict(view), f, default=str)
                 f.flush()
                 os.fsync(f.fileno())
@@ -68,10 +64,8 @@ class DailyViewStore:
             return True
         except OSError as e:
             logger.warning("Failed to persist daily view for %s: %s", view.date, e)
+            temporary.unlink(missing_ok=True)
             return False
-        finally:
-            if temporary is not None and temporary.exists():
-                temporary.unlink()
 
     def update_day(
         self, day: date, change: Callable[[DailyView], DailyView | None]
@@ -155,9 +149,12 @@ class DailyViewStore:
         }
 
     def clear_all(self) -> None:
-        """Delete every saved snapshot except today's."""
+        """Delete every saved snapshot except today's, and any write leftovers."""
         if not self._persist_dir.exists():
             return
-        for f in self._persist_dir.glob("*.json"):
-            if not self._is_today(f):
+        with self._write_lock:
+            for f in self._persist_dir.glob("*.json"):
+                if not self._is_today(f):
+                    f.unlink()
+            for f in self._persist_dir.glob("*.json.tmp"):
                 f.unlink()

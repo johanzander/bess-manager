@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- **Growatt cloud: schedules reach the inverter again** — setup picked the plant "Total" device, so Home Assistant rejected every schedule write. Affected users: re-run Settings → Sensors → Auto-Configure and save. ([#948](https://github.com/johanzander/bess-manager/issues/948))
 - **A stalled inverter cloud no longer floods Home Assistant with retried writes** — BESS stops re-sending writes HA has not answered and pauses further writes until HA responds again. ([#937](https://github.com/johanzander/bess-manager/issues/937))
 
 ## [11.2.0] - 2026-11-27

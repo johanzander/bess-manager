@@ -1233,21 +1233,6 @@
   ],
   "devices": [
     {
-      "id": "dev-growatt-001",
-      "name": "EGM2H4L0G0",
-      "manufacturer": "Growatt",
-      "model": null,
-      "identifiers": [
-        [
-          "growatt_server",
-          "EGM2H4L0G0"
-        ]
-      ],
-      "config_entries": [
-        "entry-growatt-001"
-      ]
-    },
-    {
       "id": "dev-growatt-plant-001",
       "name": "Home Total",
       "manufacturer": "Growatt",
@@ -1256,6 +1241,21 @@
         [
           "growatt_server",
           "PLANT0598"
+        ]
+      ],
+      "config_entries": [
+        "entry-growatt-001"
+      ]
+    },
+    {
+      "id": "dev-growatt-001",
+      "name": "EGM2H4L0G0",
+      "manufacturer": "Growatt",
+      "model": null,
+      "identifiers": [
+        [
+          "growatt_server",
+          "EGM2H4L0G0"
         ]
       ],
       "config_entries": [
@@ -1293,6 +1293,7 @@
   "time_segments": [],
   "expected_discovery": {
     "growatt_found": true,
+    "growatt_device_id": "dev-growatt-001",
     "solax_found": false,
     "nordpool_found": false,
     "nordpool_area": null,

@@ -159,12 +159,9 @@ class HuaweiController(InverterController):
         """Initialize the Huawei controller."""
         super().__init__(battery_settings)
         self._periods: list[dict] = []
-        # At most one start and one stop command per quarter, whatever
-        # re-applies the period (the discharge-inhibit check does so every
-        # minute while a write fails): on a stalled link (#937) anything more
-        # is the #943 write flood. Each holds ((date, quarter), power_w, ok) /
-        # ((date, quarter), ok) of the last attempt; a later quarter tries
-        # again, and the battery ends a forced discharge itself in 16 min.
+        # The last start / stop attempt: ((date, quarter), power_w, ok) and
+        # ((date, quarter), ok). Kept until the quarter changes, so neither
+        # can be repeated within it (see _apply_forcible_export).
         self._export_attempt: tuple[tuple[date, int], int, bool] | None = None
         self._stop_attempt: tuple[tuple[date, int], bool] | None = None
         # True from the moment BESS sends a forced discharge — before the call
@@ -206,35 +203,50 @@ class HuaweiController(InverterController):
         ``discharge_rate`` arrives post-inhibit, so an inhibited export
         quarter (rate 0) stops the battery like any non-export period.
 
-        At most one start and one stop command go out per quarter. A repeat
-        within the quarter returns the first attempt's result without
-        writing again, so a failure stays reported but doesn't flood the link.
+        A start needs the current plan, not only the caller, to say
+        BATTERY_EXPORT for this quarter: a period retry replays the intent it
+        captured, which a re-plan may have changed since.
+
+        At most one start command per quarter, and at most one stop — plus
+        the stop of a start BESS sent after it. A repeat within the quarter
+        returns the earlier attempt's result without writing, so a failure
+        stays reported but a stalled link (#937) isn't flooded (#943), and an
+        inhibit toggling every minute can't alternate commands. The next
+        quarter tries again; the battery ends a forced discharge itself 16
+        minutes after the last command.
 
         Stopping uses two signals. A forced discharge BESS sent itself —
         including one whose call raised, since it may still have reached the
         battery — is stopped without reading the status sensor, which may not
-        have refreshed yet. Otherwise the status sensor decides: it reads the
-        battery, not BESS's own record (#551), so one left running by a
-        restart is stopped too. With the sensor mapped, BESS therefore owns
-        forcible discharge: one running outside a BATTERY_EXPORT period is
-        stopped, whoever started it. Unmapped, BATTERY_EXPORT stays a TOU
-        discharge period.
+        have refreshed yet, and even if the sensor was unmapped since.
+        Otherwise the status sensor decides: it reads the battery, not BESS's
+        own record (#551), so one left running by a restart is stopped too.
+        With the sensor mapped, BESS therefore owns forcible discharge: one
+        running outside a BATTERY_EXPORT period is stopped, whoever started
+        it. Unmapped, BATTERY_EXPORT stays a TOU discharge period.
         """
-        if not controller.is_sensor_configured("huawei_forcible_status"):
+        sensor_mapped = controller.is_sensor_configured("huawei_forcible_status")
+        exporting = (
+            strategic_intent == "BATTERY_EXPORT"
+            and discharge_rate > 0
+            and self._plan_exports_now()
+        )
+        if exporting and sensor_mapped:
+            return self._start_forcible_export(controller, discharge_rate)
+        if not sensor_mapped and not self._stop_owed:
             return True, ""
 
-        if strategic_intent == "BATTERY_EXPORT" and discharge_rate > 0:
-            return self._start_forcible_export(controller, discharge_rate)
-
         quarter = self._quarter()
-        if self._stop_attempt is not None and self._stop_attempt[0] == quarter:
-            if self._stop_attempt[1]:
-                return True, ""
+        stop = self._stop_attempt
+        stop_this_quarter = stop if stop is not None and stop[0] == quarter else None
+        if stop_this_quarter is not None and not stop_this_quarter[1]:
             return False, (
                 "stopping forcible discharge failed earlier this quarter — "
                 "next attempt next quarter"
             )
         if not self._stop_owed:
+            if stop_this_quarter is not None:
+                return True, ""
             try:
                 mode = controller.get_huawei_forcible_mode()
             except Exception as e:
@@ -251,8 +263,19 @@ class HuaweiController(InverterController):
             return False, f"stopping forcible discharge failed: {e}"
         self._stop_attempt = (quarter, True)
         self._stop_owed = False
-        self._export_attempt = None
         return True, ""
+
+    def _plan_exports_now(self) -> bool:
+        """Whether this controller's current plan exports in this quarter.
+
+        ``strategic_intents`` is the plan BatterySystemManager hands over
+        through ``apply_intents`` on every re-plan.
+        """
+        period = time_utils.timestamp_to_period_index(time_utils.now())
+        return (
+            0 <= period < len(self.strategic_intents)
+            and self.strategic_intents[period] == "BATTERY_EXPORT"
+        )
 
     @staticmethod
     def _quarter() -> tuple[date, int]:
@@ -276,20 +299,17 @@ class HuaweiController(InverterController):
             power_w = min(power_w, int(battery_max_w))
 
         quarter = self._quarter()
-        # After a failed start no other start goes out this quarter, whatever
-        # its power (a re-plan and an older retry can alternate); after a
-        # successful one only a real power change is sent.
+        # One start per quarter, whatever its power: a re-plan and an older
+        # retry carrying another power must not alternate commands.
         attempt = self._export_attempt
         if attempt is not None and attempt[0] == quarter:
-            if not attempt[2]:
-                return False, (
-                    f"huawei_forcible_discharge({attempt[1]}W) failed earlier "
-                    "this quarter — next attempt next quarter"
-                )
-            if attempt[1] == power_w:
+            if attempt[2]:
                 return True, ""
+            return False, (
+                f"huawei_forcible_discharge({attempt[1]}W) failed earlier "
+                "this quarter — next attempt next quarter"
+            )
         self._stop_owed = True
-        self._stop_attempt = None
         self._export_attempt = (quarter, power_w, False)
         try:
             controller.huawei_forcible_discharge(

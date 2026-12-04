@@ -635,27 +635,32 @@ and reported as failed.
 **Battery export via forcible discharge (optional).** A TOU discharge period
 only covers the house; it does not sell stored energy. BATTERY_EXPORT is
 therefore realized with `huawei_solar.forcible_discharge` (which runs
-alongside the TOU working mode): once per export quarter BESS issues it at the
-plan's discharge power — capped at the battery's maximum discharging power
-register; if that register has no state the period fails rather than send an
-uncapped command — for 16 minutes, one minute past the quarter so export doesn't
-lapse between ticks. At most one start and one stop command go out per
-quarter: re-applying the period within the quarter (the discharge-inhibit
-check does so every minute while a write fails) returns the first attempt's
-result without writing again, so a stalled link isn't flooded; a failed
-command is tried again the next quarter. When the plan leaves BATTERY_EXPORT, or discharge inhibit zeroes
-the rate, BESS calls `stop_forcible_charge`: straight away for a forced
-discharge it issued itself (the status sensor may not have refreshed yet),
-otherwise when the forcible status sensor reports `Discharge` — so one left
-running by a restart is stopped too. With the sensor mapped, BESS therefore
-owns forcible discharge: one running outside a BATTERY_EXPORT period is
-stopped, whoever started it (e.g. a user automation). If BESS stops running,
-the battery ends the export on its own at most 16 minutes after the last
-command. An unrecognised status value fails the period rather than being
-read as "not discharging". Unmapped, BATTERY_EXPORT stays a plain TOU
-discharge period, and System Health lists the sensor as "Not configured"
-under Battery Control, explaining that export periods won't export; an
-unreadable sensor or unrecognised value is a WARNING.
+alongside the TOU working mode) at the plan's discharge power — capped at the
+battery's maximum discharging power register; if that register has no state
+the period fails rather than send an uncapped command — for 16 minutes, one
+minute past the quarter so export doesn't lapse between ticks. A start also
+needs the controller's current plan (as handed over by `apply_intents`) to say
+BATTERY_EXPORT for the quarter, so a period retry replaying an intent that a
+re-plan has since changed doesn't start one.
+
+At most one start command goes out per quarter, and at most one stop — plus
+the stop of a start BESS sent after it. Repeats within the quarter (the
+discharge-inhibit check re-applies the period every minute, and may toggle)
+return the earlier attempt's result without writing, so a stalled link isn't
+flooded; the next quarter tries again. When the plan leaves BATTERY_EXPORT, or
+discharge inhibit zeroes the rate, BESS calls `stop_forcible_charge`: straight
+away for a forced discharge it sent itself (including one whose call raised,
+and even if the status sensor was unmapped since), otherwise when the
+forcible status sensor reports `Discharge` — so one left running by a restart
+is stopped too. With the sensor mapped, BESS therefore owns forcible
+discharge: one running outside a BATTERY_EXPORT period is stopped, whoever
+started it (e.g. a user automation). If BESS stops running, the battery ends
+the export on its own at most 16 minutes after the last command. An
+unrecognised status value fails the period rather than being read as "not
+discharging". Unmapped, BATTERY_EXPORT stays a plain TOU discharge period,
+and System Health lists the sensor as "Not configured" under Battery Control,
+explaining that export periods won't export; an unreadable sensor or
+unrecognised value is a WARNING.
 
 **Schedule readback (optional, #431).** `huawei_solar` has no
 `read_tou_periods` service, but its TOU period sensor publishes the

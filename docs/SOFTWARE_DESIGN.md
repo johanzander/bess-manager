@@ -558,7 +558,6 @@ Both the official HA Nordpool integration and the older HACS custom component (`
 
 The HA REST API `/api/states` provides all entity IDs and current values. BESS extracts intermediate identifiers from entity naming patterns — these are NOT the final IDs used in service calls, but are needed to look up the actual HA-internal IDs in Stage 3.
 
-- **Growatt device serial number (SN)**: The `growatt_server` integration creates entity IDs with the inverter serial number as a prefix (e.g. `sensor.rkm0d7n04x_state_of_charge_soc`). BESS extracts this SN (`rkm0d7n04x`) via `_extract_growatt_device_sn()`. The SN is used in Stage 3 as a lookup key into the HA device registry to find the actual `device_id` (a hex string like `fbafceb07a1cc74c351ef4310fa430a0`) required by service calls.
 - **Nordpool area**: Parsed from Nordpool entity IDs (e.g. `sensor.nordpool_kwh_se4_sek_...` → `SE4`)
 - **Phase count**: Detected from phase current sensor entities — `current_l1/l2/l3` naming, or `phase_a/b/c` on a metering device (#120; huawei_solar gives the meter's `active_grid_{A,B,C}_current` and the inverter's own `phase_{A,B,C}_current` the same "Phase A/B/C current" display name, so the phase_a/b/c form is meter-gated). Candidates are grouped by owning device and one group supplies every phase, preferring the most phases, then the explicit `current_lN` convention, then a grid-side name (`power_meter`/`grid`) over a sub-circuit one, then the lowest group id — never `/api/states` order, which is arbitrary. This keeps a sub-circuit meter from supplying some phases and the grid meter the rest, and keeps an EV-charger or heat-pump submeter from winning outright. Only groups exposing L1 alone or all three phases are eligible, since the wizard accepts a phase count of 1 or 3 and `PowerMonitor` reads L1 unconditionally — a partial set would configure throttling that raises on every quarter
 
@@ -569,21 +568,17 @@ The HA REST API `/api/states` provides all entity IDs and current values. BESS e
 | Command | Purpose |
 |---------|---------|
 | `config_entries/get` | Find config entry IDs by integration domain |
-| `config/device_registry/list` | Resolve device SN → HA `device_id` |
+| `config/device_registry/list` | Resolve the inverter/battery device → HA `device_id` |
 | `get_services` | Detect inverter type from registered services |
 | `config/entity_registry/list` | Extract Nordpool area from `unique_id` |
 
 Resolved identifiers:
 
-- **Growatt `device_id`** (e.g. `fbafceb07a1cc74c351ef4310fa430a0`): The HA device registry ID. All `growatt_server` service calls (e.g. `update_time_segment`) require this as their `device_id` parameter. Resolution strategy (first match wins):
-  1. Match the SN from Stage 2 against device `identifiers` tuples (most reliable)
-  2. Match by `config_entry_id` belonging to the `growatt_server` integration
-  3. Match by device `name` equal to SN (legacy fallback)
+- **Growatt `device_id`** (e.g. `fbafceb07a1cc74c351ef4310fa430a0`): The HA device registry ID. All `growatt_server` service calls (e.g. `update_time_segment`) require this as their `device_id` parameter. `growatt_server` puts two kinds of device on one config entry: the inverter, and a plant "<name> Total" device whose id the TOU actions reject (#948). BESS takes the device on the loaded `growatt_server` config entry that owns an inverter sensor — unique_id `"{SN}-tlx_*"`, `"{SN}-mix_*"` or `"{SN}-sph_*"` (`_GROWATT_CLOUD_INVERTER_MARKERS`); the plant's sensors are `"{plant_id}-total_*"`. No such device → no `device_id`, logged at ERROR; several → the first, with a warning.
 - **Nordpool `config_entry_id`**: Required for `nordpool.get_prices_for_date` service calls. Found by scanning config entries for `domain == "nordpool"` with `state == "loaded"`.
 - **Nordpool area** (fallback): If not resolved in Stage 2, extracted from entity registry `unique_id` values (format `"SE4-current_price"`).
 - **Inverter type**: Determined from registered services and entity markers:
-  - MIN: `growatt_server.update_time_segment` service present
-  - SPH: `growatt_server.write_ac_charge_times` service present
+  - MIN: a `growatt_server` sensor with a `-tlx_` unique_id key; otherwise SPH (same marker table as the Growatt `device_id` above)
   - GROWATT_MODBUS: `solax_modbus` entities with TOU time slot marker (`time_1_enabled` unique_id suffix — note: the entity_id contains `time_1_active` from the display name, but detection matches on unique_id)
   - SOLAX: `solax_modbus` entities with VPP marker (`remotecontrol_power_control` unique_id suffix)
 

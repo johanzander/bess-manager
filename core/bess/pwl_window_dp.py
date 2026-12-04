@@ -115,6 +115,7 @@ def _pwl_candidate_values_at(
     capabilities: PlatformCapabilities = DEFAULT_CAPABILITIES,
     min_grid_export_kwh: float | None = None,
     export_cap_kwh: float | None = None,
+    discharge_blocked: bool = False,
 ) -> np.ndarray:
     """Best achievable value at each SOE in `X` for period `t`, evaluated in
     bounded row blocks (#697).
@@ -148,7 +149,10 @@ def _pwl_candidate_values_at(
 
     `min_grid_export_kwh` is the period's minimum grid export, masked after
     both fuse caps with the same "constrain, don't raise" floor, exactly as
-    `select_action` filters its candidates."""
+    `select_action` filters its candidates.
+
+    `discharge_blocked` withholds every discharge, the residual-cover column
+    included, exactly as `select_action` does for a grid_only period (#936)."""
     X = np.asarray(X)
     # `_pwl_candidate_values_block` appends one SOLAR_EXPORT-bypass column and
     # at most one residual-cover column, so this is the width's upper bound.
@@ -178,6 +182,7 @@ def _pwl_candidate_values_at(
             capabilities,
             min_grid_export_kwh,
             export_cap_kwh,
+            discharge_blocked,
         )
     return np.concatenate(
         [
@@ -194,6 +199,7 @@ def _pwl_candidate_values_at(
                 capabilities,
                 min_grid_export_kwh,
                 export_cap_kwh,
+                discharge_blocked,
             )
             for i in range(0, X.size, block)
         ]
@@ -213,6 +219,7 @@ def _pwl_candidate_values_block(
     capabilities: PlatformCapabilities = DEFAULT_CAPABILITIES,
     min_grid_export_kwh: float | None = None,
     export_cap_kwh: float | None = None,
+    discharge_blocked: bool = False,
 ) -> np.ndarray:
     """One block of `_pwl_candidate_values_at`: max over the shared action set
     (IDLE, STORE, discharge grid) plus the SOLAR_EXPORT-below-max bypass
@@ -343,6 +350,10 @@ def _pwl_candidate_values_block(
         capabilities,
         battery_settings,
     )
+    if discharge_blocked:
+        # #936: the selector offers no discharge here; `is_discharge` covers
+        # the residual-cover column too.
+        feasible &= ~is_discharge
 
     feasible &= (next_soe >= min_soe) & (next_soe <= max_soe)
 
@@ -502,6 +513,7 @@ def _pwl_best_action_at_continuous_state(
     sell_price_floored: list[bool] | None = None,
     min_grid_export_kwh: list[float] | None = None,
     export_cap_kwh: list[float | None] | None = None,
+    discharge_blocked: list[bool] | None = None,
 ) -> tuple[float, float, float, float, PeriodFlows]:
     """The PWL window's forward replay: `action_selector.select_action` with
     the continuation value read off the resolved PWL row `V[t+1]`, evaluated
@@ -545,6 +557,7 @@ def _pwl_best_action_at_continuous_state(
             min_grid_export_kwh=min_grid_export_kwh,
             capabilities=capabilities,
             sell_price_floored=sell_price_floored,
+            discharge_blocked=discharge_blocked,
         ),
         battery_settings=battery_settings,
     )
@@ -819,6 +832,7 @@ def run_pwl_window_backward_induction(
     import_cap_kwh: list[float | None] | None = None,
     min_grid_export_kwh: list[float] | None = None,
     export_cap_kwh: list[float | None] | None = None,
+    discharge_blocked: list[bool] | None = None,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
     """Exact PWL backward induction over a short sub-horizon window whose end
     SOE is pinned to `end_soe_target` (see `_pinned_terminal_row`).
@@ -857,6 +871,9 @@ def run_pwl_window_backward_induction(
     `export_cap_kwh` is the per-period fuse limit on grid export (#910),
     passed for the matching reason: a window solved without it could value a
     discharge exporting more than the fuse carries.
+
+    `discharge_blocked` is the per-period grid_only flag (#936), passed so a
+    window cannot value a discharge the replay will never plan.
 
     Infeasible targets are not an error: if the window physically cannot
     reach `end_soe_target` from the caller's start SOE (rate limits, the
@@ -909,6 +926,7 @@ def run_pwl_window_backward_induction(
             min_grid_export_kwh[t] if min_grid_export_kwh is not None else None
         )
         period_export_cap = export_cap_kwh[t] if export_cap_kwh is not None else None
+        period_blocked = discharge_blocked is not None and discharge_blocked[t]
 
         def values_at(
             X: np.ndarray,
@@ -917,6 +935,7 @@ def run_pwl_window_backward_induction(
             _cap=period_import_cap,
             _min_export=period_min_export,
             _export_cap=period_export_cap,
+            _blocked=period_blocked,
         ) -> np.ndarray:
             return _pwl_candidate_values_at(
                 X,
@@ -931,6 +950,7 @@ def run_pwl_window_backward_induction(
                 capabilities,
                 _min_export,
                 _export_cap,
+                _blocked,
             )
 
         X = _pwl_window_seed_points(
@@ -1050,6 +1070,7 @@ def resolve_pwl_window(
     sell_price_floored: list[bool] | None = None,
     min_grid_export_kwh: list[float] | None = None,
     export_cap_kwh: list[float | None] | None = None,
+    discharge_blocked: list[bool] | None = None,
 ) -> list[tuple[float, float, PeriodFlows]]:
     """Forward-replay the window's resolved value table `V` (from
     `run_pwl_window_backward_induction`) into a concrete action sequence,
@@ -1067,8 +1088,8 @@ def resolve_pwl_window(
 
     `import_cap_kwh` must be the same per-period grid-import caps the
     backward induction was run with, so the replayed actions obey the same
-    constraint the value table was built under. `min_grid_export_kwh` and
-    `export_cap_kwh` likewise.
+    constraint the value table was built under. `min_grid_export_kwh`,
+    `export_cap_kwh` and `discharge_blocked` likewise.
 
     Returns `[(power, next_soe), ...]` for each of the window's periods.
     """
@@ -1103,6 +1124,7 @@ def resolve_pwl_window(
             sell_price_floored=sell_price_floored,
             min_grid_export_kwh=min_grid_export_kwh,
             export_cap_kwh=export_cap_kwh,
+            discharge_blocked=discharge_blocked,
         )
         actions.append((action, next_soe, flows))
         soe = next_soe

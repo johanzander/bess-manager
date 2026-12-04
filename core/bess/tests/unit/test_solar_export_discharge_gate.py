@@ -76,6 +76,7 @@ def _authorize(cell_slope: float, buy_price: float, eff_d: float):
         soe=soe,
         battery_settings=settings,
         buy_price_t=buy_price,
+        discharge_blocked=False,
     )
     return decision
 
@@ -125,6 +126,7 @@ def test_no_computable_shadow_price_does_not_authorize():
         soe=settings.min_soe_kwh,  # grid index 0 -- no cell below it
         battery_settings=settings,
         buy_price_t=99.0,
+        discharge_blocked=False,
     )
 
     assert decision.shadow_price == 0.0  # never computed, still the default

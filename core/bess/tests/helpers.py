@@ -175,6 +175,10 @@ def _scenario_inputs(scenario: dict):
         inputs["session_import_cap_kwh_per_period"] = scenario[
             "session_import_cap_kwh_per_period"
         ]
+    if "discharge_blocked_per_period" in scenario:
+        inputs["discharge_blocked_per_period"] = scenario[
+            "discharge_blocked_per_period"
+        ]
     return inputs
 
 

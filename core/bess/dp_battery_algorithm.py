@@ -1018,6 +1018,7 @@ def _record_marginal_value(
     soe: float,
     battery_settings: BatterySettings,
     buy_price_t: float,
+    discharge_blocked: bool,
 ) -> None:
     """Record dV/dSoE for this period and the discharge authorization it implies.
 
@@ -1048,12 +1049,19 @@ def _record_marginal_value(
     estimate of a staircase, so the price is taken across the whole span a
     delivery consumes (`_value_of_delivering_below`). That reading is per kWh
     delivered, which is why the comparison below carries no efficiency factor.
+
+    A discharge-blocked period (#936, a grid_only block) records its shadow
+    price but never authorizes: the write path lifts the discharge ceiling and
+    releases the VPP IDLE hold on this verdict, which would let the battery
+    cover the very load the plan assigned to the grid.
     """
     shadow_price = _value_of_delivering_below(V[t], soe, battery_settings)
     if shadow_price is None:
         return
 
     decision.shadow_price = shadow_price
+    if discharge_blocked:
+        return
     # At economic indifference the gate OPENS. The direction is not arbitrary:
     # when covering load from the battery and importing it are worth the same to
     # the model, P2's row 3 prefers load-tracking discharge, and P7's argument is
@@ -1325,6 +1333,7 @@ def _run_dynamic_programming(
     capabilities: PlatformCapabilities = DEFAULT_CAPABILITIES,
     min_grid_export_kwh: list[float] | None = None,
     export_cap_kwh: list[float | None] | None = None,
+    discharge_blocked: list[bool] | None = None,
 ) -> np.ndarray:
     """
     Run backward induction DP to compute optimal battery control policy.
@@ -1343,6 +1352,11 @@ def _run_dynamic_programming(
     `select_action` filters its candidates -- import cap, then export cap,
     then minimum export -- so V values only policies the forward replay can
     execute (P1).
+
+    `discharge_blocked`, when given, holds one entry per period; a True period
+    values no discharge at all -- neither the main grid's discharge cells nor
+    the residual-cover column -- exactly as `select_action` withholds its
+    discharge candidates there (#936).
 
     Also considers, at every state, a distinct SOLAR_EXPORT-below-max
     candidate (#313) -- battery SOE held exactly unchanged (no passive
@@ -1424,6 +1438,9 @@ def _run_dynamic_programming(
         period_min_export = (
             min_grid_export_kwh[t] if min_grid_export_kwh is not None else None
         )
+        period_discharge_blocked = (
+            discharge_blocked is not None and discharge_blocked[t]
+        )
         if period_max_charge is not None:
             charge_feasible = charge_feasible_base & (
                 ~is_charge | (power_row <= period_max_charge)
@@ -1463,6 +1480,9 @@ def _run_dynamic_programming(
             capabilities,
             battery_settings,
         )
+        if period_discharge_blocked:
+            # #936: the selector offers no discharge here, so V values none.
+            feasible &= ~is_discharge
         next_soe = _state_transition_grid(
             soe_col,
             power_row,
@@ -1574,7 +1594,7 @@ def _run_dynamic_programming(
         cover_p = _residual_cover_p(
             home_consumption[t], solar_production[t], dt, capabilities, battery_settings
         )
-        if cover_p is not None:
+        if cover_p is not None and not period_discharge_blocked:
             cover_col = np.full_like(soe_col, -cover_p)
             cover_feasible = (cover_p <= max_discharge_power).reshape(-1)
             if ac_cap_kwh is not None:
@@ -1841,6 +1861,7 @@ def _best_action_at_continuous_state(
     sell_price_floored: list[bool] | None = None,
     min_grid_export_kwh: list[float] | None = None,
     export_cap_kwh: list[float | None] | None = None,
+    discharge_blocked: list[bool] | None = None,
 ) -> tuple[float, float, float, float, PeriodFlows, float, float]:
     """The grid DP's forward replay: `action_selector.select_action` with the
     continuation value read off the already-known V[t+1, :] row, linearly
@@ -1893,6 +1914,7 @@ def _best_action_at_continuous_state(
             min_grid_export_kwh=min_grid_export_kwh,
             capabilities=capabilities,
             sell_price_floored=sell_price_floored,
+            discharge_blocked=discharge_blocked,
         ),
         battery_settings=battery_settings,
     )
@@ -2067,6 +2089,7 @@ def _replay_accounting_pass(
     dt: float,
     currency: str,
     export_curtailment_active: bool = False,
+    discharge_blocked: list[bool] | None = None,
 ) -> tuple[list[PeriodData], float]:
     """Rebuild PeriodData (and the reward-objective cost) for a given
     (action, SOE, flows) trajectory.
@@ -2145,6 +2168,7 @@ def _replay_accounting_pass(
             soe=soe,
             battery_settings=battery_settings,
             buy_price_t=buy_price[t],
+            discharge_blocked=(discharge_blocked is not None and discharge_blocked[t]),
         )
 
         hourly_results.append(period_data)
@@ -2173,6 +2197,7 @@ def optimize_battery_schedule(
     peak_shaving_import_cap_per_period: list[float | None] | None = None,
     min_grid_export_kwh_per_period: list[float] | None = None,
     session_import_cap_kwh_per_period: list[float | None] | None = None,
+    discharge_blocked_per_period: list[bool] | None = None,
 ) -> OptimizationResult:
     """
     Battery optimization that eliminates dual cost calculation by using
@@ -2251,6 +2276,12 @@ def optimize_battery_schedule(
             other caps alone. Defaults
             to None (no session constraint anywhere); a list of the wrong
             length raises ValueError.
+        discharge_blocked_per_period: Per-period flag, True where the battery
+            must not discharge -- a grid_only Planned Consumption Changes
+            block (#936), whose load the grid carries while a discharge
+            inhibit holds the battery. Charging is unaffected. Defaults to
+            None (no period blocked); a list of the wrong length raises
+            ValueError.
 
     Returns:
         OptimizationResult with optimal battery schedule
@@ -2275,6 +2306,15 @@ def optimize_battery_schedule(
             f"session_import_cap_kwh_per_period has "
             f"{len(session_import_cap_kwh_per_period)} entries for a horizon "
             f"of {horizon} periods"
+        )
+    if (
+        discharge_blocked_per_period is not None
+        and len(discharge_blocked_per_period) != horizon
+    ):
+        raise ValueError(
+            f"discharge_blocked_per_period has "
+            f"{len(discharge_blocked_per_period)} entries for a horizon of "
+            f"{horizon} periods"
         )
     import_cap_kwh = period_import_caps_kwh(
         home_settings,
@@ -2364,6 +2404,7 @@ def optimize_battery_schedule(
         capabilities=capabilities,
         min_grid_export_kwh=min_grid_export_kwh_per_period,
         export_cap_kwh=export_cap_kwh,
+        discharge_blocked=discharge_blocked_per_period,
     )
 
     # Step 2: Reconstruct the optimal path with continuous SoE propagation.
@@ -2425,6 +2466,7 @@ def optimize_battery_schedule(
             sell_price_floored=sell_price_floored,
             min_grid_export_kwh=min_grid_export_kwh_per_period,
             export_cap_kwh=export_cap_kwh,
+            discharge_blocked=discharge_blocked_per_period,
         )
         tie_margins.append(tie_margin)
         value_slopes.append(value_slope)
@@ -2463,6 +2505,10 @@ def optimize_battery_schedule(
             soe=current_soe,
             battery_settings=battery_settings,
             buy_price_t=buy_price[t],
+            discharge_blocked=(
+                discharge_blocked_per_period is not None
+                and discharge_blocked_per_period[t]
+            ),
         )
 
         hourly_results.append(period_data)
@@ -2543,6 +2589,11 @@ def optimize_battery_schedule(
                 if min_grid_export_kwh_per_period is not None
                 else None
             )
+            window_discharge_blocked = (
+                discharge_blocked_per_period[sl]
+                if discharge_blocked_per_period is not None
+                else None
+            )
             # End SOE is pinned to the grid DP's own SOE at the window's exit,
             # so the untouched schedule after the window stays valid. An
             # infeasible pin raises out of resolve_pwl_window and is
@@ -2591,7 +2642,9 @@ def optimize_battery_schedule(
             # minimum export is sliced and passed for the same reason: a window
             # solved without it could splice back a hold over a forced export.
             # The export cap (#910) likewise: without it a window could splice
-            # back a discharge exporting more than the fuse carries.
+            # back a discharge exporting more than the fuse carries. And the
+            # discharge block (#936): without it a window could splice back a
+            # discharge into a period the inhibit will refuse.
             try:
                 V_window = run_pwl_window_backward_induction(
                     window_horizon=window_horizon,
@@ -2607,6 +2660,7 @@ def optimize_battery_schedule(
                     import_cap_kwh=window_import_cap,
                     min_grid_export_kwh=window_min_export,
                     export_cap_kwh=window_export_cap,
+                    discharge_blocked=window_discharge_blocked,
                 )
             except PWLWindowUnderRefinedError:
                 if window_horizon <= 1:
@@ -2643,6 +2697,7 @@ def optimize_battery_schedule(
                 sell_price_floored=window_floored,
                 min_grid_export_kwh=window_min_export,
                 export_cap_kwh=window_export_cap,
+                discharge_blocked=window_discharge_blocked,
             )
             window_resolutions[window.start] = resolution
             resolved_windows.append(window)
@@ -2765,6 +2820,7 @@ def optimize_battery_schedule(
             dt=dt,
             currency=currency,
             export_curtailment_active=export_curtailment_active,
+            discharge_blocked=discharge_blocked_per_period,
         )
 
     # Step 3: Calculate economic summary directly from PeriodData

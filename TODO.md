@@ -1,6 +1,18 @@
 # Energy Management System Improvements - Prioritized Implementation Plan
 
 
+### **Growatt cloud: device selection still assumes one inverter on one config entry**
+
+**Impact**: Low | **Effort**: Small | **Dependencies**: `core/bess/ha_api_controller.py`
+
+**Description**: Found reviewing #948. Discovery only searches the first loaded `growatt_server` config entry, uses the first inverter device when a plant has several (logged as a warning, no user choice), and still pre-selects SPH when no `-tlx_`/`-mix_`/`-sph_` sensor matches. The MIN/SPH scan also ignores which config entry an entity belongs to. Each needs a real multi-inverter or multi-account install to confirm before changing.
+
+### **Health check stays green when every TOU schedule write is rejected**
+
+**Impact**: Medium | **Effort**: Small | **Dependencies**: `core/bess/growatt_min_controller.py`
+
+**Description**: Found in #948. MIN `check_health` only reads number/switch entities, never the TOU read path, so Battery Control reported OK through 603 rejected schedule writes. Exercise `read_time_segments` in the check, or let an active `inverter_control` failure degrade it.
+
 ### **Settings saves can still persist part of a rejected request**
 
 **Impact**: Low | **Effort**: Small | **Dependencies**: `backend/api.py`

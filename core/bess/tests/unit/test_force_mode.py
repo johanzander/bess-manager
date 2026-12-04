@@ -9,15 +9,18 @@ assert the command that lands on the inverter instead -- the same stance as
 `test_vpp_idle_gate_release.py`.
 """
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
 import pytest
+from apscheduler.schedulers.background import BackgroundScheduler
 
 from core.bess import time_utils
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.dp_schedule import DPSchedule
 from core.bess.exceptions import SystemConfigurationError
+from core.bess.execution_model import PlatformCapabilities
 from core.bess.force_mode import FORCE_MODES, apply_force_mode
 from core.bess.models import (
     DecisionData,
@@ -27,7 +30,8 @@ from core.bess.models import (
     PeriodData,
 )
 from core.bess.price_manager import MockSource
-from core.bess.settings import BatterySettings
+from core.bess.schedule_store import ScheduleStore
+from core.bess.settings import BatterySettings, HomeSettings
 from core.bess.simulation.inverter_simulator import (
     ControlCommand,
     SimulationResult,
@@ -48,6 +52,45 @@ def _plan(intent: str, action_kwh: float, periods: int = PERIODS) -> DPSchedule:
         state_of_energy=[10.0] * periods,
         prices=[1.0] * periods,
         original_dp_results={"strategic_intent": [intent] * periods},
+    )
+
+
+# A 16 A single-phase fuse: 3.68 kW, under the test battery's 10 kW.
+FUSE_KWH = 16 * 230 / 1000 * DT
+
+
+def _fused_home(fuse_limits_export: bool = False) -> HomeSettings:
+    return HomeSettings(
+        max_fuse_current=16,
+        voltage=230,
+        safety_margin=1.0,
+        phase_count=1,
+        power_monitoring_enabled=True,
+        fuse_limits_export=fuse_limits_export,
+    )
+
+
+def _force(
+    plan: DPSchedule,
+    mode: str,
+    settings: BatterySettings,
+    home_settings: HomeSettings | None = None,
+    from_period: int = 0,
+    home: float = 0.0,
+    solar: float = 0.0,
+) -> DPSchedule:
+    """Force ``mode`` against a flat load and solar forecast; by default the
+    fuse caps nothing (fuse protection off)."""
+    n = len(plan.actions)
+    return apply_force_mode(
+        plan,
+        mode,
+        from_period,
+        settings,
+        home_settings if home_settings is not None else HomeSettings(),
+        PlatformCapabilities(),
+        home_consumption=[home] * n,
+        solar_production=[solar] * n,
     )
 
 
@@ -86,7 +129,7 @@ class TestForcedSchedule:
         settings = make_battery_settings()
         plan = _plan("GRID_CHARGING", 1.0)
 
-        forced = apply_force_mode(plan, "BATTERY_EXPORT", 40, settings)
+        forced = _force(plan, "BATTERY_EXPORT", settings, from_period=40)
 
         assert forced.strategic_intents[:40] == ["GRID_CHARGING"] * 40
         assert forced.actions[:40] == [1.0] * 40
@@ -97,16 +140,14 @@ class TestForcedSchedule:
         settings = make_battery_settings()
         plan = _plan("IDLE", 0.0)
 
-        apply_force_mode(plan, "BATTERY_EXPORT", 0, settings)
+        _force(plan, "BATTERY_EXPORT", settings)
 
         assert plan.strategic_intents == ["IDLE"] * PERIODS
         assert plan.forced_from_period is None
 
     def test_unknown_mode_is_rejected(self) -> None:
         with pytest.raises(ValueError):
-            apply_force_mode(
-                _plan("IDLE", 0.0), "SOLAR_EXPORT", 0, make_battery_settings()
-            )
+            _force(_plan("IDLE", 0.0), "SOLAR_EXPORT", make_battery_settings())
 
 
 class TestForcedOutcomes:
@@ -115,7 +156,7 @@ class TestForcedOutcomes:
 
     def test_forced_export_discharges_to_the_grid_at_full_power(self) -> None:
         settings = make_battery_settings()
-        forced = apply_force_mode(_plan("IDLE", 0.0), "BATTERY_EXPORT", 0, settings)
+        forced = _force(_plan("IDLE", 0.0), "BATTERY_EXPORT", settings)
 
         first = _run(forced, settings, solar=0.0, home=0.0, soe=18.0).period_data[0]
 
@@ -126,7 +167,7 @@ class TestForcedOutcomes:
 
     def test_forced_grid_charge_charges_at_full_power(self) -> None:
         settings = make_battery_settings()
-        forced = apply_force_mode(_plan("IDLE", 0.0), "GRID_CHARGING", 0, settings)
+        forced = _force(_plan("IDLE", 0.0), "GRID_CHARGING", settings)
 
         first = _run(forced, settings, solar=0.0, home=0.0, soe=5.0).period_data[0]
 
@@ -141,28 +182,69 @@ class TestForcedOutcomes:
         planned = _run(plan, settings, solar=0.0, home=0.5, soe=15.0).period_data
         assert planned[0].energy.battery_discharged > 0
 
-        forced = apply_force_mode(plan, "SOLAR_STORAGE", 0, settings)
+        forced = _force(plan, "SOLAR_STORAGE", settings)
         realized = _run(forced, settings, solar=0.0, home=0.5, soe=15.0).period_data
 
         assert all(p.energy.battery_discharged == 0 for p in realized)
 
     def test_forced_load_support_covers_the_house_without_exporting(self) -> None:
         settings = make_battery_settings()
-        forced = apply_force_mode(_plan("IDLE", 0.0), "LOAD_SUPPORT", 0, settings)
+        forced = _force(_plan("IDLE", 0.0), "LOAD_SUPPORT", settings)
 
         first = _run(forced, settings, solar=0.0, home=0.3, soe=15.0).period_data[0]
 
         assert first.energy.grid_imported == pytest.approx(0.0, abs=1e-9)
         assert first.energy.grid_exported == pytest.approx(0.0, abs=1e-9)
 
+    def test_forced_grid_charge_keeps_import_under_the_fuse(self) -> None:
+        """Without a real-time guard (SolaX VPP, say) the command alone must keep
+        load plus charging under the fuse.
+
+        Asserted on the command: the execution model charges at the full rate
+        whenever it charges, throttled only by an import cap it is handed, so
+        it cannot show what a partial charge rate delivers."""
+        settings = make_battery_settings()
+        forced = _force(
+            _plan("IDLE", 0.0), "GRID_CHARGING", settings, _fused_home(), home=0.5
+        )
+
+        charge_pct = _commands(forced, settings)[0].charge_rate_pct
+        grid_import = 0.5 + settings.max_charge_power_kw * charge_pct / 100 * DT
+
+        step = settings.max_charge_power_kw / 100 * DT
+        assert FUSE_KWH - step < grid_import <= FUSE_KWH
+
+    def test_forced_export_keeps_export_under_the_fuse_when_opted_in(self) -> None:
+        settings = make_battery_settings()
+        forced = _force(
+            _plan("IDLE", 0.0),
+            "BATTERY_EXPORT",
+            settings,
+            _fused_home(fuse_limits_export=True),
+            solar=0.3,
+        )
+
+        first = _run(forced, settings, solar=0.3, home=0.0, soe=18.0).period_data[0]
+
+        step = settings.max_discharge_power_kw / 100 * DT
+        assert FUSE_KWH - step < first.energy.grid_exported <= FUSE_KWH
+
+    def test_forced_export_is_not_capped_unless_opted_in(self) -> None:
+        settings = make_battery_settings()
+        forced = _force(_plan("IDLE", 0.0), "BATTERY_EXPORT", settings, _fused_home())
+
+        first = _run(forced, settings, solar=0.0, home=0.0, soe=18.0).period_data[0]
+
+        assert first.energy.battery_discharged == pytest.approx(
+            settings.max_discharge_power_kw * DT, rel=0.01
+        )
+
     @pytest.mark.parametrize("periods", [92, 100])
     def test_full_power_holds_on_dst_days(self, periods: int) -> None:
         """A 23- or 25-hour day still commands the full rate: the forced action
         uses the same period length every reader of the schedule converts with."""
         settings = make_battery_settings()
-        forced = apply_force_mode(
-            _plan("IDLE", 0.0, periods), "BATTERY_EXPORT", 0, settings
-        )
+        forced = _force(_plan("IDLE", 0.0, periods), "BATTERY_EXPORT", settings)
 
         command = _commands(forced, settings)[0]
 
@@ -188,8 +270,12 @@ def _make_bsm(
 def _command_forced(bsm: BatterySystemManager, plan_intent: str, mode: str) -> None:
     inverter_controller = bsm._inverter_controller
     assert inverter_controller is not None
-    forced = apply_force_mode(
-        _plan(plan_intent, 0.0), mode, PERIOD, bsm.battery_settings
+    forced = _force(
+        _plan(plan_intent, 0.0),
+        mode,
+        bsm.battery_settings,
+        bsm.home_settings,
+        from_period=PERIOD,
     )
     inverter_controller.strategic_intents = forced.strategic_intents
     inverter_controller.current_schedule = forced
@@ -344,6 +430,49 @@ class TestWritePathFollowsTheOverride:
         bsm._apply_period_schedule(PERIOD)
 
         assert bsm._commanded_intent_for_period(PERIOD) == "GRID_CHARGING"
+
+    def test_history_keeps_the_forced_intent_across_a_restart(
+        self, tmp_path: Path
+    ) -> None:
+        """After a restart the backfill re-records today's earlier periods; a
+        forced one must still read as the forced intent, not the plan's."""
+        intents_file = tmp_path / "strategic_intents.json"
+        bsm, _ = _make_bsm()
+        bsm.schedule_store = ScheduleStore(persist_path=intents_file)
+        _command_forced(bsm, "IDLE", "GRID_CHARGING")
+        _store_plan_period(bsm, "IDLE", discharge_allowed=False)
+        bsm._apply_period_schedule(PERIOD)
+
+        restarted, _ = _make_bsm()
+        restarted.schedule_store = ScheduleStore(persist_path=intents_file)
+
+        assert restarted._commanded_intent_for_period(PERIOD) == "GRID_CHARGING"
+
+    def test_a_retry_of_a_failed_forced_write_does_not_undo_a_clear(self) -> None:
+        """A forced export whose write failed leaves a retry pending. The clear's
+        replan writes the plan; the retry must not then re-send the export."""
+        bsm, controller = _make_bsm()
+        scheduler = BackgroundScheduler()  # never started: jobs are run by hand
+        bsm.set_scheduler(scheduler)
+        _command_forced(bsm, "IDLE", "BATTERY_EXPORT")
+        _store_plan_period(bsm, "IDLE", discharge_allowed=False)
+        write_rate = controller.set_discharging_power_rate
+
+        def unreachable(rate: int) -> None:
+            raise ConnectionError("inverter unreachable")
+
+        controller.set_discharging_power_rate = unreachable  # type: ignore[method-assign]
+        bsm._apply_period_schedule(PERIOD)
+        controller.set_discharging_power_rate = write_rate  # type: ignore[method-assign]
+        pending_retries = scheduler.get_jobs()
+        assert pending_retries
+
+        _command_plan(bsm, "IDLE")
+        bsm._apply_period_schedule(PERIOD)
+        for job in pending_retries:
+            job.func()
+
+        assert controller.calls["discharge_rate"][-1] == 0
 
 
 class TestForceModeLifecycle:

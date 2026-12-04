@@ -19,6 +19,11 @@ const inactive = {
   supportedModes: ['IDLE', 'SOLAR_STORAGE'],
 };
 
+// What the API answers before setup is complete or while the backend starts.
+const notReady = Object.assign(new Error('Request failed with status code 503'), {
+  response: { status: 503 },
+});
+
 const renderBannerAndControl = () =>
   render(
     <ForceModeProvider>
@@ -58,9 +63,8 @@ describe('ForceModeProvider', () => {
   it('a fetch that failed while the backend was starting is retried', async () => {
     vi.useFakeTimers();
     vi.mocked(getForceMode)
-      .mockRejectedValueOnce(new Error('503 starting up'))
+      .mockRejectedValueOnce(notReady)
       .mockResolvedValue(inactive);
-    vi.spyOn(console, 'error').mockImplementation(() => {});
     renderBannerAndControl();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -72,5 +76,24 @@ describe('ForceModeProvider', () => {
     });
 
     expect(screen.getByRole('button', { name: 'Standby' })).toBeInTheDocument();
+  });
+
+  it('stays quiet while the backend is not ready', async () => {
+    vi.mocked(getForceMode).mockRejectedValue(notReady);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    renderBannerAndControl();
+    await act(async () => {});
+    expect(getForceMode).toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
+  it('logs any other failure', async () => {
+    vi.mocked(getForceMode).mockRejectedValue(new Error('Network Error'));
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    renderBannerAndControl();
+    await act(async () => {});
+    expect(consoleError).toHaveBeenCalled();
+    consoleError.mockRestore();
   });
 });

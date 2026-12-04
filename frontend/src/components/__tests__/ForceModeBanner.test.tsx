@@ -43,6 +43,26 @@ describe('ForceModeBanner', () => {
     expect(screen.getByText(/optimizer plan overridden since/)).toBeInTheDocument();
   });
 
+  it('gives only the time for a mode forced today', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-09T18:00:00+00:00'));
+    vi.mocked(getForceMode).mockResolvedValue(active);
+    renderBanner();
+    const since = await screen.findByText(/optimizer plan overridden since/);
+    expect(since.textContent).not.toMatch(/Nov/);
+    vi.useRealTimers();
+  });
+
+  it('dates a mode forced on an earlier day', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-10T09:00:00+00:00'));
+    vi.mocked(getForceMode).mockResolvedValue(active);
+    renderBanner();
+    const since = await screen.findByText(/optimizer plan overridden since/);
+    expect(since.textContent).toMatch(/9 Nov|Nov 9/);
+    vi.useRealTimers();
+  });
+
   it('Return to automatic clears force mode and hides the banner', async () => {
     vi.mocked(getForceMode).mockResolvedValue(active);
     vi.mocked(clearForceMode).mockImplementation(async () => {

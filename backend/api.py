@@ -308,27 +308,51 @@ def _replan_in_background(bess_controller: Any) -> None:
     """
 
     _rebuild_schedule_in_background(
-        bess_controller, "pricing settings change", refresh_prices=True
+        bess_controller,
+        "pricing settings change",
+        refresh_prices=True,
+        report_failure_as=None,
     )
 
 
 def _rebuild_schedule_in_background(
-    bess_controller: Any, reason: str, *, refresh_prices: bool
+    bess_controller: Any,
+    reason: str,
+    *,
+    refresh_prices: bool,
+    report_failure_as: str | None,
 ) -> None:
     """Re-optimize and command the current period off the request thread, so
-    a change reaches the inverter now rather than at the next quarterly run."""
+    a change reaches the inverter now rather than at the next quarterly run.
+
+    ``report_failure_as`` is the runtime-failure category a failed rebuild is
+    recorded under, so it reaches the dashboard; None only logs it.
+    """
 
     def _rebuild() -> None:
         try:
             if refresh_prices:
                 bess_controller.system.refresh_prices()
             now = time_utils.now()
-            bess_controller.system.update_battery_schedule(
+            applied = bess_controller.system.update_battery_schedule(
                 current_period=time_utils.timestamp_to_period_index(now)
             )
-            logger.info("Schedule rebuilt after {}", reason)
         except Exception as e:
-            logger.warning("Could not rebuild schedule after {}: {}", reason, e)
+            error: Exception = e
+        else:
+            if applied:
+                logger.info("Schedule rebuilt after {}", reason)
+                return
+            error = RuntimeError("the schedule update did not complete")
+        if report_failure_as is None:
+            logger.warning("Could not rebuild schedule after {}: {}", reason, error)
+            return
+        logger.error("Could not rebuild schedule after {}: {}", reason, error)
+        bess_controller.ha_controller.failure_tracker.record_failure(
+            category=report_failure_as,
+            operation=f"Rebuild schedule after {reason}",
+            error=error,
+        )
 
     threading.Thread(target=_rebuild, daemon=True).start()
 
@@ -384,7 +408,10 @@ async def set_force_mode(body: APIForceModeRequest) -> APIForceMode:
     )
     system.set_force_mode(body.mode)
     _rebuild_schedule_in_background(
-        bess_controller, "force mode change", refresh_prices=False
+        bess_controller,
+        "force mode change",
+        refresh_prices=False,
+        report_failure_as="force_mode",
     )
     return _force_mode_state(bess_controller)
 
@@ -402,7 +429,10 @@ async def clear_force_mode() -> APIForceMode:
     )
     bess_controller.system.set_force_mode(None)
     _rebuild_schedule_in_background(
-        bess_controller, "force mode change", refresh_prices=False
+        bess_controller,
+        "force mode change",
+        refresh_prices=False,
+        report_failure_as="force_mode",
     )
     return _force_mode_state(bess_controller)
 

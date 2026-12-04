@@ -451,11 +451,11 @@ Set it from the **Force mode** card on the Dashboard, or remotely over the API. 
 |---|---|
 | `SOLAR_STORAGE` (Storing Solar) | Charges from solar surplus only. No grid charging, no discharge. |
 | `LOAD_SUPPORT` (Powering Home) | Covers the house load from the battery. Never exports. |
-| `BATTERY_EXPORT` (Selling to Grid) | Discharges to the grid at **maximum discharge power**. |
-| `GRID_CHARGING` (Charging from Grid) | Charges from the grid at **maximum charge power**. |
+| `BATTERY_EXPORT` (Selling to Grid) | Discharges to the grid at **maximum discharge power**, or less where fuse protection also limits export. |
+| `GRID_CHARGING` (Charging from Grid) | Charges from the grid at **maximum charge power**, or less where fuse protection limits import. |
 | `IDLE` (Standby) | Holds the stored energy. |
 
-Each mode runs the same way your inverter runs that intent when the optimizer plans it. Export and grid charging keep going until the battery reaches its minimum or maximum state of charge, and the discharge inhibit (below) still applies. On inverters that only take charge/discharge time slots (Growatt SPH, Huawei, Solis), `SOLAR_STORAGE` and `IDLE` cannot stop the inverter's own self-use discharge, exactly as when the optimizer plans them. A mode your inverter cannot run as requested isn't offered: native SolaX has no `LOAD_SUPPORT`, and Solis has no `BATTERY_EXPORT` or `IDLE`.
+Each mode runs the same way your inverter runs that intent when the optimizer plans it. Force mode overrides the plan's economics, never your fuse: with **Fuse protection** on, forced grid charging is held under the fuse limit against the expected house load, and so is forced export if you also chose to limit export. Peak-shaving limits and Octopus Power Down sessions do not apply while forced. Export and grid charging keep going until the battery reaches its minimum or maximum state of charge, and the discharge inhibit (below) still applies. On inverters that only take charge/discharge time slots (Growatt SPH, Huawei, Solis), `SOLAR_STORAGE` and `IDLE` cannot stop the inverter's own self-use discharge, exactly as when the optimizer plans them. A mode your inverter cannot run as requested isn't offered: native SolaX has no `LOAD_SUPPORT`, and Solis has no `BATTERY_EXPORT` or `IDLE`.
 
 Force mode survives an add-on restart. It is cleared only when you clear it, or if you switch to an inverter platform that can't run it, in which case the dashboard says so.
 

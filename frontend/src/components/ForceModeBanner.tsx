@@ -3,8 +3,12 @@ import { AlertTriangle } from 'lucide-react';
 import { intentLabel } from '../utils/intent';
 import { useForceMode } from './ForceModeContext';
 
-function formatTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+// A mode forced on an earlier day carries its date, so it can't read as today's.
+function formatSince(iso: string): string {
+  const at = new Date(iso);
+  const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (at.toDateString() === new Date().toDateString()) return time;
+  return `${at.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${time}`;
 }
 
 export default function ForceModeBanner() {
@@ -33,7 +37,7 @@ export default function ForceModeBanner() {
           </span>
           <span className="text-gray-600 dark:text-gray-400">
             {' — optimizer plan overridden'}
-            {state.activatedAt && ` since ${formatTime(state.activatedAt)}`}
+            {state.activatedAt && ` since ${formatSince(state.activatedAt)}`}
           </span>
           {error && <span className="ml-2 text-red-600 dark:text-red-400">{error}</span>}
         </p>

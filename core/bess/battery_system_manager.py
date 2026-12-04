@@ -314,14 +314,15 @@ class BatterySystemManager:
 
         # User force mode (core/bess/force_mode.py); None follows the plan.
         self._force_mode: str | None = None
-        # The intent commanded for each period that started under a force
-        # mode, keyed by period start, so history records what ran rather
-        # than what the optimizer planned for it.
-        self._forced_period_intents: dict[datetime, str] = {}
         # Serialises schedule updates: the scheduler and API-triggered replans
         # run them on different threads, and a cycle that read a force mode
         # before it was cleared must not write its schedule after the replan's.
         self._schedule_update_lock = threading.Lock()
+        # Counts period writes. A retry captures the count when it is
+        # scheduled and stands down if a newer write has happened since:
+        # replaying its captured command would undo that write (a force-mode
+        # clear, a replan, the next period's write).
+        self._period_write_count = 0
 
         # Consumption forecast cache. Only used for the 'load_power_7d_avg'
         # and 'ha_statistics' strategies, whose value is a window of full
@@ -1088,7 +1089,14 @@ class BatterySystemManager:
             if force_mode is not None:
                 forced_from = 0 if prepare_next_day else current_period
                 temp_schedule = apply_force_mode(
-                    temp_schedule, force_mode, forced_from, self.battery_settings
+                    temp_schedule,
+                    force_mode,
+                    forced_from,
+                    self.battery_settings,
+                    self.home_settings,
+                    self.platform_capabilities,
+                    home_consumption=optimization_data["full_consumption"],
+                    solar_production=optimization_data["full_solar"],
                 )
                 logger.warning(
                     "FORCE MODE ACTIVE: %s from period %d -- the inverter follows "
@@ -2886,7 +2894,7 @@ class BatterySystemManager:
         split keys on, as "what actually commanded the inverter's topology".
         Every other period ran the plan's intent.
         """
-        forced = self._forced_period_intents.get(
+        forced = self.schedule_store.get_forced_intent(
             time_utils.period_index_to_timestamp(period)
         )
         if forced is not None:
@@ -3959,19 +3967,14 @@ class BatterySystemManager:
             and commanded_schedule.forced_from_period is not None
             and period >= commanded_schedule.forced_from_period
         )
-        period_start = time_utils.period_index_to_timestamp(period)
-        if not forced:
-            # Cleared mid-period: the plan now commands this period, so a
-            # forced entry from earlier in it no longer describes what ran.
-            self._forced_period_intents.pop(period_start, None)
-        else:
-            today = time_utils.today()
-            self._forced_period_intents = {
-                start: intent
-                for start, intent in self._forced_period_intents.items()
-                if start.date() >= today
-            }
-            self._forced_period_intents[period_start] = strategic_intent
+        # Unforced clears it: cleared mid-period, the plan now commands this
+        # period, so a forced entry from earlier in it no longer describes
+        # what ran.
+        self.schedule_store.set_forced_intent(
+            time_utils.period_index_to_timestamp(period),
+            strategic_intent if forced else None,
+        )
+        if forced:
             logger.warning(
                 "Period %d (%s): FORCE MODE %s (planned: %s)",
                 period,
@@ -4184,6 +4187,7 @@ class BatterySystemManager:
             period,
         )
 
+        self._period_write_count += 1
         # Delegate hardware write to the inverter controller.
         # This is complementary to _hardware_write_pending (which retries the
         # full TOU schedule on the next hourly cycle).  This retry targets the
@@ -4326,7 +4330,11 @@ class BatterySystemManager:
     ) -> bool:
         """Schedule a one-shot retry of period hardware write.
 
-        Retries twice within the 15-min period window (at +3 min and +8 min).
+        Retries twice within the 15-min period window (at +3 min and +8 min),
+        unless a newer period write has happened by then: the retry replays
+        this write's command, so it must never land on top of a later one.
+        It runs under the schedule-update lock, so it cannot interleave with
+        an update that is writing at the same moment.
         Returns whether a retry was scheduled; it is not when the scheduler
         does not exist yet (startup applies a period before it is created), and
         the caller must then report the failure itself. No period_apply banner
@@ -4357,8 +4365,21 @@ class BatterySystemManager:
         delay_min = self._PERIOD_RETRY_DELAYS_MIN[attempt - 1]
         retry_time = time_utils.now() + timedelta(minutes=delay_min)
         pt = format_period(period)
+        write_count = self._period_write_count
 
         def retry_period_write():
+            with self._schedule_update_lock:
+                if self._period_write_count != write_count:
+                    logger.info(
+                        "Period %d (%s) retry %d dropped: a newer write superseded it",
+                        period,
+                        pt,
+                        attempt,
+                    )
+                    return
+                replay_write()
+
+        def replay_write():
             logger.info(
                 "Retrying period %d (%s) hardware write (attempt %d/%d)",
                 period,
@@ -4888,16 +4909,31 @@ class BatterySystemManager:
         process's first schedule build — and therefore its first hardware
         write — before those guards are seeded, forcing unconditional VPP
         register writes on every restart (#399).
+
+        The retry is skipped while a schedule update is running: that update
+        is already the build being retried.
         """
         health_results = self._run_health_check()
         if not self._critical_sensor_failures and self._current_schedule is None:
-            logger.info(
-                "No schedule exists yet and all required sensors are "
-                "healthy — retrying the initial schedule build"
-            )
-            now = time_utils.now()
-            current_period = time_utils.timestamp_to_period_index(now)
-            self.update_battery_schedule(current_period=current_period)
+            # An update already running is that build. Waiting for it would
+            # block the caller -- API handlers on the event loop -- for a whole
+            # optimization, and then build the schedule a second time.
+            if not self._schedule_update_lock.acquire(blocking=False):
+                logger.info(
+                    "No schedule exists yet, but a schedule update is already "
+                    "building one — not retrying it"
+                )
+                return health_results
+            try:
+                logger.info(
+                    "No schedule exists yet and all required sensors are "
+                    "healthy — retrying the initial schedule build"
+                )
+                now = time_utils.now()
+                current_period = time_utils.timestamp_to_period_index(now)
+                self._update_battery_schedule(current_period, prepare_next_day=False)
+            finally:
+                self._schedule_update_lock.release()
         return health_results
 
     def has_critical_sensor_failures(self) -> bool:

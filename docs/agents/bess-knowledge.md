@@ -859,7 +859,14 @@ doesn't match the schedule:
 - **Force mode** (user override, `core/bess/force_mode.py`): while set, the
   schedule handed to the inverter controller is replaced from the current
   period onward by the forced intent at full power (`apply_force_mode`, called
-  in `update_battery_schedule` right after `_create_updated_schedule`). The
+  in `update_battery_schedule` right after `_create_updated_schedule`). Forced
+  GRID_CHARGING and BATTERY_EXPORT are held under the DP's fuse caps
+  (`period_import_caps_kwh` / `period_export_caps_kwh`, fuse only: no
+  peak-shaving or Power Down session caps) against the forecast load and
+  solar, floored to the command lattice (`forced_actions_kwh`). The forced
+  periods' commanded intents persist in `bess_strategic_intents.json`
+  (`ScheduleStore.set_forced_intent`), so history after a restart still
+  records them. The
   optimizer still plans, and `schedule_store`/the daily view keep the
   *unforced* plan, so a bundle's plan and the hardware disagree by design.
   The plan-derived gates in `_apply_period_schedule` (intra-period ceiling

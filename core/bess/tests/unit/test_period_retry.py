@@ -1,5 +1,6 @@
 """Tests for period-level hardware write retry logic."""
 
+import threading
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -30,8 +31,8 @@ def _make_bsm_with_mocks():
     # retry tests were written for.
     bsm.schedule_store = MagicMock()
     bsm.schedule_store.get_period_data_at.return_value = None
-    # The write path keeps the record of which periods ran forced current.
-    bsm._forced_period_intents = {}
+    bsm._schedule_update_lock = threading.Lock()
+    bsm._period_write_count = 0
     return bsm
 
 

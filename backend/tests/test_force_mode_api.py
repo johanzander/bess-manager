@@ -38,9 +38,11 @@ class _FakeSystem:
         self.set_force_mode = MagicMock(side_effect=self._set)
         self.refresh_prices = MagicMock()
         self.replanned = threading.Event()
-        self.update_battery_schedule = MagicMock(
-            side_effect=lambda **_kwargs: self.replanned.set()
-        )
+        self.update_battery_schedule = MagicMock(side_effect=self._replan)
+
+    def _replan(self, **_kwargs: object) -> bool:
+        self.replanned.set()
+        return True
 
     def _set(self, mode: str | None) -> None:
         if mode is not None and mode not in self.supported_force_modes:
@@ -192,3 +194,33 @@ class TestDeleteForceMode:
     def test_unconfigured_returns_503(self, controller: MagicMock) -> None:
         controller.system.is_configured = False
         assert _client.delete("/api/force-mode").status_code == 503
+
+
+def _raise_unreachable(**_kwargs: object) -> bool:
+    raise ConnectionError("inverter unreachable")
+
+
+class TestReplanFailure:
+    """The response has already said the change took; if the replan behind it
+    fails, the inverter keeps the old command until the next quarterly run,
+    so the dashboard must say so."""
+
+    @pytest.mark.parametrize(
+        "replan",
+        [_raise_unreachable, lambda **_kwargs: False],
+        ids=["raises", "does-not-complete"],
+    )
+    def test_a_failed_replan_after_a_clear_reaches_the_dashboard(
+        self, controller: MagicMock, replan: object
+    ) -> None:
+        controller.system.force_mode = "IDLE"
+        controller.store["force_mode"] = {"mode": "IDLE", "activated_at": "t"}
+        controller.system.update_battery_schedule.side_effect = replan
+        reported = threading.Event()
+        tracker = controller.ha_controller.failure_tracker
+        tracker.record_failure.side_effect = lambda **_kwargs: reported.set()
+
+        _client.delete("/api/force-mode")
+
+        assert reported.wait(5)
+        assert tracker.record_failure.call_args.kwargs["category"] == "force_mode"

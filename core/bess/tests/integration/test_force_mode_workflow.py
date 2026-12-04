@@ -102,3 +102,48 @@ def test_clear_during_a_running_cycle_is_not_overwritten_by_it(
 
     assert system.force_mode is None
     assert _intents_from_now(system) == planned
+
+
+def test_a_health_recheck_does_not_wait_for_a_running_build(
+    quarterly_battery_system: BatterySystemManager,
+) -> None:
+    """With no schedule yet, a health recheck retries the initial build. An
+    update already running is that build, and the recheck is called on the
+    API's event loop (setup complete, "Recheck now"): waiting for the update
+    would hang every request until it finishes."""
+    system = quarterly_battery_system
+    assert system._current_schedule is None
+
+    def every_sensor_healthy() -> dict[str, Any]:
+        # The mock HA lacks sensors the real check needs; its verdict is not
+        # what this test is about.
+        system._critical_sensor_failures = []
+        return {}
+
+    system._run_health_check = every_sensor_healthy  # type: ignore[method-assign]
+    build_started = threading.Event()
+    finish_build = threading.Event()
+    real_get_price_data = system._get_price_data
+
+    def slow_get_price_data(*args: Any, **kwargs: Any) -> Any:
+        build_started.set()
+        finish_build.wait(timeout=30)
+        return real_get_price_data(*args, **kwargs)
+
+    system._get_price_data = slow_get_price_data  # type: ignore[method-assign]
+    build = threading.Thread(
+        target=system.update_battery_schedule,
+        kwargs={"current_period": CURRENT_PERIOD},
+    )
+    build.start()
+    assert build_started.wait(timeout=5)
+
+    recheck = threading.Thread(target=system.refresh_health_check)
+    recheck.start()
+    recheck.join(timeout=5)
+    recheck_returned = not recheck.is_alive()
+    finish_build.set()
+    build.join(timeout=30)
+    recheck.join(timeout=30)
+
+    assert recheck_returned

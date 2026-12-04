@@ -23,7 +23,12 @@ export function ForceModeProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(() => {
     getForceMode()
       .then(setState)
-      .catch((err) => console.error('Failed to load force mode:', err));
+      .catch((err) => {
+        // 503 is the API before setup completes or while the backend starts:
+        // expected, and the next poll fetches again.
+        if ((err as { response?: { status?: number } })?.response?.status === 503) return;
+        console.error('Failed to load force mode:', err);
+      });
   }, []);
 
   useEffect(() => {

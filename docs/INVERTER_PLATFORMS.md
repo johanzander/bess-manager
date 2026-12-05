@@ -636,18 +636,24 @@ and reported as failed.
 only covers the house; it does not sell stored energy. BATTERY_EXPORT is
 therefore realized with `huawei_solar.forcible_discharge` (which runs
 alongside the TOU working mode) at the plan's discharge power — capped at the
-battery's maximum discharging power register; if that register has no state
-the period fails rather than send an uncapped command — for 16 minutes, one
-minute past the quarter so export doesn't lapse between ticks. A start also
-needs the controller's current plan (as handed over by `apply_intents`) to say
-BATTERY_EXPORT for the quarter, so a period retry replaying an intent that a
-re-plan has since changed doesn't start one.
+battery's maximum discharging power register; if that register has no state,
+or the capped power is 0 W, the period fails rather than send the command —
+for 16 minutes, one minute past the quarter so export doesn't lapse between
+ticks. The controller's current plan (as handed over by `apply_intents`)
+decides, not only the caller: a period retry replays the intent it captured,
+which may belong to an earlier quarter or predate a re-plan. A start needs the
+plan to say BATTERY_EXPORT for the quarter, and while it does, an apply with
+another intent doesn't stop the export.
 
-At most one start command goes out per quarter, and at most one stop — plus
-the stop of a start BESS sent after it. Repeats within the quarter (the
-discharge-inhibit check re-applies the period every minute, and may toggle)
-return the earlier attempt's result without writing, so a stalled link isn't
-flooded; the next quarter tries again. When the plan leaves BATTERY_EXPORT, or
+Within a quarter a command is not repeated unless the other one was sent after
+it: an inhibit release after a successful stop restarts the export, and a
+start after a failed stop is still stopped. A start re-reads discharge
+inhibit, since a period retry replays the rate it captured. Other repeats (a period retry, or the
+discharge-inhibit check, which re-applies the period when the inhibit state
+changes and again each minute while that write fails) return the earlier
+attempt's result without writing, so a stalled link isn't flooded; the next
+quarter tries again. A platform switch away from Huawei stops a forced
+discharge BESS started. When the plan leaves BATTERY_EXPORT, or
 discharge inhibit zeroes the rate, BESS calls `stop_forcible_charge`: straight
 away for a forced discharge it sent itself (including one whose call raised,
 and even if the status sensor was unmapped since), otherwise when the

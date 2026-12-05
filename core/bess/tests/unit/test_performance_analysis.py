@@ -98,3 +98,55 @@ def test_without_a_date_the_newest_comparable_period_is_returned(
     assert counted[:2] == [newer, WEEK]
     assert result.start_date == WEEK.isoformat()
     assert result.comparison is not None
+
+
+def _pin(monkeypatch: pytest.MonkeyPatch, day: date) -> None:
+    monkeypatch.setattr(
+        time_utils,
+        "datetime",
+        pinned_datetime_class(
+            datetime(day.year, day.month, day.day, 12, tzinfo=time_utils.TIMEZONE)
+        ),
+    )
+
+
+def test_a_reused_analysis_lists_periods_saved_after_it(
+    tmp_path: Path,
+    mock_controller: Any,
+    counted: list[date],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _pin(monkeypatch, date(2026, 9, 23))
+    manager = _manager(mock_controller, tmp_path)
+    manager.battery_settings = synthetic_week(manager.daily_view_store).battery
+    manager.analyze_performance(WEEK, "week")
+    manager.daily_view_store.save_day(DailyView(date(2026, 9, 21), [], 0, 0, 0))
+    result = manager.analyze_performance(WEEK, "week")
+    assert counted == [WEEK]
+    assert "2026-09-21" in result.available_periods
+
+
+def test_the_analysis_evicted_first_is_the_least_recently_used(
+    tmp_path: Path,
+    mock_controller: Any,
+    counted: list[date],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = _manager(mock_controller, tmp_path)
+    monkeypatch.setattr(manager, "PERFORMANCE_CACHE_SIZE", 2)
+    older, oldest = date(2026, 8, 31), date(2026, 8, 24)
+    for anchor in (WEEK, older, WEEK, oldest, WEEK):
+        manager.analyze_performance(anchor, "week")
+    assert counted == [WEEK, older, oldest]
+
+
+def test_without_a_saved_month_the_previous_month_is_reported(
+    tmp_path: Path,
+    mock_controller: Any,
+    counted: list[date],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _pin(monkeypatch, date(2026, 9, 23))
+    manager = _manager(mock_controller, tmp_path)
+    result = manager.analyze_performance(None, "month")
+    assert result.start_date == "2026-08-01"

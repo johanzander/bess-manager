@@ -15,7 +15,13 @@ const MissedValueHeatmap: React.FC<{
     Number(new Date(iso).toLocaleString('en-GB', { timeZone, hour: '2-digit', hour12: false })) %
     24;
   const days = [...new Set(rows.map(row => row.date))];
-  const cell = new Map(rows.map(row => [`${row.date}|${hourOf(row.hour)}`, row]));
+  // The repeated hour of an autumn DST day shares one cell, so its two hours add up.
+  const cell = new Map<string, number | null>();
+  for (const row of rows) {
+    const key = `${row.date}|${hourOf(row.hour)}`;
+    const seen = cell.get(key) ?? null;
+    cell.set(key, seen == null ? row.costDifference : seen + (row.costDifference ?? 0));
+  }
   const largest = Math.max(1e-9, ...rows.map(row => Math.abs(row.costDifference ?? 0)));
   return (
     <div className="overflow-x-auto">
@@ -32,8 +38,7 @@ const MissedValueHeatmap: React.FC<{
           <div key={day} className="grid grid-cols-[4rem_repeat(24,1fr)] gap-px">
             <span className="text-gray-600 dark:text-gray-300">{day.slice(5)}</span>
             {Array.from({ length: 24 }, (_, hour) => {
-              const row = cell.get(`${day}|${hour}`);
-              const value = row?.costDifference;
+              const value = cell.get(`${day}|${hour}`);
               const depth = value == null ? 0 : Math.min(1, Math.abs(value) / largest);
               return (
                 <span

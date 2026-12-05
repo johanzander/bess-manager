@@ -821,6 +821,7 @@ def _collect_observations(
                 found.invalid_records += len(group)
                 if group:
                     found.issues.add("Duplicate historical quarter indices.")
+                    reason = "duplicate quarter records"
             else:
                 p = group[0]
                 prices_ok = all(
@@ -1197,7 +1198,18 @@ def analyze_period(
         actual[-1].timestamp.date(), actual[-1].period + 1
     )
     terminal_evidence = "last observed quarter closing battery energy"
-    following = store.load_day(end + timedelta(days=1)) if gaps else None
+    # The next day's opening is this period's closing level only if the last
+    # observed quarter is the period's own closing quarter; after a trailing
+    # gap it would move the target past the analyzed quarters.
+    ends_at_closing_quarter = (
+        actual[-1].timestamp.date() == end
+        and actual[-1].period == time_utils.get_period_count(end) - 1
+    )
+    following = (
+        store.load_day(end + timedelta(days=1))
+        if gaps and ends_at_closing_quarter
+        else None
+    )
     if following is not None:
         opening = next(
             (

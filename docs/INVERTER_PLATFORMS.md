@@ -632,6 +632,36 @@ SOLAR_EXPORT periods may charge the battery — without lowering its status. A
 mapped select with no state is a WARNING, and that period's write is skipped
 and reported as failed.
 
+**Battery export via forcible discharge (optional).** A TOU discharge period
+only covers the house; it does not sell stored energy. BATTERY_EXPORT is
+therefore realized with `huawei_solar.forcible_discharge` (which runs
+alongside the TOU working mode) at the plan's discharge power — capped at the
+battery's maximum discharging power register; if that register has no state
+the period fails rather than send an uncapped command — for 16 minutes, one
+minute past the quarter so export doesn't lapse between ticks. A start also
+needs the controller's current plan (as handed over by `apply_intents`) to say
+BATTERY_EXPORT for the quarter, so a period retry replaying an intent that a
+re-plan has since changed doesn't start one.
+
+At most one start command goes out per quarter, and at most one stop — plus
+the stop of a start BESS sent after it. Repeats within the quarter (the
+discharge-inhibit check re-applies the period every minute, and may toggle)
+return the earlier attempt's result without writing, so a stalled link isn't
+flooded; the next quarter tries again. When the plan leaves BATTERY_EXPORT, or
+discharge inhibit zeroes the rate, BESS calls `stop_forcible_charge`: straight
+away for a forced discharge it sent itself (including one whose call raised,
+and even if the status sensor was unmapped since), otherwise when the
+forcible status sensor reports `Discharge` — so one left running by a restart
+is stopped too. With the sensor mapped, BESS therefore owns forcible
+discharge: one running outside a BATTERY_EXPORT period is stopped, whoever
+started it (e.g. a user automation). If BESS stops running, the battery ends
+the export on its own at most 16 minutes after the last command. An
+unrecognised status value fails the period rather than being read as "not
+discharging". Unmapped, BATTERY_EXPORT stays a plain TOU discharge period,
+and System Health lists the sensor as "Not configured" under Battery Control,
+explaining that export periods won't export; an unreadable sensor or
+unrecognised value is a WARNING.
+
 **Schedule readback (optional, #431).** `huawei_solar` has no
 `read_tou_periods` service, but its TOU period sensor publishes the
 programmed periods as `Period N` extra state attributes, in the very text
@@ -970,6 +1000,7 @@ slot and reports the missing entities in the health check.
 | `huawei_working_mode` | select | `storage_working_mode_settings` | Battery working mode (gating TOU writes) |
 | `huawei_tou_periods` | sensor | `storage_huawei_luna2000_time_of_use_charging_and_discharging_periods` | Optional: programmed TOU periods, read back at startup (#431) |
 | `huawei_excess_pv_mode` | select | `storage_excess_pv_energy_use_in_tou` | Optional: PV surplus to battery or grid outside a TOU period, set per period from the plan |
+| `huawei_forcible_status` | sensor | `forcible_charge_discharge_write` | Optional: forcible charge/discharge status (`mode` attribute); enables battery export via forcible discharge |
 | `local_load_power` | sensor | — (no load register outside an EMMA) | Optional "Household Load Power": not auto-mapped. Left empty, BESS derives live home load from the power balance (#598). Do not map `active_power` — it is the inverter's signed AC output and goes negative while grid-charging (#818) |
 | `pv_power` | sensor | `input_power` | Real-time solar PV power (W) |
 | `import_power` / `export_power` | sensor | `power_meter_active_power` (separate power-meter device, signed) | Net grid power (W); both keys map to this entity, split by sign at read time (`grid_power_polarity`, `"export_positive"` — issue #438) |

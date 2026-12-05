@@ -183,6 +183,13 @@ def ha_statistics_quarterly_profile(
     return quarterly_profile, hours_with_data
 
 
+def _stop_retrying(view: DailyView) -> DailyView | None:
+    """Clear a saved day's pending closing quarter; None if it has none."""
+    if not view.finalization_pending:
+        return None
+    return replace(view, finalization_pending=False)
+
+
 class BatterySystemManager:
     """
     Complete replacement for the original BatterySystemManager.
@@ -330,6 +337,7 @@ class BatterySystemManager:
         self._scheduler = None
 
         self._runtime_failure_tracker = RuntimeFailureTracker()
+        self._closing_quarter_expiry_checked_on: date | None = None
         # ha_statistics load history derived from the lifetime counters, cached
         # per [today-7, today) window and counter entities:
         # ((start, end, entity_ids), stats, source_stats).
@@ -407,6 +415,11 @@ class BatterySystemManager:
         return platform
 
     VALID_CONTROL_MODES: ClassVar[set[str]] = {"tou", "vpp"}
+
+    # A day whose closing quarter the recorder still cannot supply after this
+    # many days is reported once and left as recorded: the recorder has most
+    # likely purged it, and every retry re-reads the day's file.
+    CLOSING_QUARTER_RETRY_DAYS: ClassVar[int] = 3
 
     # Strategies whose forecast is a window of full calendar days ending at
     # today's midnight — the value can't change intraday, so it's cached
@@ -1818,7 +1831,10 @@ class BatterySystemManager:
 
         Reads the past 7 days of the local_load_power sensor from Home
         Assistant's recorder and returns the 96-value weekly average profile
-        (kWh per 15-min period).
+        (kWh per wall-clock quarter-hour). The recorder counts a day's periods
+        in elapsed time, so each is mapped to the wall-clock quarter it starts
+        in: the repeated hour of a fall-back day is averaged, and the hour a
+        spring-forward day skips is averaged over the days that have it.
         """
         if self._controller is None:
             raise ValueError("load_power_7d_avg strategy requires a controller")
@@ -1833,7 +1849,7 @@ class BatterySystemManager:
             target_sensor = target_sensor[len("sensor.") :]
 
         today = time_utils.today()
-        day_profiles: list[list[float]] = []
+        day_profiles: list[list[float | None]] = []
 
         for days_back in range(1, 8):
             target_date = today - timedelta(days=days_back)
@@ -1851,16 +1867,28 @@ class BatterySystemManager:
 
             period_data = result["data"]
             sensor_key = f"sensor.{target_sensor}"
-            profile = [0.0] * 96
-            periods_found = 0
-            for period in range(96):
-                if period in period_data and sensor_key in period_data[period]:
-                    profile[period] = period_data[period][sensor_key]
-                    periods_found += 1
+            # Readings per wall-clock quarter; None marks a quarter the day
+            # does not have. A quarter it has but the recorder lacks counts as
+            # 0.0, as before.
+            quarters: list[list[float] | None] = [None] * 96
+            for period in range(time_utils.get_period_count(target_date)):
+                quarter = time_utils.wall_clock_quarter(target_date, period)
+                found = quarters[quarter]
+                if found is None:
+                    found = quarters[quarter] = []
+                if sensor_key in period_data.get(period, {}):
+                    found.append(period_data[period][sensor_key])
+            quarters_found = sum(1 for found in quarters if found)
 
-            if periods_found >= 48:  # At least half a day of data
+            if quarters_found >= 48:  # At least half a day of data
+                profile: list[float | None] = []
+                for found in quarters:
+                    if found is None:
+                        profile.append(None)
+                    else:
+                        profile.append(sum(found) / len(found) if found else 0.0)
                 day_profiles.append(profile)
-                logger.debug("Got %d periods for %s", periods_found, target_date)
+                logger.debug("Got %d quarters for %s", quarters_found, target_date)
 
         if not day_profiles:
             raise ValueError(
@@ -1868,10 +1896,11 @@ class BatterySystemManager:
                 f"for the past 7 days of sensor '{target_sensor}'"
             )
 
-        # Average across all valid days
-        avg_profile = [
-            sum(p[i] for p in day_profiles) / len(day_profiles) for i in range(96)
-        ]
+        # Average each quarter across the valid days that have it
+        avg_profile: list[float] = []
+        for quarter in range(96):
+            values = [v for p in day_profiles if (v := p[quarter]) is not None]
+            avg_profile.append(sum(values) / len(values) if values else 0.0)
 
         total_kwh = sum(avg_profile)
         logger.info(
@@ -2305,6 +2334,145 @@ class BatterySystemManager:
             logger.info("Preparing for next day - refreshing predictions")
             self.prediction_snapshot_store.clear()
             self._fetch_predictions()
+
+    def finalize_previous_days(self) -> None:
+        """Complete the closing quarter of recent days from the HA recorder.
+
+        The 23:45 quarter only ends at midnight, after its day's last
+        schedule update, so it is archived as a prediction. This replaces it
+        with recorder actuals once the recorder has them, retrying a day for
+        at most CLOSING_QUARTER_RETRY_DAYS. Runs as its own scheduler job so
+        a failure here can never cost a quarter of battery control.
+        """
+        if os.environ.get("BESS_HISTORICAL_SEED_FILE", ""):
+            return
+        today = time_utils.today()
+        if self._closing_quarter_expiry_checked_on != today:
+            # Stamped first, so a sweep that fails is reported once a day
+            # rather than re-run, and never stops the days below.
+            self._closing_quarter_expiry_checked_on = today
+            try:
+                self._give_up_on_expired_closing_quarters(today)
+            except Exception as e:
+                self._report_closing_quarter_error(None, e)
+        for days_ago in range(self.CLOSING_QUARTER_RETRY_DAYS, 0, -1):
+            day = today - timedelta(days=days_ago)
+            try:
+                self._finalize_closing_quarter(day)
+            except (HistoricalDataUnavailableError, OSError) as e:
+                # The recorder or the disk may recover: retried next run, and
+                # a day that never succeeds is reported once its retries run
+                # out.
+                logger.warning("Closing quarter for %s remains pending: %s", day, e)
+            except Exception as e:
+                # A malformed saved day or a bug: no retry fixes it, so it is
+                # reported now and the day is no longer retried, which keeps
+                # the expiry sweep from reporting it a second time. Days are
+                # independent, so the newer days still run.
+                self._report_closing_quarter_error(day, e)
+                self.daily_view_store.update_day(day, _stop_retrying)
+
+    def _report_closing_quarter_error(self, day: date | None, error: Exception) -> None:
+        """Surface a closing-quarter failure on the dashboard and at ERROR.
+
+        Every such failure shares one coalesced dashboard entry whose count
+        grows, so a chronic cause (a recorder gap, a recurring bug) is one
+        entry rather than one per day; the log names each day.
+        """
+        subject = f"the closing quarter of {day}" if day else "past days"
+        logger.error("Finalizing %s failed", subject, exc_info=error)
+        self._record_closing_quarter_failure(error, day.isoformat() if day else "sweep")
+
+    def _record_closing_quarter_failure(self, error: Exception, day: str) -> None:
+        self._runtime_failure_tracker.record_failure_once(
+            category="CLOSING_QUARTER_FINALIZATION",
+            operation="Finalizing the last quarter of past days from the HA recorder",
+            error=error,
+            context={"day": day},
+        )
+
+    def _give_up_on_expired_closing_quarters(self, today: date) -> None:
+        """Stop retrying every day whose retries ran out, and report each.
+
+        Checks every saved day older than the retry window, not just the one
+        that left it today, so a day whose last retry day passed while the
+        add-on was stopped is still reported. Runs once a day: it reads every
+        saved day.
+
+        Not silent degradation: such a day's totals keep the prediction for
+        its closing quarter, so the user is told on the dashboard and at
+        ERROR. Reporting once, at expiry, keeps a persistent failure from
+        re-raising a dismissed banner every run.
+        """
+
+        oldest_retried = today - timedelta(days=self.CLOSING_QUARTER_RETRY_DAYS)
+        for day_str in self.daily_view_store.list_available_dates():
+            day = date.fromisoformat(day_str)
+            if day >= oldest_retried:
+                continue
+            try:
+                given_up = self.daily_view_store.update_day(day, _stop_retrying)
+            except Exception as e:
+                self._report_closing_quarter_error(day, e)
+                continue
+            if not given_up:
+                continue
+            error = HistoricalDataUnavailableError(
+                f"The last quarter of {day} could not be finalized within "
+                f"{self.CLOSING_QUARTER_RETRY_DAYS} days; that day's totals use "
+                "its prediction for it"
+            )
+            logger.error("%s", error)
+            self._record_closing_quarter_failure(error, day.isoformat())
+
+    def _finalize_closing_quarter(self, day: date) -> None:
+        """Replace one completed day's predicted closing quarter with recorder actuals.
+
+        Raises:
+            HistoricalDataUnavailableError: the recorder cannot supply it yet.
+            ValueError: the stored day does not have exactly one closing row.
+            OSError: the day's saved file could not be updated.
+        """
+        view = self.daily_view_store.load_day(day)
+        if view is None or not view.finalization_pending:
+            return
+        closing_period = get_period_count(day) - 1
+        closing = [p for p in view.periods if p.period == closing_period]
+        if len(closing) != 1:
+            raise ValueError(
+                f"the stored day has {len(closing)} rows for its closing quarter"
+            )
+        original = closing[0]
+        energy = self.sensor_collector.collect_energy_data(
+            closing_period, target_date=day
+        )
+        # Energy comes from the recorder; the price stays the one the
+        # day was recorded with.
+        economic = EconomicData.from_energy_data(
+            energy,
+            original.economic.buy_price,
+            original.economic.sell_price,
+            energy.battery_charged * self.battery_settings.cycle_cost_per_kwh,
+        )
+        finalized = self.daily_view_store.finalize_period(
+            day,
+            replace(
+                original,
+                energy=energy,
+                economic=economic,
+                timestamp=time_utils.period_start(day, closing_period),
+                data_source="actual",
+                decision=DecisionData(
+                    strategic_intent=original.decision.strategic_intent,
+                    observed_intent=infer_intent_from_flows(
+                        energy.battery_net_change, energy
+                    ),
+                ),
+            ),
+        )
+        if not finalized:
+            raise OSError("the day's saved file could not be updated")
+        logger.info("Closing quarter for %s finalized from the recorder", day)
 
     def _get_price_data(
         self, prepare_next_day: bool
@@ -2747,13 +2915,8 @@ class BatterySystemManager:
         recent_dates = self.daily_view_store.list_available_dates()[
             -_POWER_DOWN_OCTOPOINTS_LOOKBACK_DAYS:
         ]
-        for day_str in recent_dates:
-            day = date.fromisoformat(day_str)
-            if day == today:
-                continue  # Handled above, from the in-memory list.
-            view = self.daily_view_store.load_day(day)
-            if view is None or not view.power_down_sessions:
-                continue
+
+        def award_octopoints(view: DailyView) -> DailyView | None:
             new_sessions = list(view.power_down_sessions)
             changed = False
             for i, record in enumerate(new_sessions):
@@ -2768,12 +2931,15 @@ class BatterySystemManager:
                     "Power Down session %s awarded %d Octopoints (backfilled on %s)",
                     record.session_start.isoformat(),
                     points,
-                    day,
+                    view.date,
                 )
-            if changed:
-                self.daily_view_store.save_day(
-                    replace(view, power_down_sessions=new_sessions)
-                )
+            return replace(view, power_down_sessions=new_sessions) if changed else None
+
+        for day_str in recent_dates:
+            day = date.fromisoformat(day_str)
+            if day == today:
+                continue  # Handled above, from the in-memory list.
+            self.daily_view_store.update_day(day, award_octopoints)
 
     def _get_planned_intent_for_period(self, period: int) -> str | None:
         """Get the DP-planned strategic intent for a period.
@@ -4916,7 +5082,17 @@ class BatterySystemManager:
         if self.schedule_store.get_latest_schedule() is None:
             return
         try:
-            self.daily_view_store.save_day(self.get_current_daily_view())
+            view = self.get_current_daily_view()
+            self.daily_view_store.save_day(
+                replace(
+                    view,
+                    # Only a predicted closing quarter carries the day's
+                    # price; a missing placeholder has none to finalize with.
+                    finalization_pending=bool(
+                        view.periods and view.periods[-1].data_source == "predicted"
+                    ),
+                )
+            )
         except Exception as e:
             logger.warning("Failed to persist today's view: %s", e)
 

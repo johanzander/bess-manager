@@ -331,6 +331,9 @@ class BatterySystemManager:
 
         self._runtime_failure_tracker = RuntimeFailureTracker()
         self._closing_quarter_expiry_checked_on: date | None = None
+        # Failing day (ISO date, or "sweep") -> the day it was last put on
+        # the dashboard; see _report_closing_quarter_error.
+        self._closing_quarter_errors_shown_on: dict[str, date] = {}
         # ha_statistics load history derived from the lifetime counters, cached
         # per [today-7, today) window and counter entities:
         # ((start, end, entity_ids), stats, source_stats).
@@ -2277,10 +2280,6 @@ class BatterySystemManager:
             # dashboard is still showing today, and clearing there wiped
             # today's real sensor data early (issue #380 follow-up).
             self.historical_store.clear()
-            # Yesterday's closing quarter is finalized from the recorder, so
-            # today's first quarter must measure from midnight, not from the
-            # 23:45 readings, or the two days both count 23:45-00:00.
-            self.sensor_collector.warm_readings_cache()
             # Yesterday's Power Down outcomes are already in yesterday's file;
             # the new day's view starts with none.
             self._power_down_session_outcomes = []
@@ -2319,21 +2318,48 @@ class BatterySystemManager:
             return
         today = time_utils.today()
         if self._closing_quarter_expiry_checked_on != today:
-            self._give_up_on_expired_closing_quarters(today)
+            # Stamped first, so a sweep that fails is reported once a day
+            # rather than re-run, and never stops the days below.
             self._closing_quarter_expiry_checked_on = today
+            try:
+                self._give_up_on_expired_closing_quarters(today)
+            except Exception as e:
+                self._report_closing_quarter_error(None, e)
         for days_ago in range(self.CLOSING_QUARTER_RETRY_DAYS, 0, -1):
             day = today - timedelta(days=days_ago)
             try:
                 self._finalize_closing_quarter(day)
-            except (HistoricalDataUnavailableError, ValueError, OSError) as e:
-                # Retried next run; a day that never succeeds is reported
-                # once its retries run out.
+            except (HistoricalDataUnavailableError, OSError) as e:
+                # The recorder or the disk may recover: retried next run, and
+                # a day that never succeeds is reported once its retries run
+                # out.
                 logger.warning("Closing quarter for %s remains pending: %s", day, e)
-            except Exception:
-                # A bug, not a data problem: reported now, with its
-                # traceback. Days are independent, so the newer days still
-                # run, and this one stays pending.
-                logger.exception("Closing quarter for %s could not be finalized", day)
+            except Exception as e:
+                # A malformed saved day or a bug: no retry fixes it, so it is
+                # reported now. Days are independent, so the newer days still
+                # run; this one stays pending.
+                self._report_closing_quarter_error(day, e)
+
+    def _report_closing_quarter_error(self, day: date | None, error: Exception) -> None:
+        """Surface an unexpected finalization error for one day, or the sweep.
+
+        Logged at ERROR with its traceback on every run, and put on the
+        dashboard once per calendar day for each failing day, so a dismissed
+        entry does not come back every 15 minutes.
+        """
+        subject = f"the closing quarter of {day}" if day else "past days"
+        logger.error("Finalizing %s failed", subject, exc_info=error)
+        key = day.isoformat() if day else "sweep"
+        today = time_utils.today()
+        if self._closing_quarter_errors_shown_on.get(key) == today:
+            return
+        self._closing_quarter_errors_shown_on[key] = today
+        self._runtime_failure_tracker.record_failure(
+            category="CLOSING_QUARTER_FINALIZATION",
+            operation=f"Finalizing {subject} from the HA recorder",
+            error=error,
+            context={"day": key},
+        )
 
     def _give_up_on_expired_closing_quarters(self, today: date) -> None:
         """Stop retrying every day whose retries ran out, and report each once.
@@ -2359,12 +2385,17 @@ class BatterySystemManager:
             day = date.fromisoformat(day_str)
             if day >= oldest_retried:
                 continue
-            if not self.daily_view_store.update_day(day, stop_retrying):
+            try:
+                given_up = self.daily_view_store.update_day(day, stop_retrying)
+            except Exception as e:
+                self._report_closing_quarter_error(day, e)
+                continue
+            if not given_up:
                 continue
             error = HistoricalDataUnavailableError(
-                f"The last quarter of {day} could not be finalized from the HA "
-                f"recorder within {self.CLOSING_QUARTER_RETRY_DAYS} days; that "
-                "day's totals use its prediction for it"
+                f"The last quarter of {day} could not be finalized within "
+                f"{self.CLOSING_QUARTER_RETRY_DAYS} days; that day's totals use "
+                "its prediction for it"
             )
             logger.error("%s", error)
             self._runtime_failure_tracker.record_failure(
@@ -2380,7 +2411,7 @@ class BatterySystemManager:
         Raises:
             HistoricalDataUnavailableError: the recorder cannot supply it yet.
             ValueError: the stored day does not have exactly one closing row.
-            OSError: the finalized day could not be saved.
+            OSError: the day's saved file could not be updated.
         """
         view = self.daily_view_store.load_day(day)
         if view is None or not view.finalization_pending:
@@ -2420,7 +2451,7 @@ class BatterySystemManager:
             ),
         )
         if not finalized:
-            raise OSError("the finalized day could not be stored")
+            raise OSError("the day's saved file could not be updated")
         logger.info("Closing quarter for %s finalized from the recorder", day)
 
     def _get_price_data(

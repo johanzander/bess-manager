@@ -307,6 +307,22 @@ def test_a_failed_save_keeps_the_previous_day_file(
     assert list(tmp_path.glob("*.tmp")) == []
 
 
+def _counters(**overrides: float) -> dict[str, float]:
+    """Recorder values of every cumulative counter, keyed as the batch returns them."""
+    values = {
+        f"sensor.{value}": 100.0
+        for key, value in _entity_map().items()
+        if key.startswith("lifetime_")
+    }
+    values["sensor.soc_entity"] = 50
+    values.update({f"sensor.{k}": v for k, v in overrides.items()})
+    return values
+
+
+def _batch(periods: dict[int, dict[str, float]]) -> dict:
+    return {"status": "success", "data": periods}
+
+
 def _energy(manager: BatterySystemManager, imported: float) -> EnergyData:
     soe = manager.battery_settings.min_soe_kwh
     return EnergyData(0, imported, 0, 0, imported, 0, soe, soe)
@@ -381,35 +397,29 @@ def test_finalization_rereads_a_batch_loaded_before_the_recorder_caught_up(
     _pin(monkeypatch, day + timedelta(days=1))
     manager = _manager(mock_controller, tmp_path)
     _unfinished(manager, day)
-    collector = SensorCollector(_make_ha_controller(), manager.battery_settings)
+    collector = _collector()
     manager.sensor_collector = collector
     closing = time_utils.get_period_count(day) - 1
 
-    def batch(closing_import: float) -> dict:
-        base = {
-            f"sensor.{value}": 100.0
-            for key, value in _entity_map().items()
-            if key.startswith("lifetime_")
-        }
-        base["sensor.soc_entity"] = 50
-        return {
-            "status": "success",
-            "data": {
-                closing - 1: base,
-                closing: {**base, "sensor.import_entity": closing_import},
-            },
-        }
+    def recorder(closing_import: float) -> dict:
+        return _batch(
+            {
+                closing - 1: _counters(),
+                closing: _counters(import_entity=closing_import),
+            }
+        )
 
     with patch(
         "core.bess.sensor_collector.get_sensor_data_batch",
-        return_value=batch(100.1),
+        return_value=recorder(100.1),
     ):
-        # Loaded just after midnight, before the last readings were committed.
-        assert collector._get_period_readings(closing, day) is not None
+        # Another reader, seconds after midnight, before the recorder
+        # committed the day's last readings.
+        collector.collect_energy_data(closing, target_date=day)
     _pin(monkeypatch, day + timedelta(days=1), 7)
     with patch(
         "core.bess.sensor_collector.get_sensor_data_batch",
-        return_value=batch(100.3),
+        return_value=recorder(100.3),
     ):
         manager.finalize_previous_days()
     finalized = manager.daily_view_store.load_day(day).periods[-1]  # type: ignore[union-attr]
@@ -440,7 +450,7 @@ def test_a_day_that_fails_unexpectedly_does_not_block_newer_days(
 def _closing_failures(manager: BatterySystemManager) -> list[Any]:
     return [
         f
-        for f in manager._runtime_failure_tracker.get_active_failures()
+        for f in manager.get_runtime_failures()
         if f.category == "CLOSING_QUARTER_FINALIZATION"
     ]
 
@@ -481,15 +491,8 @@ def _run_every_quarter(
         manager.finalize_previous_days()
 
 
-@pytest.mark.parametrize(
-    "failure",
-    [HistoricalDataUnavailableError("recorder not ready"), ValueError("bad row")],
-)
-def test_a_day_that_never_finalizes_is_reported_once_when_its_retries_run_out(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    mock_controller: Any,
-    failure: Exception,
+def test_a_day_the_recorder_never_supplies_is_reported_once_when_its_retries_run_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
 ) -> None:
     day = date(2026, 11, 9)
     _pin(monkeypatch, day + timedelta(days=1))
@@ -498,7 +501,7 @@ def test_a_day_that_never_finalizes_is_reported_once_when_its_retries_run_out(
     monkeypatch.setattr(
         manager.sensor_collector,
         "collect_energy_data",
-        MagicMock(side_effect=failure),
+        MagicMock(side_effect=HistoricalDataUnavailableError("recorder not ready")),
     )
     retry_days = BatterySystemManager.CLOSING_QUARTER_RETRY_DAYS
     for days_later in range(1, retry_days + 1):
@@ -509,9 +512,32 @@ def test_a_day_that_never_finalizes_is_reported_once_when_its_retries_run_out(
     manager.finalize_previous_days()
     reported = _closing_failures(manager)
     assert len(reported) == 1 and reported[0].occurrence_count == 1
-    manager._runtime_failure_tracker.dismiss_failure(reported[0].id)
+    manager.dismiss_runtime_failure(reported[0].id)
     _run_every_quarter(manager, monkeypatch, day + timedelta(days=retry_days + 1))
     assert _closing_failures(manager) == []
+
+
+def test_an_error_no_retry_can_fix_is_shown_at_once_and_once_a_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
+) -> None:
+    day = date(2026, 11, 9)
+    _pin(monkeypatch, day + timedelta(days=1), 7)
+    manager = _manager(mock_controller, tmp_path)
+    _unfinished(manager, day)
+    monkeypatch.setattr(
+        manager.sensor_collector,
+        "collect_energy_data",
+        MagicMock(side_effect=ValueError("malformed stored day")),
+    )
+    manager.finalize_previous_days()
+    reported = _closing_failures(manager)
+    assert len(reported) == 1
+    manager.dismiss_runtime_failure(reported[0].id)
+    _run_every_quarter(manager, monkeypatch, day + timedelta(days=1))
+    assert _closing_failures(manager) == []
+    _pin(monkeypatch, day + timedelta(days=2), 7)
+    manager.finalize_previous_days()
+    assert len(_closing_failures(manager)) == 1
 
 
 def test_each_given_up_day_is_reported_under_its_own_date(
@@ -576,49 +602,30 @@ def _collector() -> SensorCollector:
     return SensorCollector(_make_ha_controller(), BatterySettings(total_capacity=21))
 
 
-def test_a_past_day_read_just_after_midnight_is_reread_for_energy_and_power(
+def test_a_past_day_read_just_after_midnight_is_reread_for_power_history_too(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A quarter whose counters did not tick is gap-filled from power history."""
     day = date(2026, 11, 9)
-    _pin(monkeypatch, day + timedelta(days=1), 1)
     collector = _collector()
+    flat = _batch({94: _counters(), 95: _counters()})
 
     def power(kwh: float) -> dict:
-        return {
-            "status": "success",
-            "data": {95: {"sensor.discharge_power_entity": kwh}},
-        }
+        return _batch({95: {"sensor.discharge_power_entity": kwh}})
 
-    def energy(soc: float) -> dict:
-        return {"status": "success", "data": {95: {"sensor.soc_entity": soc}}}
-
-    with (
-        patch(
-            "core.bess.sensor_collector.get_power_sensor_data_batch",
-            return_value=power(0.1),
-        ),
-        patch(
-            "core.bess.sensor_collector.get_sensor_data_batch",
-            return_value=energy(40),
-        ),
-    ):
-        collector._get_power_based_flows(95, day)
-        collector._get_period_readings(95, day)
-    _pin(monkeypatch, day + timedelta(days=1), 7)
-    with (
-        patch(
-            "core.bess.sensor_collector.get_power_sensor_data_batch",
-            return_value=power(0.4),
-        ),
-        patch(
-            "core.bess.sensor_collector.get_sensor_data_batch",
-            return_value=energy(55),
-        ),
-    ):
-        flows = collector._get_power_based_flows(95, day)
-        readings = collector._get_period_readings(95, day)
-    assert flows == {"battery_discharged": pytest.approx(0.4)}
-    assert readings is not None and readings["soc_entity"] == 55
+    for minute, discharged in ((1, 0.1), (7, 0.4)):
+        _pin(monkeypatch, day + timedelta(days=1), minute)
+        with (
+            patch(
+                "core.bess.sensor_collector.get_sensor_data_batch", return_value=flat
+            ),
+            patch(
+                "core.bess.sensor_collector.get_power_sensor_data_batch",
+                return_value=power(discharged),
+            ),
+        ):
+            energy = collector.collect_energy_data(95, target_date=day)
+    assert energy.battery_discharged == pytest.approx(0.4)
 
 
 def test_a_fetch_that_started_before_midnight_is_not_taken_as_the_whole_day(
@@ -627,20 +634,19 @@ def test_a_fetch_that_started_before_midnight_is_not_taken_as_the_whole_day(
     day = date(2026, 11, 9)
     _pin(monkeypatch, day, 24 * 60 - 1)
     collector = _collector()
+    so_far = {93: _counters(), 94: _counters(import_entity=100.2)}
+    whole_day = {**so_far, 95: _counters(import_entity=100.5)}
 
-    def slow_fetch(controller: Any, sensors: Any, target_date: date) -> dict:
-        _pin(monkeypatch, day + timedelta(days=1), 10)  # returns after midnight
-        return {"status": "success", "data": {94: {"sensor.soc_entity": 40}}}
+    def recorder(controller: Any, sensors: Any, target_date: date) -> dict:
+        if time_utils.today() == day:
+            _pin(monkeypatch, day + timedelta(days=1), 10)  # answers after midnight
+            return _batch(so_far)
+        return _batch(whole_day)
 
-    with patch("core.bess.sensor_collector.get_sensor_data_batch", slow_fetch):
-        collector._get_period_readings(94, day)
-    fetch = MagicMock(
-        return_value={"status": "success", "data": {95: {"sensor.soc_entity": 55}}}
-    )
-    with patch("core.bess.sensor_collector.get_sensor_data_batch", fetch):
-        readings = collector._get_period_readings(95, day)
-    assert fetch.call_count == 1
-    assert readings is not None and readings["soc_entity"] == 55
+    with patch("core.bess.sensor_collector.get_sensor_data_batch", recorder):
+        collector.collect_energy_data(94)
+        closing = collector.collect_energy_data(95, target_date=day)
+    assert closing.grid_imported == pytest.approx(0.3)
 
 
 def test_a_read_that_runs_past_midnight_still_reads_the_requested_day(
@@ -667,61 +673,71 @@ def test_a_read_that_runs_past_midnight_still_reads_the_requested_day(
 def test_a_batch_discarded_by_another_thread_mid_read_is_still_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The finalize job and the schedule update share the recorder caches.
+
+    The interleaving (one thread dropping a date between another thread's
+    load and read) cannot be reached deterministically through the public
+    API, so this test steps in at the load.
+    """
     day = date(2026, 11, 9)
-    _pin(monkeypatch, day + timedelta(days=1))
+    _pin(monkeypatch, day + timedelta(days=1), 30)
     collector = _collector()
     real_load = collector._load_batch
 
-    def load_then_discarded(target_date: date) -> dict | None:
+    def load_then_dropped(target_date: date) -> dict | None:
         batch = real_load(target_date)
         collector._discard_batch(target_date)  # the other scheduler thread
         return batch
 
-    monkeypatch.setattr(collector, "_load_batch", load_then_discarded)
+    monkeypatch.setattr(collector, "_load_batch", load_then_dropped)
     with patch(
         "core.bess.sensor_collector.get_sensor_data_batch",
-        return_value={"status": "success", "data": {95: {"sensor.soc_entity": 50}}},
+        return_value=_batch({94: _counters(), 95: _counters(import_entity=100.3)}),
     ):
-        readings = collector._get_period_readings(95, day)
-    assert readings is not None and readings["soc_entity"] == 50
+        closing = collector.collect_energy_data(95, target_date=day)
+    assert closing.grid_imported == pytest.approx(0.3)
 
 
 def test_a_failed_recorder_load_is_retried_on_the_next_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     day = date(2026, 11, 9)
-    _pin(monkeypatch, day + timedelta(days=1))
+    _pin(monkeypatch, day + timedelta(days=1), 30)
     collector = _collector()
     fetch = MagicMock(
         side_effect=[
             {"status": "error", "message": "recorder busy"},
-            {"status": "success", "data": {95: {"sensor.soc_entity": 50}}},
+            _batch({94: _counters(), 95: _counters(import_entity=100.3)}),
         ]
     )
     with patch("core.bess.sensor_collector.get_sensor_data_batch", fetch):
-        assert collector._get_period_readings(95, day) is None
-        assert collector._get_period_readings(95, day) is not None
+        with pytest.raises(HistoricalDataUnavailableError):
+            collector.collect_energy_data(95, target_date=day)
+        closing = collector.collect_energy_data(95, target_date=day)
+    assert closing.grid_imported == pytest.approx(0.3)
 
 
 def test_a_gap_in_todays_history_does_not_refetch_the_day_per_period(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A restart's backfill over a gap must not send HA one full-day query per quarter."""
     day = date(2026, 11, 9)
     _pin(monkeypatch, day, 12 * 60)
-    collector = SensorCollector(
-        _make_ha_controller(), BatterySettings(total_capacity=21)
-    )
-    fetch = MagicMock(
-        return_value={"status": "success", "data": {0: {"sensor.soc_entity": 50}}}
-    )
+    collector = _collector()
+    fetch = MagicMock(return_value=_batch({0: _counters()}))
     with patch("core.bess.sensor_collector.get_sensor_data_batch", fetch):
-        for period in range(1, 6):
-            assert collector._get_period_readings(period, day) is None
+        for period in range(2, 7):
+            with pytest.raises(HistoricalDataUnavailableError):
+                collector.collect_energy_data(period)
     assert fetch.call_count == 1
 
 
+@pytest.mark.parametrize("midnight_job_ran", [True, False])
 def test_the_closing_quarter_is_not_also_counted_in_the_next_days_first_quarter(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_controller: Any,
+    midnight_job_ran: bool,
 ) -> None:
     day = date(2026, 11, 9)
     _pin(monkeypatch, day, 23 * 60 + 45)
@@ -735,21 +751,59 @@ def test_the_closing_quarter_is_not_also_counted_in_the_next_days_first_quarter(
     }
     counters["soc_entity"] = 50
 
-    def live(imported: float) -> dict[str, float]:
+    def at(imported: float) -> dict[str, float]:
         return {**counters, "import_entity": imported}
 
     monkeypatch.setattr(
         collector,
         "_get_period_readings_from_live_sensors",
-        MagicMock(side_effect=[live(200.0), live(201.0), live(201.3)]),
+        MagicMock(side_effect=[at(200.0), at(201.3)]),  # at 23:45, then 00:15
     )
-    collector.warm_readings_cache()  # the 23:45 reading
-    _pin(monkeypatch, day + timedelta(days=1))
-    manager._handle_special_cases(0, prepare_next_day=False, is_first_run=False)
+    collector.warm_readings_cache()
+
+    def recorder(controller: Any, sensors: Any, target_date: date) -> dict:
+        assert target_date == day, "today's quarter is measured live"
+        return _batch({95: _counters(import_entity=201.0)})
+
+    monkeypatch.setattr("core.bess.sensor_collector.get_sensor_data_batch", recorder)
+    if midnight_job_ran:
+        _pin(monkeypatch, day + timedelta(days=1))
+        manager._handle_special_cases(0, prepare_next_day=False, is_first_run=False)
     _pin(monkeypatch, day + timedelta(days=1), 15)
     first_quarter = collector.collect_energy_data(0)
     # 23:45-00:00 (1.0 kWh) is the previous day's closing quarter.
     assert first_quarter.grid_imported == pytest.approx(0.3)
+
+
+def test_a_restart_just_after_midnight_still_starts_the_first_quarter_at_midnight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
+) -> None:
+    day = date(2026, 11, 10)
+    _pin(monkeypatch, day, 10)  # restarted at 00:10
+    manager = _manager(mock_controller, tmp_path)
+    collector = _collector()
+    manager.sensor_collector = collector
+    monkeypatch.setattr(
+        collector,
+        "_get_period_readings_from_live_sensors",
+        MagicMock(side_effect=AssertionError("00:10 is not a quarter boundary")),
+    )
+    counters = {
+        f"sensor.{value}": 100.0
+        for key, value in _entity_map().items()
+        if key.startswith("lifetime_")
+    }
+    counters["sensor.soc_entity"] = 50
+
+    def recorder(controller: Any, sensors: Any, target_date: date) -> dict:
+        period, imported = (95, 201.0) if target_date < day else (0, 201.3)
+        values = {**counters, "sensor.import_entity": imported}
+        return {"status": "success", "data": {period: values}}
+
+    monkeypatch.setattr("core.bess.sensor_collector.get_sensor_data_batch", recorder)
+    manager._handle_special_cases(0, prepare_next_day=False, is_first_run=True)
+    _pin(monkeypatch, day, 15)
+    assert collector.collect_energy_data(0).grid_imported == pytest.approx(0.3)
 
 
 def test_saved_days_keep_the_usual_file_mode(tmp_path: Path) -> None:
@@ -761,3 +815,105 @@ def test_saved_days_keep_the_usual_file_mode(tmp_path: Path) -> None:
         os.umask(previous)
     mode = (tmp_path / "2026-11-09.json").stat().st_mode & 0o777
     assert mode == 0o644
+
+
+def test_a_stray_file_in_the_daily_view_folder_does_not_stop_finalization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
+) -> None:
+    day = date(2026, 11, 9)
+    _pin(monkeypatch, day + timedelta(days=1), 7)
+    manager = _manager(mock_controller, tmp_path)
+    _unfinished(manager, day)
+    (tmp_path / "notes.json").write_text("{}")
+    monkeypatch.setattr(
+        manager.sensor_collector,
+        "collect_energy_data",
+        MagicMock(return_value=_energy(manager, 0.31)),
+    )
+    manager.finalize_previous_days()
+    assert not manager.daily_view_store.load_day(day).finalization_pending  # type: ignore[union-attr]
+
+
+def test_a_failing_expiry_check_is_reported_and_does_not_stop_finalization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
+) -> None:
+    day = date(2026, 11, 9)
+    _pin(monkeypatch, day + timedelta(days=1), 7)
+    manager = _manager(mock_controller, tmp_path)
+    _unfinished(manager, day)
+    monkeypatch.setattr(
+        manager.daily_view_store,
+        "list_available_dates",
+        MagicMock(side_effect=PermissionError("folder unreadable")),
+    )
+    monkeypatch.setattr(
+        manager.sensor_collector,
+        "collect_energy_data",
+        MagicMock(return_value=_energy(manager, 0.31)),
+    )
+    manager.finalize_previous_days()
+    assert not manager.daily_view_store.load_day(day).finalization_pending  # type: ignore[union-attr]
+    assert len(_closing_failures(manager)) == 1
+
+
+def test_an_unexpected_error_is_on_the_dashboard_at_once_and_once_per_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
+) -> None:
+    older, newer = date(2026, 11, 8), date(2026, 11, 9)
+    _pin(monkeypatch, newer + timedelta(days=1), 7)
+    manager = _manager(mock_controller, tmp_path)
+    _unfinished(manager, older)
+    _unfinished(manager, newer)
+    monkeypatch.setattr(
+        manager.sensor_collector,
+        "collect_energy_data",
+        MagicMock(side_effect=TypeError("bug in the finalize path")),
+    )
+    for minute in (7, 22, 37):
+        _pin(monkeypatch, newer + timedelta(days=1), minute)
+        manager.finalize_previous_days()
+    reported = _closing_failures(manager)
+    assert sorted(f.context["day"] for f in reported) == [
+        older.isoformat(),
+        newer.isoformat(),
+    ]
+    assert all("bug in the finalize path" in f.error_message for f in reported)
+
+
+def test_a_malformed_saved_day_is_reported_as_a_row_problem_not_a_disk_fault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
+) -> None:
+    day = date(2026, 11, 9)
+    _pin(monkeypatch, day + timedelta(days=1))
+    manager = _manager(mock_controller, tmp_path)
+    _unfinished(manager, day)
+    view = manager.daily_view_store.load_day(day)
+    assert view is not None
+    closing = replace(view.periods[-1], data_source="actual")
+    manager.daily_view_store.save_day(
+        replace(view, periods=[*view.periods, view.periods[-1]])
+    )
+    with pytest.raises(ValueError, match="rows for its closing quarter"):
+        manager.daily_view_store.finalize_period(day, closing)
+
+
+def test_recorder_history_is_not_kept_for_days_no_reader_looks_back_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The add-on runs for months; each day's recorder batch must not stay in memory."""
+    first = date(2026, 11, 1)
+    collector = _collector()
+    fetch = MagicMock(
+        return_value=_batch({94: _counters(), 95: _counters(import_entity=100.3)})
+    )
+    with patch("core.bess.sensor_collector.get_sensor_data_batch", fetch):
+        _pin(monkeypatch, first + timedelta(days=1), 30)
+        collector.collect_energy_data(95, target_date=first)
+        for days_later in range(2, 12):
+            _pin(monkeypatch, first + timedelta(days=days_later), 30)
+            collector.collect_energy_data(
+                95, target_date=first + timedelta(days=days_later - 1)
+            )
+        fetches_before = fetch.call_count
+        collector.collect_energy_data(95, target_date=first)
+    assert fetch.call_count == fetches_before + 1

@@ -29,6 +29,15 @@ logger = logging.getLogger(__name__)
 PERSIST_DIR = Path("/data/daily_views")
 
 
+def _is_iso_date(name: str) -> bool:
+    """Whether a file stem names a day, so a stray file in the folder is skipped."""
+    try:
+        date.fromisoformat(name)
+    except ValueError:
+        return False
+    return True
+
+
 class DailyViewStore:
     """Persists one full DailyView per day as an individual JSON file."""
 
@@ -83,7 +92,14 @@ class DailyViewStore:
             return changed is not None and self._write_day(changed)
 
     def finalize_period(self, day: date, period: PeriodData) -> bool:
-        """Atomically replace a completed day's closing prediction with actuals."""
+        """Atomically replace a completed day's closing prediction with actuals.
+
+        Returns False if the day has no saved file or it could not be written.
+
+        Raises:
+            ValueError: period is not an actual closing quarter of a completed
+                day, or the saved day does not have exactly one row for it.
+        """
         if (
             day >= time_utils.today()
             or period.period != time_utils.get_period_count(day) - 1
@@ -93,9 +109,12 @@ class DailyViewStore:
                 "Finalization requires an actual closing quarter of a completed day"
             )
 
-        def replace_closing_row(view: DailyView) -> DailyView | None:
-            if sum(p.period == period.period for p in view.periods) != 1:
-                return None
+        def replace_closing_row(view: DailyView) -> DailyView:
+            rows_for_period = sum(p.period == period.period for p in view.periods)
+            if rows_for_period != 1:
+                raise ValueError(
+                    f"the saved day has {rows_for_period} rows for its closing quarter"
+                )
             rows = [period if p.period == period.period else p for p in view.periods]
             return replace(
                 view,
@@ -135,7 +154,9 @@ class DailyViewStore:
         if not self._persist_dir.exists():
             return []
         return sorted(
-            p.stem for p in self._persist_dir.glob("*.json") if not self._is_today(p)
+            p.stem
+            for p in self._persist_dir.glob("*.json")
+            if _is_iso_date(p.stem) and not self._is_today(p)
         )
 
     def get_disk_usage(self) -> dict:

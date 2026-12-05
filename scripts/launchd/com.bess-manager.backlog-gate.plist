@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hourly token-free backlog gate (#960). A template: __REPO__ and __HOME__ are
+  filled in at install time. Install from the repo's main checkout:
+
+    mkdir -p ~/.cache/bess-backlog-gate   # launchd won't create its log dir
+    sed -e "s|__REPO__|$PWD|g" -e "s|__HOME__|$HOME|g" \
+        scripts/launchd/com.bess-manager.backlog-gate.plist \
+        > ~/Library/LaunchAgents/com.bess-manager.backlog-gate.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.bess-manager.backlog-gate.plist
+
+  Remove:
+    launchctl bootout gui/$(id -u)/com.bess-manager.backlog-gate
+
+  launchd, unlike cron, runs a job missed while the Mac slept once it wakes.
+  Logs: ~/.cache/bess-backlog-gate/{gate.log,runs.log}.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.bess-manager.backlog-gate</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>__REPO__/scripts/backlog-gate.sh</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>__REPO__</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- launchd starts jobs with a bare PATH; gh, jq and claude must resolve. -->
+        <key>PATH</key>
+        <string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    </dict>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Minute</key>
+        <integer>13</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>__HOME__/.cache/bess-backlog-gate/launchd.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/.cache/bess-backlog-gate/launchd.log</string>
+</dict>
+</plist>

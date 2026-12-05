@@ -10,6 +10,7 @@ shape as `BESS_ENV_FILE` in gh-agent.sh), so no network or live board is needed.
 """
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -1883,7 +1884,64 @@ def test_open_prs_are_fetched_with_their_head_and_source() -> None:
     fetch = fetch[: fetch.index("\nfi")]
     assert "headRefOid" in fetch
     assert "isCrossRepository" in fetch
-    assert "commits" in fetch
+    assert "commits(" in fetch
+
+
+# GitHub rejects a GraphQL query whose worst-case node count exceeds this.
+GITHUB_NODE_LIMIT = 500_000
+
+
+def _graphql_node_cost(query: str) -> int:
+    """Worst-case node count GitHub charges a query: every connection costs the
+    product of its own `first`/`last` and those of every connection above it."""
+    cost, stack, pending, parens = 0, [1], 1, 0
+    for token in re.finditer(r"\b(?:first|last):\s*(\d+)|[{}()]", query):
+        if token.group(1):
+            pending = int(token.group(1))
+        elif token.group(0) in "()":
+            parens += 1 if token.group(0) == "(" else -1
+        elif parens:
+            continue  # an object-valued argument, e.g. orderBy: {...}
+        elif token.group(0) == "{":
+            if pending > 1:
+                cost += stack[-1] * pending
+            stack.append(stack[-1] * pending)
+            pending = 1
+        else:
+            stack.pop()
+    return cost
+
+
+def test_the_live_pr_fetch_stays_under_githubs_node_limit() -> None:
+    """#958: `gh pr list --json commits` expands every commit's `authors`
+    connection -- 100 PRs x 100 commits x 100 authors = 1,000,000 nodes -- and
+    GitHub refused the whole query, so every pass died before reporting. The
+    tests never saw it because they feed PRs through RHYTHM_PRS_FILE. Pin the
+    query shape instead: commits come from a query that names only the fields
+    the staleness check reads, and its cost is computed here."""
+    source = SCRIPT.read_text()
+    fetch = source[source.index("prs=$(gh pr list") :]
+    fetch = fetch[: fetch.index("\nfi")]
+    pr_list = fetch[: fetch.index(")")]
+    assert "commits" not in pr_list, "gh pr list's commits field traverses authors"
+    query = re.search(r"query=['\"](.*?)['\"]", fetch, re.S)
+    assert query, "commits must come from an explicit GraphQL query"
+    assert "author" not in query.group(1)
+    assert 0 < _graphql_node_cost(query.group(1)) <= GITHUB_NODE_LIMIT
+
+
+def test_the_node_cost_estimator_counts_nested_connections() -> None:
+    """The estimator itself, against the query that broke: the gh field
+    expansion of commits is 100 x 100 x 100 nodes."""
+    broken = "{ prs(first: 100) { commits(first: 100) { authors(first: 100) { x } } } }"
+    assert _graphql_node_cost(broken) > GITHUB_NODE_LIMIT
+    # Argument objects are not selection sets: the real query's orderBy must
+    # not swallow pullRequests' own multiplier.
+    ordered = (
+        "{ prs(first: 100, orderBy: {field: X, direction: DESC}) "
+        "{ commits(last: 100) { oid } } }"
+    )
+    assert _graphql_node_cost(ordered) == 100 + 100 * 100
 
 
 def _commit(oid: str, headline: str) -> dict:

@@ -122,7 +122,31 @@ if [ -n "${RHYTHM_PRS_FILE:-}" ]; then
     prs=$(cat "$RHYTHM_PRS_FILE")
 else
     prs=$(gh pr list --repo "$repo" --state open --limit 100 \
-        --json number,title,isDraft,mergeable,reviewDecision,reviews,author,statusCheckRollup,headRefOid,isCrossRepository,commits)
+        --json number,title,isDraft,mergeable,reviewDecision,reviews,author,statusCheckRollup,headRefOid,isCrossRepository)
+    # Commits come from their own query, naming only what the verdict-staleness
+    # check reads. gh's `commits` field also expands every commit's authors --
+    # 100 PRs x 100 commits x 100 authors = 1,000,000 nodes, twice GitHub's
+    # limit, so the whole pass died on its first query (#958). This costs ~10k.
+    # Same order as gh pr list, so both see the same 100 PRs.
+    query='query($owner: String!, $name: String!) {
+      repository(owner: $owner, name: $name) {
+        pullRequests(states: OPEN, first: 100, orderBy: {field: CREATED_AT, direction: DESC}) {
+          nodes { number commits(last: 100) { nodes { commit { oid messageHeadline } } } }
+        }
+      }
+    }'
+    if ! commits=$(gh api graphql -f query="$query" -f owner="$owner" -f name="${repo#*/}"); then
+        echo "RHYTHM: open-PR commit query failed -- no actions computed" >&2
+        exit 1
+    fi
+    # A PR opened between the two queries has no commits entry; `.commits[]?`
+    # below already reads that as "no reviewed commit to compare against".
+    # --slurpfile, not --argjson: either document can exceed ARG_MAX.
+    prs=$(jq -n --slurpfile prs <(printf '%s' "$prs") --slurpfile c <(printf '%s' "$commits") '
+      ($c[0].data.repository.pullRequests.nodes
+       | map({key: (.number | tostring), value: [.commits.nodes[].commit]})
+       | from_entries) as $by_pr
+      | $prs[0] | map(.commits = $by_pr[.number | tostring])')
 fi
 
 actions=$(printf '%s' "$digest" | jq \

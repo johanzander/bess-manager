@@ -4,6 +4,7 @@ from core.bess.execution_model import LOAD_SUPPORT_CEILING
 from core.bess.growatt_min_controller import GrowattMinController
 from core.bess.growatt_sph_controller import GrowattSphController
 from core.bess.huawei_controller import HuaweiController
+from core.bess.schedule_store import ScheduleStore
 from core.bess.solax_controller import SolaxController
 from core.bess.solax_modbus_growatt_controller import SolaxModbusGrowattController
 from core.bess.solis_modbus_controller import SolisModbusController
@@ -46,7 +47,7 @@ def test_solis_modbus_is_period_list():
 
 
 def test_huawei_is_period_list():
-    controller = _make(HuaweiController)
+    controller = _make(HuaweiController, schedule_store=ScheduleStore())
     assert controller.CONTROL_MODEL == "period_list"
 
 
@@ -68,7 +69,7 @@ def _exact_cover_controllers():
         ("solax_native", _make(SolaxController)),
         ("growatt_sph", _make(GrowattSphController)),
         ("solis_modbus", _make(SolisModbusController)),
-        ("huawei", _make(HuaweiController)),
+        ("huawei", _make(HuaweiController, schedule_store=ScheduleStore())),
     ]
 
 

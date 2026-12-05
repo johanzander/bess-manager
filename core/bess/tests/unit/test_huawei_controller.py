@@ -2,13 +2,17 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from core.bess import time_utils
 from core.bess.exceptions import SystemConfigurationError
 from core.bess.huawei_controller import HuaweiController
+from core.bess.models import DecisionData, EnergyData, OptimizationResult, PeriodData
+from core.bess.schedule_store import ScheduleStore
 from core.bess.settings import BatterySettings
 from core.bess.time_utils import TIMEZONE
 
@@ -39,9 +43,49 @@ def battery_settings() -> BatterySettings:
     )
 
 
+def planned_period(period: int, timestamp: datetime, intent: str) -> PeriodData:
+    """One stored optimization period, as ScheduleStore holds it."""
+    return PeriodData(
+        period=period,
+        energy=EnergyData(
+            solar_production=0.0,
+            home_consumption=0.0,
+            battery_charged=0.0,
+            battery_discharged=0.0,
+            grid_imported=0.0,
+            grid_exported=0.0,
+            battery_soe_start=5.0,
+            battery_soe_end=5.0,
+        ),
+        timestamp=timestamp,
+        decision=DecisionData(strategic_intent=intent),
+    )
+
+
+class IntentsAsStoredPlan(ScheduleStore):
+    """Single-day stand-in for battery_system_manager's ScheduleStore: a
+    quarter's stored plan is the intent apply_intents handed the controller
+    for it. TestExportPlanAcrossMidnight uses a real ScheduleStore."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.controller: HuaweiController | None = None
+
+    def get_period_data_at(self, timestamp: datetime) -> PeriodData | None:
+        assert self.controller is not None
+        period = timestamp.hour * 4 + timestamp.minute // 15
+        intents = self.controller.strategic_intents
+        if period >= len(intents):
+            return None
+        return planned_period(period, timestamp, intents[period])
+
+
 @pytest.fixture
 def controller(battery_settings: BatterySettings) -> HuaweiController:
-    return HuaweiController(battery_settings=battery_settings)
+    store = IntentsAsStoredPlan()
+    huawei = HuaweiController(battery_settings=battery_settings, schedule_store=store)
+    store.controller = huawei
+    return huawei
 
 
 class TestScheduleBuilding:
@@ -505,7 +549,9 @@ def restart_against(
     inverter: FakeHuaweiInverter, battery_settings: BatterySettings
 ) -> HuaweiController:
     """A freshly constructed controller initialized from that inverter."""
-    restarted = HuaweiController(battery_settings=battery_settings)
+    restarted = HuaweiController(
+        battery_settings=battery_settings, schedule_store=ScheduleStore()
+    )
     restarted.read_and_initialize_from_hardware(inverter, current_hour=10)
     return restarted
 
@@ -616,7 +662,9 @@ class TestFailedWritesAreRetried:
         self, battery_settings: BatterySettings
     ) -> None:
         inverter = FlakyHuaweiInverter(failing={"set_grid_charge": 1})
-        controller = HuaweiController(battery_settings=battery_settings)
+        controller = HuaweiController(
+            battery_settings=battery_settings, schedule_store=ScheduleStore()
+        )
         controller.apply_intents(make_schedule_mock(make_intents({2: "GRID_CHARGING"})))
 
         with pytest.raises(RuntimeError, match="set_grid_charge"):
@@ -707,7 +755,9 @@ class TestTouReadback:
         read-back state is written out again.
         """
         inverter = FakeHuaweiInverter()
-        first = HuaweiController(battery_settings=battery_settings)
+        first = HuaweiController(
+            battery_settings=battery_settings, schedule_store=ScheduleStore()
+        )
         intents = make_intents({2: "GRID_CHARGING", 18: "LOAD_SUPPORT"})
         first.apply_intents(make_schedule_mock(intents))
         first.sync_to_hardware(inverter, 0)
@@ -770,7 +820,9 @@ class TestTouReadback:
         a battery that may already hold exactly these periods.
         """
         inverter = FakeHuaweiInverter()
-        controller = HuaweiController(battery_settings=battery_settings)
+        controller = HuaweiController(
+            battery_settings=battery_settings, schedule_store=ScheduleStore()
+        )
         schedule = make_schedule_mock(make_intents({2: "GRID_CHARGING"}))
 
         controller.apply_intents(schedule)
@@ -787,7 +839,9 @@ class TestTouReadback:
     ) -> None:
         """Skipping is decided against hardware, never against the model."""
         inverter = FakeHuaweiInverter()
-        controller = HuaweiController(battery_settings=battery_settings)
+        controller = HuaweiController(
+            battery_settings=battery_settings, schedule_store=ScheduleStore()
+        )
         schedule = make_schedule_mock(make_intents({2: "GRID_CHARGING"}))
 
         controller.apply_intents(schedule)
@@ -804,7 +858,9 @@ class TestTouReadback:
     ) -> None:
         """No readback, no comparison — the blind rewrite is all BESS has."""
         inverter = FakeHuaweiInverter(tou_sensor_mapped=False)
-        controller = HuaweiController(battery_settings=battery_settings)
+        controller = HuaweiController(
+            battery_settings=battery_settings, schedule_store=ScheduleStore()
+        )
         schedule = make_schedule_mock(make_intents({2: "GRID_CHARGING"}))
 
         controller.apply_intents(schedule)
@@ -836,7 +892,9 @@ class TestTouReadback:
                 self.grid_charge_calls.append(enabled)
 
         inverter = UnreadableInverter()
-        controller = HuaweiController(battery_settings=battery_settings)
+        controller = HuaweiController(
+            battery_settings=battery_settings, schedule_store=ScheduleStore()
+        )
         controller.apply_intents(make_schedule_mock(make_intents({2: "GRID_CHARGING"})))
 
         with pytest.raises(SystemConfigurationError):
@@ -1794,6 +1852,182 @@ class TestForcibleBatteryExport:
         forced = forced_discharge_per_period(controller, battery, intents, actions)
 
         assert max(forced) == 2000
+
+
+@contextmanager
+def wall_clock_at(day: int, hour: int, minute: int) -> Iterator[None]:
+    """Pin the wall clock to a minute of a day (December 2026)."""
+    now = datetime(2026, 12, day, hour, minute, tzinfo=TIMEZONE)
+    with (
+        patch("core.bess.huawei_controller.time_utils.now", return_value=now),
+        patch(
+            "core.bess.huawei_controller.time_utils.timestamp_to_period_index",
+            side_effect=lambda ts, *_a, **_k: ts.hour * 4 + ts.minute // 15,
+        ),
+    ):
+        yield
+
+
+def store_day_plan(
+    store: ScheduleStore,
+    day: int,
+    intents: list[str],
+    stored_at: tuple[int, int],
+    quarters: int = 96,
+) -> None:
+    """Store an optimization result for December ``day`` the way
+    battery_system_manager does, at ``stored_at`` (hour, minute) on day 1,
+    covering its first ``quarters`` quarters."""
+    period_data = [
+        planned_period(
+            period, time_utils.period_start(date(2026, 12, day), period), intent
+        )
+        for period, intent in enumerate(intents[:quarters])
+    ]
+    with wall_clock_at(1, *stored_at):
+        store.store_schedule(
+            OptimizationResult(input_data={}, period_data=period_data),
+            optimization_period=0,
+        )
+
+
+def prepare_next_day(
+    controller: HuaweiController,
+    store: ScheduleStore,
+    tomorrow: list[str],
+    written: bool,
+) -> None:
+    """The 23:55 prepare_next_day run: tomorrow's result is stored, then
+    either applied (apply_intents) or, when it doesn't differ enough to be
+    written, only handed over as the internal plan (battery_system_manager's
+    not-apply branch)."""
+    store_day_plan(store, 2, tomorrow, stored_at=(23, 55))
+    schedule = make_schedule_mock(tomorrow)
+    if written:
+        controller.apply_intents(schedule)
+    else:
+        controller.strategic_intents = tomorrow
+        controller.current_schedule = schedule
+
+
+class TestExportPlanAcrossMidnight:
+    """From 23:55 the controller holds tomorrow's plan while today's last
+    quarter is still running; the export must follow today's plan (#939)."""
+
+    @pytest.fixture
+    def store(self, tmp_path: Path) -> ScheduleStore:
+        return ScheduleStore(persist_path=tmp_path / "intents.json")
+
+    @pytest.fixture
+    def midnight_controller(
+        self, battery_settings: BatterySettings, store: ScheduleStore
+    ) -> HuaweiController:
+        return HuaweiController(battery_settings=battery_settings, schedule_store=store)
+
+    @pytest.mark.parametrize("written", [True, False], ids=["written", "internal"])
+    def test_inhibit_release_at_2357_resumes_todays_export(
+        self,
+        midnight_controller: HuaweiController,
+        store: ScheduleStore,
+        written: bool,
+    ) -> None:
+        """Today 23:45 exports, tomorrow 23:45 is IDLE. The inhibit stopped the
+        export; its release at 23:57 must start it again."""
+        controller = midnight_controller
+        today = ["IDLE"] * 96
+        today[95] = "BATTERY_EXPORT"
+        store_day_plan(store, 1, today, stored_at=(23, 45))
+        controller.apply_intents(make_schedule_mock(today))
+        battery = FakeForcibleBattery()
+
+        with wall_clock_at(1, 23, 45):
+            controller.apply_period(
+                battery, False, 100, True, strategic_intent="BATTERY_EXPORT"
+            )
+        battery.inhibit_active = True
+        with wall_clock_at(1, 23, 50):
+            controller.apply_period(
+                battery, False, 0, True, strategic_intent="BATTERY_EXPORT"
+            )
+        assert battery.mode == "Stop"
+
+        prepare_next_day(controller, store, ["IDLE"] * 96, written)
+        battery.inhibit_active = False
+        with wall_clock_at(1, 23, 57):
+            success, error = controller.apply_period(
+                battery, False, 100, True, strategic_intent="BATTERY_EXPORT"
+            )
+
+        assert success, error
+        assert battery.discharge_calls == 2
+        assert battery.stop_calls == 1
+        assert battery.mode == "Discharge"
+
+    @pytest.mark.parametrize(
+        ("written", "today_quarters"),
+        [(True, 96), (False, 96), (True, 95)],
+        ids=["written", "internal", "no-stored-plan-for-2345"],
+    )
+    def test_owed_stop_at_2357_is_sent_when_tomorrow_exports(
+        self,
+        midnight_controller: HuaweiController,
+        store: ScheduleStore,
+        written: bool,
+        today_quarters: int,
+    ) -> None:
+        """Today 23:30 exports and 23:45 is IDLE; tomorrow 23:45 exports. The
+        23:45 write never got to stop BESS's export (the quarterly update
+        failed), so the next apply, at 23:57, owes the stop. Tomorrow's 23:45
+        must not make it look like an export quarter — nor, with no stored
+        plan for today's 23:45, may the stop be dropped."""
+        controller = midnight_controller
+        today = ["IDLE"] * 96
+        today[94] = "BATTERY_EXPORT"
+        tomorrow = ["IDLE"] * 96
+        tomorrow[95] = "BATTERY_EXPORT"
+        store_day_plan(store, 1, today, stored_at=(23, 30), quarters=today_quarters)
+        controller.apply_intents(make_schedule_mock(today))
+        battery = FakeForcibleBattery()
+
+        with wall_clock_at(1, 23, 30):
+            controller.apply_period(
+                battery, False, 100, True, strategic_intent="BATTERY_EXPORT"
+            )
+        assert battery.mode == "Discharge"
+
+        prepare_next_day(controller, store, tomorrow, written)
+        with wall_clock_at(1, 23, 57):
+            success, error = controller.apply_period(
+                battery, False, 0, False, strategic_intent="IDLE"
+            )
+
+        assert success, error
+        assert battery.mode == "Stop"
+        assert battery.stop_calls == 1
+
+    @pytest.mark.parametrize("written", [True, False], ids=["written", "internal"])
+    def test_tomorrows_plan_takes_over_at_midnight(
+        self,
+        midnight_controller: HuaweiController,
+        store: ScheduleStore,
+        written: bool,
+    ) -> None:
+        """At 00:00 the plan loaded at 23:55 is today's: its export starts."""
+        controller = midnight_controller
+        store_day_plan(store, 1, ["IDLE"] * 96, stored_at=(23, 45))
+        tomorrow = ["IDLE"] * 96
+        tomorrow[0] = "BATTERY_EXPORT"
+        prepare_next_day(controller, store, tomorrow, written)
+        battery = FakeForcibleBattery()
+
+        with wall_clock_at(2, 0, 0):
+            success, error = controller.apply_period(
+                battery, False, 100, True, strategic_intent="BATTERY_EXPORT"
+            )
+
+        assert success, error
+        assert battery.discharge_calls == 1
+        assert battery.mode == "Discharge"
 
 
 class TestCheckHealthReportsForcibleStatusSensor:

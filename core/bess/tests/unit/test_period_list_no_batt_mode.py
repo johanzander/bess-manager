@@ -6,10 +6,13 @@ SolaxModbusGrowattController in "vpp" mode) whose empty-groups default
 stub previously leaked the same "load_first" fabrication -- vpp_power
 has no batt_mode concept either, only vpp_power_pct/vpp_remote_control."""
 
+from functools import partial
+
 import pytest
 
 from core.bess.growatt_sph_controller import GrowattSphController
 from core.bess.huawei_controller import HuaweiController
+from core.bess.schedule_store import ScheduleStore
 from core.bess.settings import BatterySettings
 from core.bess.solax_controller import SolaxController
 from core.bess.solax_modbus_growatt_controller import SolaxModbusGrowattController
@@ -28,7 +31,13 @@ def battery_settings() -> BatterySettings:
 
 
 @pytest.mark.parametrize(
-    "controller_cls", [GrowattSphController, SolisModbusController, HuaweiController]
+    "controller_cls",
+    [
+        GrowattSphController,
+        SolisModbusController,
+        partial(HuaweiController, schedule_store=ScheduleStore()),
+    ],
+    ids=["GrowattSphController", "SolisModbusController", "HuaweiController"],
 )
 def test_default_stub_has_no_batt_mode(controller_cls, battery_settings):
     controller = controller_cls(battery_settings=battery_settings)
@@ -50,7 +59,9 @@ def test_built_period_list_has_no_batt_mode(controller_cls, battery_settings):
 
 
 def test_huawei_built_period_list_has_no_batt_mode(battery_settings):
-    controller = HuaweiController(battery_settings=battery_settings)
+    controller = HuaweiController(
+        battery_settings=battery_settings, schedule_store=ScheduleStore()
+    )
     controller.strategic_intents = ["GRID_CHARGING"] * 4 + ["LOAD_SUPPORT"] * 4
     controller._build_huawei_periods(current_period=0)
     segments = controller.get_all_tou_segments()

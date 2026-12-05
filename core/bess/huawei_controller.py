@@ -39,6 +39,7 @@ from .settings import BatterySettings
 
 if TYPE_CHECKING:
     from .ha_api_controller import HomeAssistantAPIController
+    from .schedule_store import ScheduleStore
 
 logger = logging.getLogger(__name__)
 
@@ -155,10 +156,16 @@ class HuaweiController(InverterController):
         {"LOAD_SUPPORT", "BATTERY_EXPORT"}
     )
 
-    def __init__(self, battery_settings: BatterySettings) -> None:
+    def __init__(
+        self, battery_settings: BatterySettings, schedule_store: "ScheduleStore"
+    ) -> None:
         """Initialize the Huawei controller."""
         super().__init__(battery_settings)
         self._periods: list[dict] = []
+        # The plan the forcible export follows, looked up by a quarter's exact
+        # start time: strategic_intents is indexed by quarter alone, and from
+        # 23:55 it holds tomorrow's plan while today's last quarter runs.
+        self._schedule_store = schedule_store
         # The last start / stop attempt: ((date, quarter), power_w, ok, seq)
         # and ((date, quarter), ok, seq). seq orders them, so a repeat within
         # the quarter can tell whether the other command came after it (see
@@ -311,15 +318,21 @@ class HuaweiController(InverterController):
         self._stop_owed = False
 
     def _plan_exports_now(self) -> bool:
-        """Whether this controller's current plan exports in this quarter.
+        """Whether the current plan exports in this quarter.
 
-        ``strategic_intents`` is the plan BatterySystemManager hands over
-        through ``apply_intents`` on every re-plan.
+        Resolved by the quarter's exact start time in BatterySystemManager's
+        ScheduleStore, which every optimization stores into, so the 23:55
+        next-day plan never answers for today's 23:45. No stored plan for the
+        quarter means no export: a stop BESS owes is still sent.
         """
-        period = time_utils.timestamp_to_period_index(time_utils.now())
+        now = time_utils.now()
+        start = time_utils.period_start(
+            now.date(), time_utils.timestamp_to_period_index(now)
+        )
+        period_data = self._schedule_store.get_period_data_at(start)
         return (
-            0 <= period < len(self.strategic_intents)
-            and self.strategic_intents[period] == "BATTERY_EXPORT"
+            period_data is not None
+            and period_data.decision.strategic_intent == "BATTERY_EXPORT"
         )
 
     @staticmethod

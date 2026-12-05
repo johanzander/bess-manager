@@ -353,12 +353,12 @@ than sorted alphabetically, and printed in that order. Who does what:
 
 | Action | Do |
 |---|---|
-| `escalated` | **Read first, always** — rank 0, above every other action. Three sources, each meaning something different: `Awaiting: maintainer` on the board (read the open question, decide, or send it back to *Analysis* by clearing `Awaiting` and re-opening the scope); `resume_count >= 2` **and no merged PR** (two implementation sessions have already been handed back on this issue — it is not implementable as specified, so decide or re-scope it, don't dispatch a third; suppressed once a fix has merged, since `resume_count` never decrements and the handbacks are then history); and, on a PR, 3 `CHANGES_REQUESTED` rounds with no intervening `APPROVED` (the reviewer and the diff disagree about the design, and a fourth round will not settle it) |
+| `escalated` | **Read first, always** — rank 0, above every other action. Four sources, each meaning something different: `Awaiting: maintainer` on the board (read the open question, decide, or send it back to *Analysis* by clearing `Awaiting` and re-opening the scope); `resume_count >= 2` **and no merged PR** (two implementation sessions have already been handed back on this issue — it is not implementable as specified, so decide or re-scope it, don't dispatch a third; suppressed once a fix has merged, since `resume_count` never decrements and the handbacks are then history); and, on a PR, 3 `CHANGES_REQUESTED` rounds with no intervening `APPROVED` (the reviewer and the diff disagree about the design, and a fourth round will not settle it); and, on a non-draft PR, the automatic review budget spent — 3 verdicts already on it and new commits since (review it yourself, or decide it warrants another round) |
 | `announce_verification` | **Verify the PR resolves the issue first — see "Verify before a public write", rules 2–3; `Refs` is not a fix.** Rank 1, right after escalations. An issue is *In Verification* — its fix is on `main` and in a beta build — but that state lives only in the Project field, so a reporter reading the issue sees no sign it is fixed (#683 sat here for weeks with only stale WIP notes). Fires **once**: as the PO, comment the fix status (merged in #N, shipped in beta, closes on the stable release) and apply the `awaiting-release` label, which suppresses it thereafter — **and move the card to *In Verification* in the same pass**: the label silences this action, so a card left behind here is only ever caught by `move_card`. The issue still closes only on the graduation PR |
 | `mark_ready` | Route through `/advance-pr <n>` — its `draft, APPROVED, green` row runs exactly `gh pr ready <n>`, then report it. APPROVED, green, still a draft: the loop stopped one command short. **The one action no board decision can defer**, because it is a pipeline failure, not a priority call |
-| `awaiting_maintainer` | nothing; report it. Out of draft **and carrying an APPROVED review** is the finish line — the maintainer's merge is all that is left |
-| `request_review` | out of draft but Stage 4 never ran. `scripts/request-pr-review.sh <n>` (what `/advance-pr <n>` would also run). **Never report an unreviewed PR as ready to merge** — the draft flag is not a review, and a maintainer who flips it because a PR looks stuck routes around the one gate the pipeline is built on |
-| `rework_review` | out of draft with changes requested: hand back to `/implement-issue <n>` — the issue that PR belongs to, resolved from its linked issue — to address them, then a fresh review |
+| `awaiting_maintainer` | nothing; report it. Out of draft **and its last verdict is an APPROVED on the current head commit** is the finish line — the maintainer's merge is all that is left |
+| `request_review` | out of draft and unreviewed: never reviewed, or commits landed after the last verdict (an APPROVED or CHANGES_REQUESTED covers the commit it was given on; a later merge of main is not new code, the same call as advance-pr's push-after-approval rule). **Fire it without asking** — see Autonomous spend. Same-repo PRs: `scripts/request-pr-review.sh <n>`. Fork PRs: the bot refuses them, so run `/code-review <n>` locally and post the verdict as a **formal review**, `scripts/gh-agent.sh --as dev pr review <n> --approve` or `--request-changes` with the findings, never a plain comment, which the next pass cannot read. **Never report an unreviewed PR as ready to merge** — the draft flag is not a review |
+| `rework_review` | out of draft, changes requested on the current head. Same-repo: hand back to `/implement-issue <n>` (the linked issue) to address them. Fork: nothing — only the contributor can push to their branch, and their next push turns this into `request_review` |
 | `resolve_conflict` | `CONFLICTING`, which also means the PR produced **no CI run at all**. A conflicted **draft** routes to `/advance-pr <n>` — only it performs the board write that records a semantic-conflict escalation, where `sweep-prs` would only report into a chat transcript and write nothing. A conflicted **non-draft** PR has already left the review loop, so it still goes to `sweep-prs`, or resolve directly if the diff is ours |
 | `undiffable_pr` | `gh pr diff` failed for this PR, so the in-flight file set is incomplete. Dispatch is held **fleet-wide** until it clears — not just for this PR's own issue. Re-run the digest; if it recurs, the PR itself needs attention (deleted fork head, rate limit) |
 | `resume_implementation` | One action name, three shapes, routed to the cheapest tool that is actually safe. A **live worktree with no PR** (a session died mid-issue — and `stale_worktree` is false; a dead branch is `prune_worktree`, not this) is `/implement-issue <n>` — a real session, because the implementation itself is unfinished, and Step 0 resumes the branch from the earliest incomplete step. A **draft PR whose next step is mechanical** — no review yet, a review still in flight, or an approved draft with checks not yet green — is `/advance-pr <n>` directly: request the review, resolve a conflict, or flip it ready, in one cheap step, no session. A **draft PR carrying `CHANGES_REQUESTED`** is `/implement-issue <n>` — the one PR shape that stays there, because only that session holds the Step 2 diagnosis and Step 3 scope assessment needed to tell a real review finding apart from a decision Step 3 already made and rejected on purpose; `advance-pr` itself always hands a `CHANGES_REQUESTED` draft straight back to `/implement-issue <n>` too, whatever caller invoked it, so dispatching there directly from here just skips the redundant round trip through `advance-pr`. Never restart any of the three, the branch commits are the only copy |
@@ -379,7 +379,9 @@ than sorted alphabetically, and printed in that order. Who does what:
 | `move_card` | the card sits somewhere the evidence does not support — always move it to match `column`, never re-derive `column` to match the card |
 | `archive_pr_card` | a **PullRequest** card whose PR has closed or merged (#638). A PR card only carries a deferral while its PR is open; once it merges move the card to *Done*, once it closes unmerged delete it. Also listed under `orphans` as `stale_pr_card` |
 
-**This pass does not drive the review loop, and must not learn to.**
+**This pass does not drive the draft review loop, and must not learn to.**
+(Reviewing a PR already out of draft is not that loop — no session owns it any
+more — which is why `request_review` is the pass's to fire.)
 `implement-issue` owns a PR from its first commit to `gh pr ready`, and now
 does so by invoking `advance-pr` — its only copy — from Step 11. Re-implementing
 any of that logic here is a second copy of one loop, which is how one of them
@@ -614,9 +616,23 @@ Serialise, do not stack:
 
 ## Autonomous spend
 
-Exactly one action costs money without asking: firing Stage 2
-(`@claude-bot analyze`, ~$0.50–2). **Post it as the PO, never as the
-maintainer:**
+Two actions cost money without asking: reviewing a non-draft PR
+(`request_review`, below) and firing Stage 2 (`@claude-bot analyze`,
+~$0.50–2).
+
+**`request_review` — up to 3 verdicts per PR.** A non-draft PR that is
+unreviewed — never reviewed, or with commits after its last verdict — gets its
+review fired by the pass, not proposed: Stage 4 via
+`scripts/request-pr-review.sh` for a same-repo PR (posts as `dev`, which
+`pr-review.yml`'s gate accepts), a local `/code-review` posted as a formal
+`gh-agent.sh --as dev pr review` for a fork. The bound is in the script: once
+a PR carries 3 verdicts (`APPROVED` or `CHANGES_REQUESTED`; `COMMENTED` decides
+nothing and does not count), more commits produce `escalated`, not another
+`request_review`. Drafts are out of scope: a draft belongs to its
+`implement-issue` session's own Step 11 loop, or is a contributor saying "not
+done yet".
+
+**Stage 2: post it as the PO, never as the maintainer:**
 
     scripts/gh-agent.sh --as po issue comment <n> --body "@claude-bot analyze"
 

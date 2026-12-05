@@ -12,17 +12,18 @@ import time
 import urllib.parse
 from datetime import datetime
 from functools import partial
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import requests
 import websocket
 
 from .calendar_windows import CalendarWindow, parse_calendar_events
 from .consumption_overlay import OverlayBlock, parse_overlay_blocks
-from .energy_balance import derive_load_consumption
+from .energy_balance import LOAD_BALANCE_COUNTERS, derive_load_consumption
 from .exceptions import (
     CalendarWindowError,
     ConsumptionOverlayError,
+    HAWritesPausedError,
     PeakShavingSensorError,
     SystemConfigurationError,
 )
@@ -195,6 +196,9 @@ class HomeAssistantAPIController:
         }
         self.max_attempts = 4
         self.retry_base_delay = 2  # seconds (exponential backoff: 2, 4, 8)
+        # Write pause after an unanswered write (#937): 0 = not paused.
+        self._write_pause_s = 0
+        self._writes_paused_until = 0.0  # time.monotonic()
         self.test_mode = False
 
         self._settings_store = settings_store or SettingsStore()
@@ -989,6 +993,10 @@ class HomeAssistantAPIController:
         "storage_discharging_cutoff_capacity": "battery_discharge_stop_soc",
         "storage_charge_from_grid_function": "grid_charge",
         "storage_working_mode_settings": "huawei_working_mode",
+        # Register 47299 (huawei-solar-lib StorageExcessPvEnergyUseInTOU):
+        # where PV surplus goes outside a TOU period — "charge" or
+        # "fed_to_grid", the lowercased enum names huawei_solar's select uses.
+        "storage_excess_pv_energy_use_in_tou": "huawei_excess_pv_mode",
         # No household-load entry: the huawei_solar integration has no load
         # register outside an EMMA. active_power (32080) is the inverter's
         # signed AC output and goes negative while the battery charges from the
@@ -1253,6 +1261,7 @@ class HomeAssistantAPIController:
         context: dict | None = None,
         optional: bool = False,
         suppress_retry_warnings: bool = False,
+        retry_on_read_timeout: bool = True,
         **kwargs,
     ):
         """Make an API request to Home Assistant with retry logic.
@@ -1270,6 +1279,10 @@ class HomeAssistantAPIController:
                 provider has published data — an expected daily condition, not
                 an error): retry/failure logging is downgraded to debug/info and
                 no runtime failure is recorded
+            retry_on_read_timeout: If False, a read timeout ends the request
+                at once instead of retrying. For writes: HA received the call
+                and is still executing it, so re-sending adds a second call on
+                top of the stuck one (#937)
             **kwargs: Additional arguments for requests
 
         Returns:
@@ -1318,7 +1331,10 @@ class HomeAssistantAPIController:
                         )
                     raise  # Fail immediately on 404
 
-                if attempt < self.max_attempts - 1:  # Not the last attempt
+                retryable = retry_on_read_timeout or not isinstance(
+                    e, requests.ReadTimeout
+                )
+                if retryable and attempt < self.max_attempts - 1:
                     delay = self.retry_base_delay * (2**attempt)
                     log_fn = logger.debug if suppress_retry_warnings else logger.warning
                     log_fn(
@@ -1466,15 +1482,25 @@ class HomeAssistantAPIController:
         )
         operation = operation or f"Call {service_domain}.{service_name}"
 
-        result = self._api_request(
-            "post",
-            path,
-            operation=operation,
-            category=resolved_category,
-            context=context,
-            suppress_retry_warnings=suppress_retry_warnings,
-            json=json_data,
-        )
+        if is_safe_read:
+            result = self._api_request(
+                "post",
+                path,
+                operation=operation,
+                category=resolved_category,
+                context=context,
+                suppress_retry_warnings=suppress_retry_warnings,
+                json=json_data,
+            )
+        else:
+            result = self._paced_write(
+                path,
+                operation=operation,
+                category=resolved_category,
+                context=context,
+                suppress_retry_warnings=suppress_retry_warnings,
+                json=json_data,
+            )
 
         # #886: every write to the inverter, on every platform, passes through
         # here, so this is the one place a write is recorded. The compact debug
@@ -1495,6 +1521,52 @@ class HomeAssistantAPIController:
                 resolved_category, context.get("entity_id")
             )
 
+        return result
+
+    # A write HA does not answer is still running inside HA (it does not cancel
+    # a service call when the client gives up), and with an integration that
+    # has no timeout of its own it never finishes. Each further write would
+    # stack another stuck call, so writes pause, doubling per consecutive
+    # unanswered write up to the cap (#937).
+    _WRITE_PAUSE_INITIAL_S: ClassVar[int] = 60
+    _WRITE_PAUSE_MAX_S: ClassVar[int] = 480
+
+    def _paced_write(self, path: str, **request_kwargs: Any) -> Any:
+        """POST a write unless writes are paused; pause after an unanswered one.
+
+        Raises:
+            HAWritesPausedError: A pause is in effect; HA was not contacted.
+            requests.RequestException: The write failed (a read timeout is not
+                retried, and arms or extends the pause).
+        """
+        remaining = self._writes_paused_until - time.monotonic()
+        if remaining > 0:
+            raise HAWritesPausedError(
+                f"Writes paused for another {remaining:.0f} s: an earlier write "
+                "got no answer from Home Assistant, which may still be "
+                "executing it"
+            )
+
+        try:
+            result = self._api_request(
+                "post", path, retry_on_read_timeout=False, **request_kwargs
+            )
+        except requests.ReadTimeout:
+            self._write_pause_s = min(
+                max(self._WRITE_PAUSE_INITIAL_S, self._write_pause_s * 2),
+                self._WRITE_PAUSE_MAX_S,
+            )
+            self._writes_paused_until = time.monotonic() + self._write_pause_s
+            logger.warning(
+                "Home Assistant did not answer a write within the timeout; "
+                "pausing writes for %d s so they do not pile up behind it",
+                self._write_pause_s,
+            )
+            raise
+
+        if self._write_pause_s:
+            logger.info("Home Assistant answered a write; write pause cleared")
+            self._write_pause_s = 0
         return result
 
     def _get_raw_state(self, sensor_name: str) -> str | None:
@@ -1988,6 +2060,29 @@ class HomeAssistantAPIController:
             "select",
             "select_option",
             operation=f"Set Huawei working mode to {option}",
+            entity_id=entity_id,
+            option=option,
+        )
+
+    def get_huawei_excess_pv_mode(self) -> str | None:
+        """Get where the battery sends PV surplus outside a TOU period
+        ('charge' or 'fed_to_grid')."""
+        return self._get_raw_state("huawei_excess_pv_mode")
+
+    def set_huawei_excess_pv_mode(self, option: str) -> None:
+        """Set where the battery sends PV surplus outside a TOU period.
+
+        Args:
+            option: "charge" or "fed_to_grid".
+
+        Raises:
+            ValueError: If the excess-PV select isn't configured.
+        """
+        entity_id = self._get_entity_for_service("huawei_excess_pv_mode")
+        self._service_call_with_retry(
+            "select",
+            "select_option",
+            operation=f"Set Huawei excess PV use to {option}",
             entity_id=entity_id,
             option=option,
         )
@@ -3142,21 +3237,7 @@ class HomeAssistantAPIController:
             return direct
 
         # Derive from other lifetime sensors when direct sensor unavailable
-        inputs = {
-            "lifetime_solar_energy": self._get_sensor_value("lifetime_solar_energy"),
-            "lifetime_import_from_grid": self._get_sensor_value(
-                "lifetime_import_from_grid"
-            ),
-            "lifetime_export_to_grid": self._get_sensor_value(
-                "lifetime_export_to_grid"
-            ),
-            "lifetime_battery_charged": self._get_sensor_value(
-                "lifetime_battery_charged"
-            ),
-            "lifetime_battery_discharged": self._get_sensor_value(
-                "lifetime_battery_discharged"
-            ),
-        }
+        inputs = {key: self._get_sensor_value(key) for key in LOAD_BALANCE_COUNTERS}
         missing = [key for key, value in inputs.items() if value is None]
         if missing:
             # Name the counters, so "N/A" in the health check is traceable to
@@ -3536,16 +3617,46 @@ class HomeAssistantAPIController:
                 growatt_config_entry_id = entry["entry_id"]
                 break
 
-        # Find growatt device_id from device registry by matching the
-        # config_entry belonging to growatt_server.  Real HA devices always
-        # carry `config_entries`, so no identifier/serial-number fallback is
-        # needed.
+        # Find the growatt *inverter* device on that config entry. growatt_server
+        # also creates a plant "<name> Total" device on the same entry, and the
+        # TOU actions reject its id (#948), so "any device on this config entry"
+        # is not enough: take the device that owns the inverter sensors.
         growatt_device_id: str | None = None
+        growatt_inverter_platforms: set[str] = set()
         if growatt_config_entry_id:
-            for device in devices_result:
-                if growatt_config_entry_id in device.get("config_entries", []):
-                    growatt_device_id = device["id"]
-                    break
+            inverter_entity_device_ids: set[str] = set()
+            for e in entity_registry_result:
+                if e.get("platform") != "growatt_server":
+                    continue
+                uid = str(e.get("unique_id", ""))
+                for marker, platform in self._GROWATT_CLOUD_INVERTER_MARKERS.items():
+                    if marker in uid:
+                        growatt_inverter_platforms.add(platform)
+                        if e.get("device_id"):
+                            inverter_entity_device_ids.add(e["device_id"])
+            candidates = [
+                device["id"]
+                for device in devices_result
+                if growatt_config_entry_id in device.get("config_entries", [])
+                and device.get("id") in inverter_entity_device_ids
+            ]
+            if not candidates:
+                logger.error(
+                    "growatt_server: no device on config entry %s owns inverter "
+                    "sensors (%s); TOU schedule writes will not work",
+                    growatt_config_entry_id,
+                    ", ".join(self._GROWATT_CLOUD_INVERTER_MARKERS),
+                )
+            else:
+                growatt_device_id = candidates[0]
+                if len(candidates) > 1:
+                    logger.warning(
+                        "growatt_server: %d inverter devices on one config entry "
+                        "(%s); using %s",
+                        len(candidates),
+                        ", ".join(candidates),
+                        growatt_device_id,
+                    )
 
         # Find huawei_solar config_entry_id, then the *battery* device
         # within it (huawei_solar creates multiple devices per config entry —
@@ -3576,24 +3687,16 @@ class HomeAssistantAPIController:
                     huawei_device_id = device["id"]
                     break
 
-        # Determine inverter type from entity registry unique_id prefixes.
-        # The HA growatt_server integration uses different sensor key prefixes
-        # depending on the Growatt Cloud device_type:
-        #   "min"/"tlx" (AC-coupled) → sensors from tlx.py → unique_id "{SN}-tlx_*"
-        #   "mix"       (DC-coupled) → sensors from mix.py → unique_id "{SN}-mix_*"
-        #   "sph"       (DC-coupled) → sensors from sph.py → unique_id "{SN}-mix_*"/"{SN}-sph_*"
-        # We check for "-tlx_" as the positive MIN signal.
         # Build detected_platforms list — all platforms we can identify from
         # the entity registry, independent of what the user has selected.
+        # Growatt cloud: a "-tlx_" inverter sensor is the positive MIN signal
+        # (see _GROWATT_CLOUD_INVERTER_MARKERS).
         detected_platforms: list[str] = []
         if growatt_config_entry_id:
-            has_tlx = any(
-                entry.get("platform") == "growatt_server"
-                and "-tlx_" in str(entry.get("unique_id", ""))
-                for entry in entity_registry_result
-            )
             detected_platforms.append(
-                "growatt_server_min" if has_tlx else "growatt_server_sph"
+                "growatt_server_min"
+                if "growatt_server_min" in growatt_inverter_platforms
+                else "growatt_server_sph"
             )
 
         solax_config_entry = any(
@@ -4327,6 +4430,20 @@ class HomeAssistantAPIController:
     _SOLAX_NATIVE_MARKER_SUFFIX: ClassVar[str] = (
         "remotecontrol_power_control"  # VPP mode selector, SolaX-only
     )
+
+    # Growatt cloud (growatt_server) inverter sensors carry unique_id
+    # "{serial}-{key}", with the key prefix set by the Growatt Cloud
+    # device_type; the plant "Total" device's sensors are "{plant_id}-total_*".
+    #   "min"/"tlx" (AC-coupled) → tlx.py → "{SN}-tlx_*"
+    #   "mix"       (DC-coupled) → mix.py → "{SN}-mix_*"
+    #   "sph"       (DC-coupled) → sph.py → "{SN}-mix_*"/"{SN}-sph_*"
+    # Marker → BESS platform. Identifies both the inverter device (#948) and
+    # the MIN-vs-SPH platform.
+    _GROWATT_CLOUD_INVERTER_MARKERS: ClassVar[dict[str, str]] = {
+        "-tlx_": "growatt_server_min",
+        "-mix_": "growatt_server_sph",
+        "-sph_": "growatt_server_sph",
+    }
 
     _HUAWEI_BATTERY_MARKER_SUFFIX: ClassVar[str] = (
         "storage_working_mode_settings"  # only present on battery-equipped Huawei installs

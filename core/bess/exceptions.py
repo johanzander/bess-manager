@@ -4,6 +4,8 @@ This module provides specific exception types to replace generic ValueError
 usage with string-based error detection patterns.
 """
 
+import requests
+
 
 class BESSException(Exception):
     """Base exception for all BESS system components."""
@@ -130,4 +132,12 @@ class ManagedLoadsError(BESSException):
     subtraction applied is worse off than one told their sensor is
     unreadable, since the forecast would silently overstate consumption by
     the missing residual.
+    """
+
+
+class HAWritesPausedError(requests.RequestException):
+    """A write refused locally because an earlier write went unanswered (#937).
+
+    A requests.RequestException so every write path handles it exactly as it
+    handles a write that timed out on its final attempt.
     """

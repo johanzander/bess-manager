@@ -16,3 +16,12 @@ Only Resolves-on-release / Closes move the issue to In Verification and make it
 a release close candidate.
 -->
 Resolves-on-release #
+
+## Local review
+
+<!--
+Required when the PR changes code (the "PR local review" check fails without it).
+Run /code-review locally in Claude Code before opening the PR, fix what it
+finds, and summarise the outcome here, e.g. "Ran /code-review: 3 findings,
+all fixed" or "Ran /code-review: no findings".
+-->

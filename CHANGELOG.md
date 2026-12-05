@@ -8,21 +8,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 
+- **HA Statistics consumption forecast works without a load sensor** — on platforms with no load register (e.g. Huawei without EMMA), the load history is derived from the lifetime solar, grid and battery counters, with full history immediately. ([#940](https://github.com/johanzander/bess-manager/issues/940))
+- **Documentation website** — the guides are published as a searchable site on GitHub Pages, and the README links to it. ([#942](https://github.com/johanzander/bess-manager/issues/942)) (thanks [@JohanAlvedal](https://github.com/JohanAlvedal))
+
+### Fixed
+
+- **Growatt cloud: schedules reach the inverter again** — setup picked the plant "Total" device, so Home Assistant rejected every schedule write. Affected users: re-run Settings → Sensors → Auto-Configure and save. ([#948](https://github.com/johanzander/bess-manager/issues/948))
+- **A stalled inverter cloud no longer floods Home Assistant with retried writes** — BESS stops re-sending writes HA has not answered and pauses further writes until HA responds again. ([#937](https://github.com/johanzander/bess-manager/issues/937))
+- **The last quarter of each day is now recorded** — the 23:45 quarter is completed from the Home Assistant recorder after midnight instead of staying a prediction, including on daylight-saving days. ([discussion #913](https://github.com/johanzander/bess-manager/discussions/913))
+- **Daylight-saving days read the right recorder history** — the 23- and 25-hour days are no longer cut to 96 quarters, and a restart can no longer leave a day's saved file half-written. ([discussion #913](https://github.com/johanzander/bess-manager/discussions/913))
+
+## [11.2.0] - 2026-11-27
+
+### Added
+
 - **Fuse protection can also limit export** — turn on "Also limit export to the fuse" and the plan never exports more than your fuse allows. Off by default. ([#910](https://github.com/johanzander/bess-manager/issues/910))
+- **Dashboard: the Schedule timeline is readable on a phone, with four layouts** — Bar, Rows, List and Bar + Next, switchable from a small control in the card's corner and remembered per browser. Tapping a block now shows its time, SOC change and grid energy, where the old tooltip only worked on hover. ([#849](https://github.com/johanzander/bess-manager/pull/849))
 - **Time-of-day grid tariffs** — enter an hourly grid transport fee, optionally with separate summer and winter profiles, and BESS prices it into every buy decision. ([#861](https://github.com/johanzander/bess-manager/issues/861))
 - **Debug export: planned consumption changes shown beside measured managed-load energy** — a bundle now shows whether an EV charger or other managed load followed the blocks you declared. ([#863](https://github.com/johanzander/bess-manager/issues/863))
 - **Debug export: Inverter page schedule included** — a bundle now records the Schedule Overview values you saw, so display problems can be checked directly. ([#866](https://github.com/johanzander/bess-manager/issues/866))
 - **Debug-log replay at an earlier time starts from the battery level recorded then** — `mock-run.sh <bundle> HH:MM` no longer plans from the export-time SOC. ([#889](https://github.com/johanzander/bess-manager/issues/889))
+- **Huawei: Solar Export periods send PV surplus to the grid** — BESS sets the battery's "Excess PV energy use in TOU" select per period, so planned export no longer charges the battery. ([#925](https://github.com/johanzander/bess-manager/issues/925))
 
 ### Fixed
 
 - **Huawei, Growatt SPH, Solis: the running charge/discharge period always gets a hardware slot** — on busy days, periods that had already ended could take every slot, leaving the battery idle. ([#926](https://github.com/johanzander/bess-manager/issues/926))
-- **The last quarter of each day is now recorded** — the 23:45 quarter is completed from the Home Assistant recorder after midnight instead of staying a prediction, including on daylight-saving days. ([discussion #913](https://github.com/johanzander/bess-manager/discussions/913))
-- **Daylight-saving days read the right recorder history** — the 23- and 25-hour days are no longer cut to 96 quarters, and a restart can no longer leave a day's saved file half-written. ([discussion #913](https://github.com/johanzander/bess-manager/discussions/913))
 - **Huawei: an idle plan clears old charge/discharge periods from the battery** — huawei_solar rejects an empty TOU list, so the previous plan's periods stayed on the battery and repeated daily. BESS now clears them with a period that applies on no day. ([#914](https://github.com/johanzander/bess-manager/pull/914))
 - **Huawei without EMMA: Home Usage shows the real house load instead of 0 W** — live load is derived from solar, grid and battery power when no load sensor is mapped. ([#598](https://github.com/johanzander/bess-manager/issues/598))
 - **Huawei and Growatt SPH: a schedule write the inverter rejects is retried** — BESS used to treat it as applied, so the battery kept its old periods until the next restart. ([#916](https://github.com/johanzander/bess-manager/issues/916))
 - **Saving an invalid battery or home setting no longer breaks the next start** — a rejected value, such as a Fuse Protection safety margin of 0, is now refused without being saved. ([#917](https://github.com/johanzander/bess-manager/issues/917))
+- **Octopus: export rates that lag import prices no longer stall the system or invent prices** — a short export list (e.g. Cosy import with Agile export) used to abort every cycle and leave the dashboard on "Initializing system", and a missing one silently made sell price equal buy price. The day is now trimmed to the shared periods and re-fetched until the export rates arrive. ([#848](https://github.com/johanzander/bess-manager/pull/848))
 - **Updated electricity prices now reach the plan without a restart** — when a price sensor replaces a full day of prices, such as forecasts swapped for confirmed Nordpool prices, the next optimization uses them. ([#902](https://github.com/johanzander/bess-manager/issues/902))
 - **Nordpool (HACS sensor): prices now use your configured VAT** — with any VAT other than 25%, buy and sell prices were miscalculated after every restart. ([#903](https://github.com/johanzander/bess-manager/issues/903))
 - **Fuse protection on Growatt VPP, SPH, SolaX, Huawei and Solis: no longer shown as fully active** — Settings now warns it is planning-only and suggests a lower safety margin; System Health notes it without a dashboard banner. ([#901](https://github.com/johanzander/bess-manager/issues/901), [#911](https://github.com/johanzander/bess-manager/issues/911))

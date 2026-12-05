@@ -8,7 +8,7 @@ For the reasoning model and economics behind the algorithm's decisions — not j
 
 ## Architecture Principles
 
-- **Event-Driven Design**: Hourly updates and schedule adaptations based on real measurements
+- **Event-Driven Design**: 15-minute updates and schedule adaptations based on real measurements
 - **Component Separation**: Clear boundaries between data collection, optimization, and control
 - **Deterministic Operation**: Explicit failure modes, no fallbacks or defaults
 - **Data Immutability**: Historical data is immutable, predictions are versioned
@@ -24,7 +24,7 @@ For the reasoning model and economics behind the algorithm's decisions — not j
 - Initialize and configure system components
 - Create and update battery schedules using dynamic programming optimization
 - Apply scheduled settings to Growatt inverter via Home Assistant
-- Coordinate hourly updates and real-time adaptations
+- Coordinate the 15-minute updates and real-time adaptations
 - Manage system settings and configuration
 
 **Key Methods**:
@@ -175,12 +175,14 @@ class StoredSchedule:
 
 **Purpose**: Converts optimization results to inverter-specific commands.
 
-**Base class** `InverterController` provides shared intent-to-control mapping, hourly settings aggregation, and the abstract schedule interface. Four subclasses implement hardware-specific logic:
+**Base class** `InverterController` provides shared intent-to-control mapping, hourly settings aggregation, and the abstract schedule interface. Six subclasses implement hardware-specific logic:
 
 - **GrowattMinController** — Growatt MIN/MID/MOD (AC-coupled, cloud). Groups quarterly periods into TOU intervals (max 9 segments). Only creates segments for battery-first/grid-first; idle periods use load-first default. Writes via `growatt_server.update_time_segment` service call.
 - **SolaxModbusGrowattController** — Growatt MIN/MID/MOD (AC-coupled, local Modbus). Subclasses `GrowattMinController` — identical scheduling algorithm. Overrides only the I/O layer: writes via `select.select_option` (4 per slot) + `button.press` (1 per slot). Reads via entity state queries.
 - **GrowattSphController** — Growatt SPH (DC-coupled). Uses separate charge/discharge period lists (max 3 each) with global power and SOC settings per write call. Writes via `growatt_server.write_ac_charge_times` / `write_ac_discharge_times`.
 - **SolaxController** — SolaX (Modbus VPP). Issues per-period active-power commands instead of storing a persistent TOU schedule. Idle/solar periods disable VPP; charge/discharge periods set a watt target with autorepeat.
+- **SolisModbusController** — Solis hybrids (`solis_modbus`, local Modbus). Grid Time of Use v2: up to 6 charge and 6 discharge periods, written directly to HA `time`/`switch` entities on every schedule write.
+- **HuaweiController** — Huawei LUNA2000 (`huawei_solar`, local Modbus). Deploys a persistent charge/discharge period list (max 14) atomically via the `huawei_solar.set_tou_periods` service, gated by the battery working mode. Per period it points the "Excess PV energy use in TOU" select at the plan (`fed_to_grid` or `charge`), written only on change.
 
 **Per-period control** (shared across all platforms): At each 15-minute period boundary, `_write_period_to_hardware()` issues generic HA entity calls:
 - `switch.turn_on` / `switch.turn_off` — grid charge enable/disable
@@ -188,7 +190,7 @@ class StoredSchedule:
 
 These resolve to platform-specific entities via the sensor config (e.g. `grid_charge` → `switch.rkm…_charge_from_grid` on Growatt cloud, or `switch.solax_charger_switch` on solax_modbus).
 
-**Entity suffix maps** (`ENTITY_SUFFIX_MAP` and `SOLAX_ENTITY_SUFFIX_MAP` in `ha_api_controller.py`) define the full mapping from unique_id suffixes to BESS sensor keys. See `docs/INVERTER_PLATFORMS.md` for the user-facing entity reference.
+**Entity suffix maps** (one per platform in `ha_api_controller.py` — `GROWATT_MIN_SUFFIX_MAP`, `GROWATT_SPH_SUFFIX_MAP`, `SOLAX_GROWATT_MIN_SUFFIX_MAP`, `SOLAX_GROWATT_SPH_SUFFIX_MAP`, `SOLAX_NATIVE_SUFFIX_MAP`, `SOLIS_SUFFIX_MAP`, `HUAWEI_SUFFIX_MAP`) define the full mapping from unique_id suffixes to BESS sensor keys. See `docs/INVERTER_PLATFORMS.md` for the user-facing entity reference.
 
 ### PriceManager
 
@@ -222,7 +224,12 @@ sell_price = spot_price * export_rate - tax_reduction
 
 ## Data Flow Architecture
 
-### Hourly Update Cycle
+### Quarterly Update Cycle
+
+The scheduler runs `update_battery_schedule()` at every period boundary
+(`:00`, `:15`, `:30`, `:45`); electricity prices are refreshed separately at
+`:05`, `:20`, `:35` and `:50`, so each cycle reads a cache filled minutes
+earlier.
 
 ```text
 
@@ -233,7 +240,7 @@ sell_price = spot_price * export_rate - tax_reduction
 
 2. Historical Recording
 
-   └── Record completed hour in HistoricalDataStore
+   └── Record completed period in HistoricalDataStore
    └── Immutable storage of what actually happened
 
 3. Optimization
@@ -282,7 +289,7 @@ sell_price = spot_price * export_rate - tax_reduction
 
 5. Service Start
 
-   └── Begin hourly update cycle
+   └── Begin the 15-minute update cycle
    └── Start power monitoring and charging adjustment
 ```
 
@@ -370,7 +377,7 @@ The InverterController converts action intents into hardware-specific schedules.
 
 **VPP-style control is the exception to this table** (`SolaxModbusGrowattController` `control_mode="vpp"`, `SolaxController`): these platforms have no `charge_rate` register at all (`supports_charge_rate_control=False`), so `load_first` vs. `grid_first` isn't selected via a persistent TOU mode the way it is here — it's chosen per-period from signals threaded through `InverterController.apply_period`: a `block_passive_charging` signal (derived from this same table's `charge_rate` column: `0` → block) distinguishes `SOLAR_EXPORT` from `SOLAR_STORAGE`/`IDLE`, and a `strategic_intent` signal distinguishes `LOAD_SUPPORT` from `BATTERY_EXPORT` — both intents share identical `(grid_charge, discharge_rate)` values from the table above, but `SolaxModbusGrowattController`'s VPP mode releases control entirely for `LOAD_SUPPORT` (`vpp_remote_control` disabled, falling back to the inverter's own `load_first` self-consumption) rather than forcing a fixed `grid_first` rate the way `BATTERY_EXPORT` still does (issue #413), except at a zero discharge rate (the discharge inhibit), where it holds `battery_first` like `IDLE` (issue #881). See
 [`docs/INVERTER_PLATFORMS.md`](INVERTER_PLATFORMS.md)'s "SOLAR_EXPORT semantics" section and
-[`docs/superpowers/specs/2026-07-20-vpp-passive-charge-block-design.md`](superpowers/specs/2026-07-20-vpp-passive-charge-block-design.md)
+[`docs/superpowers/specs/2026-07-20-vpp-passive-charge-block-design.md`](https://github.com/johanzander/bess-manager/blob/main/docs/superpowers/specs/2026-07-20-vpp-passive-charge-block-design.md)
 for the full VPP-mode design (issue #355).
 
 **Why BATTERY_EXPORT requires grid_first**: The inverter must route battery discharge toward the grid rather than the home. In `load_first`, discharge would serve home load first; only `grid_first` guarantees battery energy reaches the grid.
@@ -422,10 +429,12 @@ The system supports multiple inverter platforms, each with a dedicated controlle
 
 | Platform ID | Inverter | HA Integration | Control Method | Controller Class |
 |---|---|---|---|---|
-| `growatt_min` | Growatt MIC/MIN/MOD/MID | `growatt_server` (cloud) | TOU service calls | `GrowattMinController` |
-| `growatt_solax_modbus` | Growatt MIC/MIN/MOD/MID | `solax_modbus` (local Modbus) | TOU entity writes | `SolaxModbusGrowattController` |
-| `growatt_sph` | Growatt SPH | `growatt_server` (cloud) | AC charge/discharge periods | `GrowattSphController` |
-| `solax` | SolaX | `solax_modbus` (local Modbus) | VPP active-power commands | `SolaxController` |
+| `growatt_server_min` | Growatt MIC/MIN/MOD/MID | `growatt_server` (cloud) | TOU service calls | `GrowattMinController` |
+| `growatt_server_sph` | Growatt SPH | `growatt_server` (cloud) | AC charge/discharge periods | `GrowattSphController` |
+| `solax_modbus_growatt_min` | Growatt MIC/MIN/MOD/MID (GEN4) | `solax_modbus` (local Modbus) | TOU entity writes, or VPP power commands *(experimental)* | `SolaxModbusGrowattController` |
+| `solax_modbus_growatt_sph` | Growatt MIX/SPA/SPH (GEN3) | `solax_modbus` (local Modbus) | Monitoring; schedule control via VPP power commands *(experimental)* | `SolaxModbusGrowattController` |
+| `solax_modbus_native` | SolaX | `solax_modbus` (local Modbus) | VPP active-power commands | `SolaxController` |
+| `solis_modbus` | Solis hybrid | `solis_modbus` (local Modbus) | Grid Time of Use v2 period writes | `SolisModbusController` |
 | `huawei_solar_luna2000` | Huawei LUNA2000 | `huawei_solar` (local Modbus) | TOU period-list writes | `HuaweiController` |
 
 The active platform is stored in `inverter.platform`. Switching platform at runtime calls `BatterySystemManager.switch_inverter_platform()`, which destroys the current `InverterController` and creates the correct subclass. No restart is required.
@@ -549,7 +558,6 @@ Both the official HA Nordpool integration and the older HACS custom component (`
 
 The HA REST API `/api/states` provides all entity IDs and current values. BESS extracts intermediate identifiers from entity naming patterns — these are NOT the final IDs used in service calls, but are needed to look up the actual HA-internal IDs in Stage 3.
 
-- **Growatt device serial number (SN)**: The `growatt_server` integration creates entity IDs with the inverter serial number as a prefix (e.g. `sensor.rkm0d7n04x_state_of_charge_soc`). BESS extracts this SN (`rkm0d7n04x`) via `_extract_growatt_device_sn()`. The SN is used in Stage 3 as a lookup key into the HA device registry to find the actual `device_id` (a hex string like `fbafceb07a1cc74c351ef4310fa430a0`) required by service calls.
 - **Nordpool area**: Parsed from Nordpool entity IDs (e.g. `sensor.nordpool_kwh_se4_sek_...` → `SE4`)
 - **Phase count**: Detected from phase current sensor entities — `current_l1/l2/l3` naming, or `phase_a/b/c` on a metering device (#120; huawei_solar gives the meter's `active_grid_{A,B,C}_current` and the inverter's own `phase_{A,B,C}_current` the same "Phase A/B/C current" display name, so the phase_a/b/c form is meter-gated). Candidates are grouped by owning device and one group supplies every phase, preferring the most phases, then the explicit `current_lN` convention, then a grid-side name (`power_meter`/`grid`) over a sub-circuit one, then the lowest group id — never `/api/states` order, which is arbitrary. This keeps a sub-circuit meter from supplying some phases and the grid meter the rest, and keeps an EV-charger or heat-pump submeter from winning outright. Only groups exposing L1 alone or all three phases are eligible, since the wizard accepts a phase count of 1 or 3 and `PowerMonitor` reads L1 unconditionally — a partial set would configure throttling that raises on every quarter
 
@@ -560,21 +568,17 @@ The HA REST API `/api/states` provides all entity IDs and current values. BESS e
 | Command | Purpose |
 |---------|---------|
 | `config_entries/get` | Find config entry IDs by integration domain |
-| `config/device_registry/list` | Resolve device SN → HA `device_id` |
+| `config/device_registry/list` | Resolve the inverter/battery device → HA `device_id` |
 | `get_services` | Detect inverter type from registered services |
 | `config/entity_registry/list` | Extract Nordpool area from `unique_id` |
 
 Resolved identifiers:
 
-- **Growatt `device_id`** (e.g. `fbafceb07a1cc74c351ef4310fa430a0`): The HA device registry ID. All `growatt_server` service calls (e.g. `update_time_segment`) require this as their `device_id` parameter. Resolution strategy (first match wins):
-  1. Match the SN from Stage 2 against device `identifiers` tuples (most reliable)
-  2. Match by `config_entry_id` belonging to the `growatt_server` integration
-  3. Match by device `name` equal to SN (legacy fallback)
+- **Growatt `device_id`** (e.g. `fbafceb07a1cc74c351ef4310fa430a0`): The HA device registry ID. All `growatt_server` service calls (e.g. `update_time_segment`) require this as their `device_id` parameter. `growatt_server` puts two kinds of device on one config entry: the inverter, and a plant "<name> Total" device whose id the TOU actions reject (#948). BESS takes the device on the loaded `growatt_server` config entry that owns an inverter sensor — unique_id `"{SN}-tlx_*"`, `"{SN}-mix_*"` or `"{SN}-sph_*"` (`_GROWATT_CLOUD_INVERTER_MARKERS`); the plant's sensors are `"{plant_id}-total_*"`. No such device → no `device_id`, logged at ERROR; several → the first, with a warning.
 - **Nordpool `config_entry_id`**: Required for `nordpool.get_prices_for_date` service calls. Found by scanning config entries for `domain == "nordpool"` with `state == "loaded"`.
 - **Nordpool area** (fallback): If not resolved in Stage 2, extracted from entity registry `unique_id` values (format `"SE4-current_price"`).
 - **Inverter type**: Determined from registered services and entity markers:
-  - MIN: `growatt_server.update_time_segment` service present
-  - SPH: `growatt_server.write_ac_charge_times` service present
+  - MIN: a `growatt_server` sensor with a `-tlx_` unique_id key; otherwise SPH (same marker table as the Growatt `device_id` above)
   - GROWATT_MODBUS: `solax_modbus` entities with TOU time slot marker (`time_1_enabled` unique_id suffix — note: the entity_id contains `time_1_active` from the display name, but detection matches on unique_id)
   - SOLAX: `solax_modbus` entities with VPP marker (`remotecontrol_power_control` unique_id suffix)
 
@@ -613,16 +617,15 @@ Beyond core inverter and price sensors, discovery also detects:
 
 ### Setup Wizard
 
-The setup wizard is a 6-step flow for first-time configuration. It is triggered when no sensor entity IDs are configured.
+The setup wizard is a 7-step flow for first-time configuration. It is triggered when no sensor entity IDs are configured.
 
 #### Wizard API Endpoints
 
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/setup/status` | Returns `wizard_needed` flag based on whether sensors are configured |
-| `POST /api/setup/discover` | Runs full auto-discovery, returns sensors map, missing sensors, platform hints |
-| `POST /api/setup/confirm` | Persists discovered sensor config to `/data/bess_discovered_config.json` and applies to live controller |
-| `POST /api/setup/complete` | Atomic save of all wizard data across 6 settings sections. Rejects (400) an energy provider whose own required configuration is empty — `nordpool_official` needs `nordpoolConfigEntryId`, `nordpool_hacs`/`entsoe` need their entity, `octopus` needs `octopusImportTodayEntity` — since such a config can never fetch a price |
+| `POST /api/setup/discover` | Runs full auto-discovery, returns sensors map, missing sensors, platform hints. On a non-Swedish locale it also persists locale-appropriate pricing defaults (currency, VAT) so the store is correct even if the wizard never completes (#113) |
+| `POST /api/setup/complete` | Atomic save of all wizard data across the settings sections. Rejects (400) an energy provider whose own required configuration is empty — `nordpool_official` needs `nordpoolConfigEntryId`, `nordpool_hacs`/`entsoe` need their entity, `octopus` needs `octopusImportTodayEntity` — since such a config can never fetch a price |
 
 #### Wizard Steps (Frontend: `SetupWizardPage.tsx`)
 
@@ -631,14 +634,15 @@ The setup wizard is a 6-step flow for first-time configuration. It is triggered 
 3. **Electricity Pricing** — Configure price area, provider (Nordpool/Octopus), markup, VAT (pre-filled from discovery hints). Blocked until the selected provider's required configuration is filled in, mirroring the server-side check on `/api/setup/complete`
 4. **Battery** — Set capacity, SOC limits, power rating, cycle cost
 5. **Home** — Set consumption, fuse current, voltage, phase count (pre-filled from detected phase count)
-6. **Complete** — Calls `/api/setup/complete` for atomic save
+6. **Control Mode** — Shows a summary and asks how to start: demo mode (the system optimizes but sends no commands to the inverter) or live control; then calls `/api/setup/complete` for atomic save
+7. **Done** — Confirms the setup and which mode BESS is running in
 
 #### Atomic Save (`/api/setup/complete`)
 
 The complete endpoint performs a single atomic operation that:
 
-1. Saves all 6 settings sections (`sensors`, `battery`, `home`, `electricity_price`, `energy_provider`, `inverter`/`growatt`) to `bess_settings.json` using read-modify-write to preserve non-wizard fields
-2. Maps the UI inverter type (MIN/GROWATT_MODBUS/SPH/SOLAX) to canonical platform names and calls `switch_inverter_platform()`
+1. Saves all wizard settings sections (`sensors`, `battery`, `home`, `electricity_price`, `energy_provider`, `inverter`/`growatt`, `demo_mode`) to `bess_settings.json` using read-modify-write to preserve non-wizard fields
+2. Validates the platform ID against `VALID_PLATFORMS` (400 on an unknown one), stores it with the control mode and device IDs, and calls `switch_inverter_platform()`
 3. Applies live updates to all running components (sensors, battery settings, home settings, price settings)
 4. Spawns a background thread that backfills historical data from the HA recorder, builds the daily schedule, and re-runs the health check
 
@@ -654,14 +658,11 @@ Frontend (SetupWizardPage)
     │           ├── WebSocket query → internal IDs, inverter type
     │           └── Sensor mapping → ENTITY_SUFFIX_MAP matching
     │
-    ├── [2] POST /api/setup/confirm
-    │       └── Persist to /data/bess_discovered_config.json
-    │       └── Apply sensor config to live ha_controller
+    ├── [2] User reviews sensors and fills the remaining steps
+    │       (pricing, battery, home, control mode)
     │
-    ├── [3] User fills remaining wizard steps (pricing, battery, home)
-    │
-    └── [4] POST /api/setup/complete
-            ├── SettingsStore.save_all() → atomic write of 6 sections
+    └── [3] POST /api/setup/complete
+            ├── SettingsStore.save_all() → atomic write of all wizard sections
             ├── switch_inverter_platform() → recreate controller
             ├── update_settings() → apply live changes
             └── Background: backfill history + build schedule + health check
@@ -692,7 +693,10 @@ banner waits until a check still finds the problem at least 3 minutes after it
 first appeared, so a bad check (typically integrations still loading after a
 restart) raises nothing and leaves no "Recovered" note. Write-failure banners appear only once a period's
 retries have run out, or once a single service call has used up its attempts,
-and clear on the next successful write to the same entity.
+and clear on the next successful write to the same entity. A write Home
+Assistant does not answer within its timeout is not retried (HA is still
+executing it), and further writes are refused locally for 1, 2, 4, then 8
+minutes until one succeeds; refusals record no failure of their own (#937).
 
 **Severity model**: each component check is governed by two flags —
 `is_required` (is this component critical to the system, used to set the
@@ -728,13 +732,13 @@ fragility here).
 - Economic analysis and savings breakdown
 - Battery status and schedule information
 
-### Settings APIs (`/api/settings/battery`, `/api/settings/electricity`)
+### Settings API (`GET`/`PATCH /api/settings`)
 
 - Runtime configuration management
 - Validation and error handling
 - Live updates without system restart
 
-### Inverter Control APIs (`/api/growatt/*`)
+### Inverter Control APIs (`/api/inverter/*`, `/api/growatt/*`)
 
 - Real-time inverter status
 - Detailed schedule management

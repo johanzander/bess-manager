@@ -1,0 +1,38 @@
+name: PR local review
+
+# Fails a PR that changes code when its body has no filled-in
+# `## Local review` section: the author's agent reviews the change before the
+# PR opens, so findings land there instead of across Stage 4 review rounds.
+# PRs touching no source file (docs, changelog, version bumps, config) pass;
+# beta release PRs are skipped -- their diff is every change since the last
+# beta, each already reviewed on main. Costs no tokens.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  local-review:
+    name: Code PR reports a local review
+    if: ${{ !startsWith(github.head_ref, 'beta-release-') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts
+
+      - name: List the PR's changed files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename' > "$RUNNER_TEMP/changed-files"
+
+      # The body goes through env, never `${{ }}` inside `run:` -- it is
+      # attacker-controlled text and would otherwise be spliced into the shell.
+      - name: Check the PR body for a Local review section
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: printf '%s' "$PR_BODY" | scripts/check-local-review.sh "$RUNNER_TEMP/changed-files"

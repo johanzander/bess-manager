@@ -1,6 +1,18 @@
 # Energy Management System Improvements - Prioritized Implementation Plan
 
 
+### **Growatt cloud: device selection still assumes one inverter on one config entry**
+
+**Impact**: Low | **Effort**: Small | **Dependencies**: `core/bess/ha_api_controller.py`
+
+**Description**: Found reviewing #948. Discovery only searches the first loaded `growatt_server` config entry, uses the first inverter device when a plant has several (logged as a warning, no user choice), and still pre-selects SPH when no `-tlx_`/`-mix_`/`-sph_` sensor matches. The MIN/SPH scan also ignores which config entry an entity belongs to. Each needs a real multi-inverter or multi-account install to confirm before changing.
+
+### **Health check stays green when every TOU schedule write is rejected**
+
+**Impact**: Medium | **Effort**: Small | **Dependencies**: `core/bess/growatt_min_controller.py`
+
+**Description**: Found in #948. MIN `check_health` only reads number/switch entities, never the TOU read path, so Battery Control reported OK through 603 rejected schedule writes. Exercise `read_time_segments` in the check, or let an active `inverter_control` failure degrade it.
+
 ### **Settings saves can still persist part of a rejected request**
 
 **Impact**: Low | **Effort**: Small | **Dependencies**: `backend/api.py`
@@ -301,21 +313,11 @@
 
 **Current State**: The inverter sometimes charges/discharges small amounts like 0.1kW. Or its a rounding error or inefficiencies losses when calculating flows. I don't think its a strategic intent, but it is interpreted as one.
 
-### **Make ha_statistics consumption forecast work on all platforms**
-
-**Impact**: Medium | **Effort**: Medium | **Dependencies**: `battery_system_manager.py`, `ha_api_controller.py`
-
-**Description**: The `ha_statistics` consumption forecast strategy currently requires a native `lifetime_load_consumption` HA entity to query HA Recorder statistics. Platforms without this entity (GEN4 Growatt Modbus, SolaX Native) fall back to the `fixed` profile, losing the time-of-day shaped consumption forecast.
-
-**Fix**: Instead of querying a single load consumption entity, query the 3 universal sensors (`lifetime_solar_energy`, `lifetime_import_from_grid`, `lifetime_export_to_grid`) and derive load per hour: `load = solar_change + import_change - export_change`. Same physics, works on every platform.
-
-**Files**: `core/bess/battery_system_manager.py` (`_get_ha_statistics_forecast`)
-
 ### **Change default consumption_strategy from `sensor` to `ha_statistics`**
 
 **Impact**: Medium | **Effort**: Low | **Dependencies**: `settings.py`, `settings_store.py`
 
-**Description**: The default `consumption_strategy` is still `sensor` (the legacy grid-import proxy that ignores solar self-consumption and requires a hand-written template sensor). `ha_statistics` is more accurate and needs no manual sensor setup, so it should be the default. Depends on `ha_statistics` working on all platforms (see above) so the default doesn't silently fall back to `fixed`.
+**Description**: The default `consumption_strategy` is still `sensor` (the legacy grid-import proxy that ignores solar self-consumption and requires a hand-written template sensor). `ha_statistics` is more accurate and needs no manual sensor setup, so it should be the default. `ha_statistics` now works on every platform: without a load sensor it derives the load history from the five lifetime counters.
 
 **Fix**: Change `DEFAULT` / `consumption_strategy` default to `ha_statistics` in `core/bess/settings.py:183` and the settings-store defaults; update `docs/USER_GUIDE.md` (currently labels `sensor` as "(default)").
 

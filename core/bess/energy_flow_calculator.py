@@ -7,7 +7,7 @@ while separating it from sensor collection and predictions.
 
 import logging
 
-from .energy_balance import derive_load_consumption
+from .energy_balance import LOAD_BALANCE_COUNTERS, derive_load_consumption
 from .settings import BatterySettings
 
 logger = logging.getLogger(__name__)
@@ -39,16 +39,9 @@ class EnergyFlowCalculator:
         # Only the 5 core energy sensors are mapped here.
         # load_consumption, system_production, and self_consumption
         # are derived in _calculate_derived_flows().
-        sensor_key_to_flow = {
-            "lifetime_battery_charged": "battery_charged",
-            "lifetime_battery_discharged": "battery_discharged",
-            "lifetime_solar_energy": "solar_production",
-            "lifetime_import_from_grid": "import_from_grid",
-            "lifetime_export_to_grid": "export_to_grid",
-        }
         # Resolve to actual entity IDs
         resolved_mapping = {}
-        for sensor_key, flow_name in sensor_key_to_flow.items():
+        for sensor_key, flow_name in LOAD_BALANCE_COUNTERS.items():
             entity_id = self.ha_controller.resolve_sensor_for_influxdb(sensor_key)
             if entity_id:
                 resolved_mapping[entity_id] = flow_name

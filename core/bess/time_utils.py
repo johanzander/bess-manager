@@ -98,13 +98,20 @@ def expand_wall_clock_profile(profile: list[float], target_date: date) -> list[f
             f"A wall-clock day profile must have {PERIODS_PER_DAY_NORMAL} "
             f"entries, got {len(profile)}"
         )
-    expanded: list[float] = []
-    for period in range(get_period_count(target_date)):
-        start = period_start(target_date, period)
-        expanded.append(
-            profile[start.hour * PERIODS_PER_HOUR + start.minute // INTERVAL_MINUTES]
-        )
-    return expanded
+    return [
+        profile[wall_clock_quarter(target_date, period)]
+        for period in range(get_period_count(target_date))
+    ]
+
+
+def wall_clock_quarter(target_date: date, period_within_day: int) -> int:
+    """The wall-clock quarter-hour (0..95) a real period of ``target_date`` starts in.
+
+    On the fall-back day the repeated hour's periods share their quarters; on
+    the spring-forward day no period falls in the skipped hour's quarters.
+    """
+    start = period_start(target_date, period_within_day)
+    return start.hour * PERIODS_PER_HOUR + start.minute // INTERVAL_MINUTES
 
 
 def timestamp_to_period_index(dt: datetime) -> int:

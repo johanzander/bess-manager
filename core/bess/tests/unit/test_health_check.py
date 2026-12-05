@@ -5,11 +5,17 @@ skips genuinely-required-but-unmapped sensors")."""
 from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
+import pytest
+import requests
+
+from core.bess.ha_api_controller import HomeAssistantAPIController
 from core.bess.health_check import (
     determine_health_status,
     perform_health_check,
     run_system_health_checks,
 )
+from core.bess.runtime_failure_tracker import RuntimeFailureTracker
+from core.bess.settings_store import SettingsStore
 
 
 class _FakeController:
@@ -227,3 +233,105 @@ def test_power_monitoring_reports_the_monitor_when_the_guard_runs() -> None:
     )
     monitor.check_health.assert_called_once()
     assert component["status"] == "OK"
+
+
+# ── Battery Control reflects rejected control writes (#953) ──────────────────
+
+
+def _ha_controller() -> HomeAssistantAPIController:
+    store = SettingsStore()
+    store.data["sensors"] = {}
+    ctrl = HomeAssistantAPIController(
+        ha_url="http://ha.local:8123",
+        token="test-token",
+        settings_store=store,
+        service_domain="growatt_server",
+    )
+    ctrl.max_attempts = 1
+    ctrl.retry_base_delay = 0
+    ctrl.failure_tracker = RuntimeFailureTracker()
+    return ctrl
+
+
+def _post_rejects(ctrl: HomeAssistantAPIController) -> None:
+    post = MagicMock(side_effect=requests.HTTPError("500 Server Error"))
+    post.__name__ = "post"
+    ctrl.session.post = post  # type: ignore[method-assign]
+
+
+def _post_accepts(ctrl: HomeAssistantAPIController) -> None:
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.content = b""
+    resp.headers = {"content-type": "text/plain"}
+    post = MagicMock(return_value=resp)
+    post.__name__ = "post"
+    ctrl.session.post = post  # type: ignore[method-assign]
+
+
+def _battery_control(ctrl: HomeAssistantAPIController) -> dict[str, Any]:
+    """Run the real aggregator over a platform whose own probes all pass --
+    the #948 shape: every entity read worked, so Battery Control said OK."""
+    system_manager = MagicMock()
+    system_manager._controller = ctrl
+    system_manager._runtime_failure_tracker = ctrl.failure_tracker
+    system_manager._price_manager.check_health.return_value = []
+    system_manager._inverter_controller.check_health.return_value = [
+        {
+            "name": "Battery Control",
+            "description": "Controls battery charging and discharging schedule",
+            "required": True,
+            "status": "OK",
+            "checks": [{"name": "Charge Stop SOC", "status": "OK"}],
+        }
+    ]
+    system_manager.sensor_collector.check_health.return_value = []
+    system_manager._power_monitor = None
+    system_manager.home_settings.power_monitoring_enabled = False
+
+    result = run_system_health_checks(system_manager)
+    (component,) = [c for c in result["checks"] if c["name"] == "Battery Control"]
+    return dict(component)
+
+
+def test_rejected_tou_write_turns_battery_control_error_until_a_write_lands() -> None:
+    """#948/#953: HA rejected every update_time_segment for days while health
+    said OK, because Battery Control only probed entity reads."""
+    ctrl = _ha_controller()
+    _post_rejects(ctrl)
+    with pytest.raises(requests.HTTPError):
+        ctrl._service_call_with_retry("growatt_server", "update_time_segment")
+
+    component = _battery_control(ctrl)
+    assert component["status"] == "ERROR"
+    assert any(
+        c["status"] == "ERROR" and "500 Server Error" in c["error"]
+        for c in component["checks"]
+    )
+
+    _post_accepts(ctrl)
+    ctrl._service_call_with_retry("growatt_server", "update_time_segment")
+
+    assert _battery_control(ctrl)["status"] == "OK"
+
+
+def test_rejected_select_write_turns_battery_control_error() -> None:
+    """The modbus/SolaX/Solis/Huawei schedules are written through select,
+    time and button entities, which are control writes too."""
+    ctrl = _ha_controller()
+    _post_rejects(ctrl)
+    with pytest.raises(requests.HTTPError):
+        ctrl._service_call_with_retry(
+            "select", "select_option", entity_id="select.tou_mode", option="x"
+        )
+
+    assert _battery_control(ctrl)["status"] == "ERROR"
+
+
+def test_failed_price_fetch_leaves_battery_control_ok() -> None:
+    ctrl = _ha_controller()
+    _post_rejects(ctrl)
+    with pytest.raises(requests.HTTPError):
+        ctrl._service_call_with_retry("nordpool", "get_prices_for_date")
+
+    assert _battery_control(ctrl)["status"] == "OK"

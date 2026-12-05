@@ -243,6 +243,35 @@ class TestServiceCallWithRetry:
             )
             assert mock.call_args.kwargs["category"] == "battery_control"
 
+    @pytest.mark.parametrize(
+        ("domain", "service"),
+        [("select", "select_option"), ("time", "set_value"), ("button", "press")],
+    )
+    def test_entity_schedule_writes_categorized_as_battery_control(
+        self, ctrl: HomeAssistantAPIController, domain: str, service: str
+    ) -> None:
+        """#953: modbus/SolaX/Solis/Huawei schedules are written through these
+        domains; filed under 'other' they never reached Battery Control health."""
+        with patch.object(ctrl, "_paced_write", return_value=None) as mock:
+            ctrl._service_call_with_retry(domain, service, entity_id=f"{domain}.x")
+            assert mock.call_args.kwargs["category"] == "battery_control"
+
+    @pytest.mark.parametrize(
+        ("domain", "service"),
+        [
+            ("nordpool", "get_prices_for_date"),
+            ("growatt_server", "read_time_segments"),
+            ("growatt_server", "read_ac_charge_times"),
+        ],
+    )
+    def test_reads_stay_outside_control_categories(
+        self, ctrl: HomeAssistantAPIController, domain: str, service: str
+    ) -> None:
+        """A failed read must not show as a rejected control write (#953)."""
+        with patch.object(ctrl, "_api_request", return_value=None) as mock:
+            ctrl._service_call_with_retry(domain, service)
+            assert mock.call_args.kwargs["category"] == "other"
+
     @staticmethod
     def _active_failures(ctrl: HomeAssistantAPIController) -> list[RuntimeFailure]:
         assert ctrl.failure_tracker is not None

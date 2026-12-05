@@ -711,8 +711,15 @@ def _pr(number: int, **over: object) -> dict:
         # empty rollup also reads as green, which is correct: a PR with no
         # checks configured has nothing failing.
         "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}],
+        "headRefOid": "head",
+        "isCrossRepository": False,
     }
     pr.update(over)
+    # A review records the commit it was given on. Default each one to the
+    # current head, so a test reads "this verdict is current" unless it says
+    # otherwise -- a verdict on an older commit is what #956 is about.
+    for review in pr["reviews"]:
+        review.setdefault("commit", {"oid": pr["headRefOid"]})
     return pr
 
 
@@ -1752,3 +1759,191 @@ def test_open_prs_larger_than_the_argument_limit_still_run(tmp_path: Path) -> No
     review = {"state": "COMMENTED", "body": "x" * 100_000}
     result = _run(tmp_path, [], prs=[_pr(901, reviews=[review] * 20)])
     assert isinstance(result["actions"], list)
+
+
+# --- #956: a verdict covers the commit it was given on, not the PR ----------
+
+
+def test_commits_after_an_approval_need_a_fresh_review(tmp_path: Path) -> None:
+    """An APPROVED verdict covers the commit it was given on. Code pushed
+    afterwards is unreviewed, so reporting "nothing left but your merge" would
+    hand the maintainer unreviewed code as ready (#956)."""
+    pr = _pr(
+        940,
+        isDraft=False,
+        headRefOid="new",
+        reviews=[{"state": "APPROVED", "commit": {"oid": "old"}}],
+    )
+    actions = _actions_for(_run(tmp_path, [], [pr]), 940)
+    assert "request_review" in actions
+    assert "awaiting_maintainer" not in actions
+
+
+def test_commits_after_changes_requested_need_a_review_not_a_rework(
+    tmp_path: Path,
+) -> None:
+    """The author pushed fixes after CHANGES_REQUESTED. `reviewDecision` still
+    reads CHANGES_REQUESTED -- GitHub does not clear it on a push -- but what
+    the PR needs is a review of the fixes, not another rework (#956)."""
+    pr = _pr(
+        941,
+        isDraft=False,
+        headRefOid="new",
+        reviewDecision="CHANGES_REQUESTED",
+        reviews=[{"state": "CHANGES_REQUESTED", "commit": {"oid": "old"}}],
+    )
+    actions = _actions_for(_run(tmp_path, [], [pr]), 941)
+    assert "request_review" in actions
+    assert "rework_review" not in actions
+
+
+def test_a_same_repo_pr_is_reviewed_by_the_bot(tmp_path: Path) -> None:
+    pr = _pr(942, isDraft=False, reviews=[])
+    action = next(a for a in _run(tmp_path, [], [pr])["actions"] if a.get("pr") == 942)
+    assert action["action"] == "request_review"
+    assert "scripts/request-pr-review.sh 942" in action["detail"]
+
+
+def test_a_fork_pr_is_reviewed_locally(tmp_path: Path) -> None:
+    """pr-review.yml refuses fork PRs (the bot runs with repository secrets),
+    so `request-pr-review.sh` on a fork ends with nothing reviewed. A fork is
+    reviewed by a local /code-review, posted as a formal verdict so the next
+    pass can read it (#956)."""
+    pr = _pr(933, isDraft=False, isCrossRepository=True, reviews=[])
+    action = next(a for a in _run(tmp_path, [], [pr])["actions"] if a.get("pr") == 933)
+    assert action["action"] == "request_review"
+    assert "/code-review 933" in action["detail"]
+    assert "gh-agent.sh --as dev pr review 933" in action["detail"]
+    assert "request-pr-review.sh" not in action["detail"]
+
+
+def test_a_fork_with_changes_requested_waits_for_its_contributor(
+    tmp_path: Path,
+) -> None:
+    """Only the contributor can push to a fork branch, so handing a fork
+    rework to /implement-issue starts a session that cannot land anything."""
+    pr = _pr(
+        934,
+        isDraft=False,
+        isCrossRepository=True,
+        reviews=[{"state": "CHANGES_REQUESTED"}],
+    )
+    action = next(a for a in _run(tmp_path, [], [pr])["actions"] if a.get("pr") == 934)
+    assert action["action"] == "rework_review"
+    assert "contributor" in action["detail"]
+
+
+def test_three_verdicts_spend_the_automatic_review_budget(tmp_path: Path) -> None:
+    """The PO fires reviews without asking, so the spend is capped: three
+    verdicts on a PR (APPROVED or CHANGES_REQUESTED; COMMENTED is not one)
+    and the next review is the maintainer's call (#956)."""
+    spent = [
+        {"state": "CHANGES_REQUESTED", "commit": {"oid": "a"}},
+        {"state": "COMMENTED", "commit": {"oid": "b"}},
+        {"state": "APPROVED", "commit": {"oid": "b"}},
+        {"state": "APPROVED", "commit": {"oid": "c"}},
+    ]
+    pr = _pr(939, isDraft=False, headRefOid="d", reviews=spent)
+    actions = _actions_for(_run(tmp_path, [], [pr]), 939)
+    assert "escalated" in actions
+    assert "request_review" not in actions
+
+
+def test_two_verdicts_leave_one_automatic_review(tmp_path: Path) -> None:
+    reviews = [
+        {"state": "CHANGES_REQUESTED", "commit": {"oid": "a"}},
+        {"state": "COMMENTED", "commit": {"oid": "b"}},
+        {"state": "COMMENTED", "commit": {"oid": "b"}},
+        {"state": "APPROVED", "commit": {"oid": "c"}},
+    ]
+    pr = _pr(943, isDraft=False, headRefOid="d", reviews=reviews)
+    actions = _actions_for(_run(tmp_path, [], [pr]), 943)
+    assert "request_review" in actions
+    assert "escalated" not in actions
+
+
+def test_a_spent_budget_does_not_hide_a_current_approval(tmp_path: Path) -> None:
+    """The cap only stops ANOTHER review. A PR whose latest verdict covers its
+    head is finished, however many rounds it took."""
+    reviews = [
+        {"state": "CHANGES_REQUESTED", "commit": {"oid": "a"}},
+        {"state": "APPROVED", "commit": {"oid": "b"}},
+        {"state": "APPROVED"},
+    ]
+    pr = _pr(944, isDraft=False, reviews=reviews)
+    actions = _actions_for(_run(tmp_path, [], [pr]), 944)
+    assert actions == {"awaiting_maintainer"}
+
+
+def test_open_prs_are_fetched_with_their_head_and_source() -> None:
+    """The staleness and fork checks read `headRefOid` and `isCrossRepository`;
+    a live `gh pr list` that omits either would turn both off."""
+    source = SCRIPT.read_text()
+    fetch = source[source.index("prs=$(gh pr list") :]
+    fetch = fetch[: fetch.index("\nfi")]
+    assert "headRefOid" in fetch
+    assert "isCrossRepository" in fetch
+    assert "commits" in fetch
+
+
+def _commit(oid: str, headline: str) -> dict:
+    return {"oid": oid, "messageHeadline": headline}
+
+
+def test_a_merge_of_main_does_not_unreview_an_approval(tmp_path: Path) -> None:
+    """sweep-prs merges main into a BEHIND branch, and that commit changes
+    nothing a reviewer looked at -- advance-pr's push-after-approval rule
+    already says so. Treating it as new code would pay for a review of an
+    unchanged diff on every sweep."""
+    pr = _pr(
+        945,
+        isDraft=False,
+        headRefOid="m2",
+        commits=[
+            _commit("a", "fix: the thing"),
+            _commit("m1", "chore: merge main into fix/issue-945-thing"),
+            _commit("m2", "Merge remote-tracking branch 'origin/main' into fix/x"),
+        ],
+        reviews=[{"state": "APPROVED", "commit": {"oid": "a"}}],
+    )
+    assert _actions_for(_run(tmp_path, [], [pr]), 945) == {"awaiting_maintainer"}
+
+
+def test_real_code_behind_a_main_merge_is_still_unreviewed(tmp_path: Path) -> None:
+    pr = _pr(
+        946,
+        isDraft=False,
+        headRefOid="b",
+        commits=[
+            _commit("a", "fix: the thing"),
+            _commit("m", "Merge branch 'main' into fix/x"),
+            _commit("b", "fix: and another thing"),
+        ],
+        reviews=[{"state": "APPROVED", "commit": {"oid": "a"}}],
+    )
+    assert "request_review" in _actions_for(_run(tmp_path, [], [pr]), 946)
+
+
+def test_a_force_push_past_the_reviewed_commit_is_unreviewed(tmp_path: Path) -> None:
+    """A rebase removes the reviewed commit from the branch, so nothing says
+    the new history is only merges -- it is new code."""
+    pr = _pr(
+        947,
+        isDraft=False,
+        headRefOid="b2",
+        commits=[_commit("b2", "fix: rewritten")],
+        reviews=[{"state": "APPROVED", "commit": {"oid": "a"}}],
+    )
+    assert "request_review" in _actions_for(_run(tmp_path, [], [pr]), 947)
+
+
+def test_a_dismissed_review_is_not_the_last_verdict(tmp_path: Path) -> None:
+    """A DISMISSED review decides nothing. Reading it as the last verdict made
+    a current, approved PR fall through to a paid review."""
+    pr = _pr(
+        948,
+        isDraft=False,
+        reviewDecision="",
+        reviews=[{"state": "APPROVED"}, {"state": "DISMISSED"}],
+    )
+    assert _actions_for(_run(tmp_path, [], [pr]), 948) == {"awaiting_maintainer"}

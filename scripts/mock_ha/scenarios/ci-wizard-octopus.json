@@ -771,12 +771,14 @@
     {
       "entity_id": "sensor.mock_inverter_soc",
       "platform": "growatt_server",
+      "device_id": "mock_growatt_device_001",
       "config_entry_id": "mock_growatt_config_entry",
       "unique_id": "MOCK_SN-tlx_statement_of_charge"
     },
     {
       "entity_id": "switch.mock_inverter_ac_charge",
       "platform": "growatt_server",
+      "device_id": "mock_growatt_device_001",
       "config_entry_id": "mock_growatt_config_entry",
       "unique_id": "MOCK_SN-ac_charge"
     }
@@ -785,6 +787,7 @@
   "price_data": {},
   "expected_discovery": {
     "growatt_found": true,
+    "growatt_device_id": "mock_growatt_device_001",
     "solax_found": false,
     "nordpool_found": false,
     "nordpool_area": null,

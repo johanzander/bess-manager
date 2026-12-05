@@ -1,4 +1,9 @@
 fastapi
+# Upper bound, not a pin: FastAPI 0.165's built-in telemetry calls
+# opentelemetry._logs.get_logger() with positional arguments that
+# opentelemetry-api 1.46.0 no longer accepts, so every request returns 500.
+# Lift once a FastAPI release is compatible.
+opentelemetry-api<1.46
 uvicorn
 requests
 websocket-client==1.9.0

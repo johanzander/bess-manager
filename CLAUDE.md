@@ -138,7 +138,8 @@ of `analyzed`.
   - **Stage 4** — `pr-review.yml` accepts `@claude-bot` from the developer
     identity (currently `bess-agent`; being renamed to `bess-developer` — see
     `scripts/gh-agent.sh`), so `implement-issue`'s Step 11 loop can request its
-    own review.
+    own review, and so `backlog`'s Autonomous spend rule can review a non-draft
+    PR — capped at 3 verdicts per PR by `backlog-rhythm.sh`.
   - **Stage 2** — `issue-analyze.yml` accepts `@claude-bot analyze` from
     `bess-product-owner`, because `backlog`'s Autonomous spend rule authorises
     exactly that trigger and bounds it (labelled `bug`, external reporter,

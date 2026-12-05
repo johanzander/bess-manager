@@ -1,6 +1,12 @@
 # Energy Management System Improvements - Prioritized Implementation Plan
 
 
+### **Backlog rhythm: draft-side verdict checks ignore the reviewed commit**
+
+**Impact**: Low | **Effort**: Small | **Dependencies**: `scripts/backlog-rhythm.sh`
+
+**Description**: Found reviewing #956. `$is_approved` (draft `mark_ready`) and the deferred-count mirror still accept an APPROVED given on an older commit, so a draft approved and then pushed to reads as ready; #956 fixed this for non-drafts only (advance-pr's push-after-approval re-check is the current guard). Separately, `$rounds` counts every CHANGES_REQUESTED ever posted, so CR, APPROVED, CR, APPROVED, CR escalates as "3 rounds without an approval" — count only those after the last APPROVED.
+
 ### **Growatt cloud: device selection still assumes one inverter on one config entry**
 
 **Impact**: Low | **Effort**: Small | **Dependencies**: `core/bess/ha_api_controller.py`

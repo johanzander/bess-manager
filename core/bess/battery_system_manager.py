@@ -1506,7 +1506,7 @@ class BatterySystemManager:
         consumption_predictions: list[float],
         period_count: int,
         prepare_next_day: bool,
-    ) -> list[float]:
+    ) -> tuple[list[float], list[bool] | None]:
         """Compose the user's declared consumption changes onto the forecast.
 
         Args:
@@ -1519,7 +1519,9 @@ class BatterySystemManager:
         Returns:
             The composed forecast, or the input unchanged when no overlay
             entity is configured or its blocks are malformed (the latter is
-            recorded as a runtime failure).
+            recorded as a runtime failure); and the per-period discharge
+            block from ``grid_only`` blocks (#936), or None when no
+            ``grid_only`` block touches the horizon.
 
         """
         try:
@@ -1542,7 +1544,7 @@ class BatterySystemManager:
                 ),
                 error=e,
             )
-            return consumption_predictions
+            return consumption_predictions, None
         self._runtime_failure_tracker.dismiss_by_category("CONSUMPTION_OVERLAY")
 
         if not blocks:
@@ -1553,7 +1555,7 @@ class BatterySystemManager:
             self._runtime_failure_tracker.dismiss_by_category(
                 "CONSUMPTION_OVERLAY_CLAMPED"
             )
-            return consumption_predictions
+            return consumption_predictions, None
 
         first_period = (
             time_utils.get_period_count(time_utils.today()) if prepare_next_day else 0
@@ -1592,7 +1594,14 @@ class BatterySystemManager:
                 "CONSUMPTION_OVERLAY_CLAMPED"
             )
 
-        return result.values
+        if not any(result.discharge_blocked):
+            return result.values, None
+        logger.info(
+            "Planned consumption changes: battery discharge blocked in %d "
+            "grid-only period(s)",
+            sum(result.discharge_blocked),
+        )
+        return result.values, result.discharge_blocked
 
     def _power_down_export_targets(
         self, period_count: int, prepare_next_day: bool
@@ -2218,6 +2227,7 @@ class BatterySystemManager:
                     "end": b.end.isoformat(),
                     "energy_kwh": b.energy_kwh,
                     "mode": b.mode,
+                    "grid_only": b.grid_only,
                 }
                 for b in blocks
             ],
@@ -2915,7 +2925,7 @@ class BatterySystemManager:
         # block declared for tomorrow lands on tomorrow instead of today's
         # blocks being duplicated onto it.
         residual_consumption = list(consumption_predictions)
-        consumption_predictions = self._apply_consumption_overlay(
+        consumption_predictions, discharge_blocked = self._apply_consumption_overlay(
             consumption_predictions, period_count, prepare_next_day
         )
 
@@ -3030,6 +3040,7 @@ class BatterySystemManager:
             "solar_charged": solar_charged,
             "power_down_export_targets": power_down_export_targets,
             "power_down_session_import_caps": power_down_session_import_caps,
+            "discharge_blocked": discharge_blocked,
         }
 
         logger.debug(f"Optimization data prepared for period {optimization_period}")
@@ -3354,6 +3365,15 @@ class BatterySystemManager:
                 else power_down_session_import_caps[optimization_period:]
             )
 
+            # Grid-only Planned Consumption Changes (#936): built for the whole
+            # horizon by _apply_consumption_overlay, sliced like the lists above.
+            discharge_blocked = optimization_data["discharge_blocked"]
+            discharge_blocked_per_period = (
+                None
+                if discharge_blocked is None
+                else discharge_blocked[optimization_period:]
+            )
+
             # Run DP optimization with strategic intent capture - returns OptimizationResult directly
             result = optimize_battery_schedule(
                 buy_price=buy_prices,
@@ -3373,6 +3393,7 @@ class BatterySystemManager:
                 peak_shaving_import_cap_per_period=peak_shaving_import_cap_per_period,
                 min_grid_export_kwh_per_period=min_grid_export_kwh_per_period,
                 session_import_cap_kwh_per_period=session_import_cap_kwh_per_period,
+                discharge_blocked_per_period=discharge_blocked_per_period,
             )
 
             # Add timestamps to period data (algorithm is time-agnostic, operates on relative indices)

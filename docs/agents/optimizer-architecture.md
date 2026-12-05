@@ -79,7 +79,9 @@ selector can choose. Removing that test re-opens the #236 bug class.
 Per-period constraints on flows follow the same rule. `select_action` filters
 its gathered candidates against the #429 import cap, then the same fuse limit
 on export (#910, when the user opts in), then the minimum grid export (the
-Octopus Power Down pulse), each with a "constrain, don't raise" floor. Both
+Octopus Power Down pulse), each with a "constrain, don't raise" floor. A
+grid_only period (#936) withholds discharge candidates before any of them,
+the same way the AC cap shapes the candidate set. Both
 backward passes apply those masks in the same order and over every column the
 selector sees, including the SOLAR_EXPORT bypass and residual cover. The same
 test file pins that V equals the selector's constrained value. The order

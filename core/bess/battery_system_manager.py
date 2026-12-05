@@ -2343,17 +2343,18 @@ class BatterySystemManager:
     def _report_closing_quarter_error(self, day: date | None, error: Exception) -> None:
         """Surface an unexpected finalization error for one day, or the sweep.
 
-        Logged at ERROR with its traceback on every run, and put on the
-        dashboard once per calendar day for each failing day, so a dismissed
-        entry does not come back every 15 minutes.
+        Logged at ERROR with its traceback and put on the dashboard once per
+        calendar day for each failing day, so neither the log nor a dismissed
+        entry repeats it every 15 minutes; later runs that day log one line.
         """
         subject = f"the closing quarter of {day}" if day else "past days"
-        logger.error("Finalizing %s failed", subject, exc_info=error)
         key = day.isoformat() if day else "sweep"
         today = time_utils.today()
         if self._closing_quarter_errors_shown_on.get(key) == today:
+            logger.warning("Finalizing %s still fails: %s", subject, error)
             return
         self._closing_quarter_errors_shown_on[key] = today
+        logger.error("Finalizing %s failed", subject, exc_info=error)
         self._runtime_failure_tracker.record_failure(
             category="CLOSING_QUARTER_FINALIZATION",
             operation=f"Finalizing {subject} from the HA recorder",

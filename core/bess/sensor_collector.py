@@ -32,6 +32,12 @@ _RECORDER_COMMIT_MARGIN = timedelta(minutes=5)
 # than any reader looks back (closing-quarter finalization retries 3 days).
 _BATCH_CACHE_DAYS = timedelta(days=7)
 
+# A recorder fetch that failed or came back empty is not repeated for this
+# long, so a restart's backfill over an unavailable recorder sends one query
+# per day rather than one per quarter. Shorter than the 15-minute interval
+# between collections, so the next run asks again.
+_FAILED_FETCH_RETRY_AFTER = timedelta(minutes=5)
+
 
 class SensorCollector:
     """Collects sensor data from Home Assistant and calculates energy flows with strategic intent reconstruction."""
@@ -52,6 +58,7 @@ class SensorCollector:
         # Batch mode: fetch all periods in 1-2 queries instead of 176 (98% faster)
         self._batch_cache: dict[date, _Batch] = {}
         self._batch_cache_fetched_at: dict[date, datetime] = {}
+        self._batch_failed_at: dict[date, datetime] = {}
 
         # Simple cache: last known cumulative sensor readings (for current - previous = delta)
         self._last_readings: dict[str, float] | None = None
@@ -86,6 +93,7 @@ class SensorCollector:
         self.power_sensors = self._resolve_power_sensor_ids()
         self._power_batch_cache: dict[date, _Batch] = {}
         self._power_batch_cache_fetched_at: dict[date, datetime] = {}
+        self._power_batch_failed_at: dict[date, datetime] = {}
 
         # Live power-sample buffer for in-process runtime gap-fill (#387)
         self._power_sample_buffer = PowerSampleBuffer()
@@ -256,6 +264,11 @@ class SensorCollector:
                 raise RuntimeError(
                     f"No live sensor readings available for period {period}"
                 )
+            # These readings start the next quarter even if this one fails
+            # below; otherwise one failed collection after midnight would
+            # leave the rest of the day reading its starts from the recorder.
+            self._last_readings = current_readings
+            self._last_readings_day = requested_date
 
             # Get previous readings: use cache if available, otherwise query the HA recorder
             if baseline is None:
@@ -263,6 +276,11 @@ class SensorCollector:
                     f"Period {period}: First runtime collection, querying the HA recorder for previous period"
                 )
                 prev_date, prev_period = self._previous_boundary(requested_date, period)
+                if prev_date == requested_date:
+                    # A cached batch of today may predate this boundary and
+                    # hold a later reading for it, which would stretch this
+                    # quarter back over the previous one.
+                    self._discard_batch(prev_date)
                 previous_readings = self._get_period_readings(prev_period, prev_date)
                 if not previous_readings:
                     raise HistoricalDataUnavailableError(
@@ -484,8 +502,10 @@ class SensorCollector:
         for cache in (
             self._batch_cache,
             self._batch_cache_fetched_at,
+            self._batch_failed_at,
             self._power_batch_cache,
             self._power_batch_cache_fetched_at,
+            self._power_batch_failed_at,
         ):
             cache.pop(target_date, None)
 
@@ -512,6 +532,14 @@ class SensorCollector:
         return data
 
     @staticmethod
+    def _failed_recently(failed_at: dict[date, datetime], target_date: date) -> bool:
+        """Whether the last fetch of this date failed too recently to repeat."""
+        failed = failed_at.get(target_date)
+        return (
+            failed is not None and time_utils.now() - failed < _FAILED_FETCH_RETRY_AFTER
+        )
+
+    @staticmethod
     def _store_batch(
         cache: dict[date, _Batch],
         fetched_at: dict[date, datetime],
@@ -533,14 +561,16 @@ class SensorCollector:
 
         The caller reads periods from the returned dict rather than from the
         cache, which another thread may discard in between. A failed load is
-        not cached, so the next request queries the recorder again and picks
-        up data it ingested late.
+        not repeated for _FAILED_FETCH_RETRY_AFTER; after that the recorder is
+        queried again and data it ingested late is picked up.
         """
         cached = self._fresh_cached_batch(
             self._batch_cache, self._batch_cache_fetched_at, target_date
         )
         if cached is not None:
             return cached
+        if self._failed_recently(self._batch_failed_at, target_date):
+            return None
 
         logger.info(
             "Loading batch data for %s (%d sensors)",
@@ -557,6 +587,7 @@ class SensorCollector:
                 target_date.strftime("%Y-%m-%d"),
                 result.get("message", "Unknown error"),
             )
+            self._batch_failed_at[target_date] = fetch_started
             return None
         data: _Batch = result.get("data", {})
         if not data:
@@ -565,7 +596,9 @@ class SensorCollector:
                 "no history for these sensors in that range.",
                 target_date.strftime("%Y-%m-%d"),
             )
+            self._batch_failed_at[target_date] = fetch_started
             return None
+        self._batch_failed_at.pop(target_date, None)
         self._store_batch(
             self._batch_cache,
             self._batch_cache_fetched_at,
@@ -587,6 +620,8 @@ class SensorCollector:
         )
         if cached is not None:
             return cached
+        if self._failed_recently(self._power_batch_failed_at, target_date):
+            return None
 
         if not self.power_sensors:
             logger.debug("No power sensors configured, skipping power batch load")
@@ -607,11 +642,14 @@ class SensorCollector:
                 target_date.strftime("%Y-%m-%d"),
                 result.get("message", "Unknown error"),
             )
+            self._power_batch_failed_at[target_date] = fetch_started
             return None
         data: _Batch = result.get("data", {})
         if not data:
             logger.warning("Power sensor batch for %s returned no periods", target_date)
+            self._power_batch_failed_at[target_date] = fetch_started
             return None
+        self._power_batch_failed_at.pop(target_date, None)
         self._store_batch(
             self._power_batch_cache,
             self._power_batch_cache_fetched_at,

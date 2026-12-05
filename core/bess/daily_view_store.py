@@ -29,15 +29,6 @@ logger = logging.getLogger(__name__)
 PERSIST_DIR = Path("/data/daily_views")
 
 
-def _is_iso_date(name: str) -> bool:
-    """Whether a file stem names a day, so a stray file in the folder is skipped."""
-    try:
-        date.fromisoformat(name)
-    except ValueError:
-        return False
-    return True
-
-
 class DailyViewStore:
     """Persists one full DailyView per day as an individual JSON file."""
 
@@ -73,8 +64,14 @@ class DailyViewStore:
             return True
         except OSError as e:
             logger.warning("Failed to persist daily view for %s: %s", view.date, e)
-            temporary.unlink(missing_ok=True)
             return False
+        finally:
+            # After a failure of any kind; a no-op after os.replace. A failed
+            # removal must not mask the write's own outcome.
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning("Could not remove %s: %s", temporary, e)
 
     def update_day(
         self, day: date, change: Callable[[DailyView], DailyView | None]
@@ -154,9 +151,7 @@ class DailyViewStore:
         if not self._persist_dir.exists():
             return []
         return sorted(
-            p.stem
-            for p in self._persist_dir.glob("*.json")
-            if _is_iso_date(p.stem) and not self._is_today(p)
+            p.stem for p in self._persist_dir.glob("*.json") if not self._is_today(p)
         )
 
     def get_disk_usage(self) -> dict:

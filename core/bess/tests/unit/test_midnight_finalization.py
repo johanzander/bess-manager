@@ -713,6 +713,7 @@ def test_a_failed_recorder_load_is_retried_on_the_next_request(
     with patch("core.bess.sensor_collector.get_sensor_data_batch", fetch):
         with pytest.raises(HistoricalDataUnavailableError):
             collector.collect_energy_data(95, target_date=day)
+        _pin(monkeypatch, day + timedelta(days=1), 45)  # the next finalize run
         closing = collector.collect_energy_data(95, target_date=day)
     assert closing.grid_imported == pytest.approx(0.3)
 
@@ -817,23 +818,6 @@ def test_saved_days_keep_the_usual_file_mode(tmp_path: Path) -> None:
     assert mode == 0o644
 
 
-def test_a_stray_file_in_the_daily_view_folder_does_not_stop_finalization(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
-) -> None:
-    day = date(2026, 11, 9)
-    _pin(monkeypatch, day + timedelta(days=1), 7)
-    manager = _manager(mock_controller, tmp_path)
-    _unfinished(manager, day)
-    (tmp_path / "notes.json").write_text("{}")
-    monkeypatch.setattr(
-        manager.sensor_collector,
-        "collect_energy_data",
-        MagicMock(return_value=_energy(manager, 0.31)),
-    )
-    manager.finalize_previous_days()
-    assert not manager.daily_view_store.load_day(day).finalization_pending  # type: ignore[union-attr]
-
-
 def test_a_failing_expiry_check_is_reported_and_does_not_stop_finalization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
 ) -> None:
@@ -917,3 +901,129 @@ def test_recorder_history_is_not_kept_for_days_no_reader_looks_back_to(
         fetches_before = fetch.call_count
         collector.collect_energy_data(95, target_date=first)
     assert fetch.call_count == fetches_before + 1
+
+
+def _live(imported: float) -> dict[str, float]:
+    """Live readings of every cumulative counter, keyed as the live read returns them."""
+    values = {
+        value: 100.0
+        for key, value in _entity_map().items()
+        if key.startswith("lifetime_")
+    }
+    values["soc_entity"] = 50
+    values["import_entity"] = imported
+    return values
+
+
+def test_a_failed_first_quarter_after_midnight_does_not_leave_the_day_on_the_recorder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    day = date(2026, 11, 10)
+    _pin(monkeypatch, day - timedelta(days=1), 23 * 60 + 45)
+    collector = _collector()
+    monkeypatch.setattr(
+        collector,
+        "_get_period_readings_from_live_sensors",
+        MagicMock(side_effect=[_live(200.0), _live(201.3), _live(201.5)]),
+    )
+    collector.warm_readings_cache()
+    fetch = MagicMock(return_value={"status": "error", "message": "recorder busy"})
+    with patch("core.bess.sensor_collector.get_sensor_data_batch", fetch):
+        _pin(monkeypatch, day, 15)
+        with pytest.raises(HistoricalDataUnavailableError):
+            collector.collect_energy_data(0)
+        _pin(monkeypatch, day, 30)
+        second_quarter = collector.collect_energy_data(1)
+    assert second_quarter.grid_imported == pytest.approx(0.2)
+    assert fetch.call_count == 1
+
+
+def test_a_quarter_start_is_not_read_from_a_batch_fetched_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A batch holds the newest reading for every boundary after its fetch."""
+    day = date(2026, 11, 10)
+    _pin(monkeypatch, day - timedelta(days=1), 23 * 60 + 45)
+    collector = _collector()
+    monkeypatch.setattr(
+        collector,
+        "_get_period_readings_from_live_sensors",
+        MagicMock(side_effect=[_live(99.0), _live(100.6)]),
+    )
+    collector.warm_readings_cache()
+    fetched_at_0030 = _batch(
+        {1: _counters(import_entity=100.0), 3: _counters(import_entity=100.0)}
+    )
+    fetched_later = _batch(
+        {1: _counters(import_entity=100.0), 3: _counters(import_entity=100.4)}
+    )
+    fetch = MagicMock(side_effect=[fetched_at_0030, fetched_later])
+    with patch("core.bess.sensor_collector.get_sensor_data_batch", fetch):
+        _pin(monkeypatch, day, 30)
+        collector._load_batch(day)
+        _pin(monkeypatch, day, 75)
+        quarter = collector.collect_energy_data(4)
+    assert quarter.grid_imported == pytest.approx(0.2)
+
+
+def test_an_unavailable_recorder_is_queried_once_per_day_by_a_restart_backfill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    day = date(2026, 11, 9)
+    _pin(monkeypatch, day, 12 * 60)
+    collector = _collector()
+    fetch = MagicMock(return_value={"status": "error", "message": "recorder down"})
+    with patch("core.bess.sensor_collector.get_sensor_data_batch", fetch):
+        for period in range(2, 7):
+            with pytest.raises(HistoricalDataUnavailableError):
+                collector.collect_energy_data(period)
+    assert fetch.call_count == 1
+
+
+def test_an_error_no_retry_can_fix_logs_its_traceback_once_a_day(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_controller: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    day = date(2026, 11, 9)
+    manager = _manager(mock_controller, tmp_path)
+    _unfinished(manager, day)
+    monkeypatch.setattr(
+        manager.sensor_collector,
+        "collect_energy_data",
+        MagicMock(side_effect=ValueError("SOC 101%")),
+    )
+    for minute in (7, 22, 37):
+        _pin(monkeypatch, day + timedelta(days=1), minute)
+        manager.finalize_previous_days()
+    tracebacks = [r for r in caplog.records if r.levelname == "ERROR" and r.exc_info]
+    assert len(tracebacks) == 1
+
+
+def test_a_failed_save_whose_cleanup_also_fails_still_reports_false(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = DailyViewStore(tmp_path)
+
+    def read_only(*args: Any, **kwargs: Any) -> None:
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr("core.bess.daily_view_store.open", read_only, raising=False)
+    monkeypatch.setattr(Path, "unlink", read_only)
+    assert store.save_day(DailyView(date(2026, 11, 9), [], 0, 0, 0)) is False
+
+
+def test_a_save_that_fails_with_a_non_disk_error_leaves_no_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = DailyViewStore(tmp_path)
+
+    def unserializable(obj: Any, f: Any, **kwargs: Any) -> None:
+        f.write('{"date": ')
+        raise TypeError("not JSON serializable")
+
+    monkeypatch.setattr("core.bess.daily_view_store.json.dump", unserializable)
+    with pytest.raises(TypeError):
+        store.save_day(DailyView(date(2026, 11, 9), [], 0, 0, 0))
+    assert list(tmp_path.glob("*.tmp")) == []

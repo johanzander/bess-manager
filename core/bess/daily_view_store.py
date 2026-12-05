@@ -138,7 +138,7 @@ class DailyViewStore:
             return None
         try:
             return _daily_view_from_dict(data)
-        except (KeyError, ValueError) as e:
+        except (KeyError, ValueError, TypeError) as e:
             logger.warning("Could not parse daily view %s: %s", path, e)
             return None
 

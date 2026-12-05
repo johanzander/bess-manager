@@ -172,15 +172,20 @@ def get_sensor_data_batch(
         return loaded
     series, start = loaded
 
+    # Epoch seconds, converted once: periods are counted in elapsed time.
+    epoch_series = {
+        entity_id: [(ts.timestamp(), value) for ts, value in samples]
+        for entity_id, samples in series.items()
+    }
     period_data: dict[int, dict[str, float]] = {}
     period_count = time_utils.get_period_count(start.date())
     for period in range(period_count):
         period_end = time_utils.period_start(start.date(), period + 1).timestamp()
         bucket: dict[str, float] = {}
-        for entity_id, samples in series.items():
+        for entity_id, samples in epoch_series.items():
             last_value = None
             for ts, value in samples:
-                if ts.timestamp() <= period_end:
+                if ts <= period_end:
                     last_value = value
                 else:
                     break
@@ -218,15 +223,14 @@ def get_power_sensor_data_batch(
 
     # {entity_id: {period: [watt readings]}}
     readings: dict[str, dict[int, list[float]]] = {}
+    day_start = start.timestamp()
+    day_seconds = time_utils.get_period_count(start.date()) * _PERIOD_SECONDS
     for entity_id, samples in series.items():
         for ts, value in samples:
             if abs(value) > _MAX_PLAUSIBLE_WATTS:
                 continue
-            offset = ts.timestamp() - start.timestamp()
-            if (
-                offset < 0
-                or offset >= time_utils.get_period_count(start.date()) * _PERIOD_SECONDS
-            ):
+            offset = ts.timestamp() - day_start
+            if offset < 0 or offset >= day_seconds:
                 continue
             period = int(offset // _PERIOD_SECONDS)
             readings.setdefault(entity_id, {}).setdefault(period, []).append(value)

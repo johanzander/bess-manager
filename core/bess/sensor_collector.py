@@ -196,6 +196,17 @@ class SensorCollector:
         Returns:
             EnergyData for the specified period
         """
+        try:
+            return self._collect_energy_data(period, target_date)
+        except HistoricalDataUnavailableError:
+            if target_date is not None and target_date < time_utils.today():
+                # A past day's batch is kept as whole, so one that lacks what
+                # this quarter needs is dropped: the next retry asks the
+                # recorder again rather than rereading it for days.
+                self._discard_batch(target_date)
+            raise
+
+    def _collect_energy_data(self, period: int, target_date: date | None) -> EnergyData:
         if period < 0:
             raise ValueError(f"Invalid period: {period}. Must be non-negative.")
 
@@ -527,7 +538,11 @@ class SensorCollector:
         day_end = time_utils.period_start(
             target_date, time_utils.get_period_count(target_date)
         )
-        if started is None or started < day_end + _RECORDER_COMMIT_MARGIN:
+        if (
+            started is None
+            or started.timestamp()
+            < day_end.timestamp() + _RECORDER_COMMIT_MARGIN.total_seconds()
+        ):
             return None
         return data
 
@@ -535,8 +550,11 @@ class SensorCollector:
     def _failed_recently(failed_at: dict[date, datetime], target_date: date) -> bool:
         """Whether the last fetch of this date failed too recently to repeat."""
         failed = failed_at.get(target_date)
+        # In elapsed time: the clock repeats an hour on the fall-back night.
         return (
-            failed is not None and time_utils.now() - failed < _FAILED_FETCH_RETRY_AFTER
+            failed is not None
+            and time_utils.now().timestamp() - failed.timestamp()
+            < _FAILED_FETCH_RETRY_AFTER.total_seconds()
         )
 
     @staticmethod

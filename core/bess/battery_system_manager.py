@@ -183,6 +183,13 @@ def ha_statistics_quarterly_profile(
     return quarterly_profile, hours_with_data
 
 
+def _stop_retrying(view: DailyView) -> DailyView | None:
+    """Clear a saved day's pending closing quarter; None if it has none."""
+    if not view.finalization_pending:
+        return None
+    return replace(view, finalization_pending=False)
+
+
 class BatterySystemManager:
     """
     Complete replacement for the original BatterySystemManager.
@@ -331,9 +338,6 @@ class BatterySystemManager:
 
         self._runtime_failure_tracker = RuntimeFailureTracker()
         self._closing_quarter_expiry_checked_on: date | None = None
-        # Failing day (ISO date, or "sweep") -> the day it was last put on
-        # the dashboard; see _report_closing_quarter_error.
-        self._closing_quarter_errors_shown_on: dict[str, date] = {}
         # ha_statistics load history derived from the lifetime counters, cached
         # per [today-7, today) window and counter entities:
         # ((start, end, entity_ids), stats, source_stats).
@@ -1818,7 +1822,10 @@ class BatterySystemManager:
 
         Reads the past 7 days of the local_load_power sensor from Home
         Assistant's recorder and returns the 96-value weekly average profile
-        (kWh per 15-min period).
+        (kWh per wall-clock quarter-hour). The recorder counts a day's periods
+        in elapsed time, so each is mapped to the wall-clock quarter it starts
+        in: the repeated hour of a fall-back day is averaged, and the hour a
+        spring-forward day skips is averaged over the days that have it.
         """
         if self._controller is None:
             raise ValueError("load_power_7d_avg strategy requires a controller")
@@ -1833,7 +1840,7 @@ class BatterySystemManager:
             target_sensor = target_sensor[len("sensor.") :]
 
         today = time_utils.today()
-        day_profiles: list[list[float]] = []
+        day_profiles: list[list[float | None]] = []
 
         for days_back in range(1, 8):
             target_date = today - timedelta(days=days_back)
@@ -1851,16 +1858,28 @@ class BatterySystemManager:
 
             period_data = result["data"]
             sensor_key = f"sensor.{target_sensor}"
-            profile = [0.0] * 96
-            periods_found = 0
-            for period in range(96):
-                if period in period_data and sensor_key in period_data[period]:
-                    profile[period] = period_data[period][sensor_key]
-                    periods_found += 1
+            # Readings per wall-clock quarter; None marks a quarter the day
+            # does not have. A quarter it has but the recorder lacks counts as
+            # 0.0, as before.
+            quarters: list[list[float] | None] = [None] * 96
+            for period in range(time_utils.get_period_count(target_date)):
+                quarter = time_utils.wall_clock_quarter(target_date, period)
+                found = quarters[quarter]
+                if found is None:
+                    found = quarters[quarter] = []
+                if sensor_key in period_data.get(period, {}):
+                    found.append(period_data[period][sensor_key])
+            quarters_found = sum(1 for found in quarters if found)
 
-            if periods_found >= 48:  # At least half a day of data
+            if quarters_found >= 48:  # At least half a day of data
+                profile: list[float | None] = []
+                for found in quarters:
+                    if found is None:
+                        profile.append(None)
+                    else:
+                        profile.append(sum(found) / len(found) if found else 0.0)
                 day_profiles.append(profile)
-                logger.debug("Got %d periods for %s", periods_found, target_date)
+                logger.debug("Got %d quarters for %s", quarters_found, target_date)
 
         if not day_profiles:
             raise ValueError(
@@ -1868,10 +1887,11 @@ class BatterySystemManager:
                 f"for the past 7 days of sensor '{target_sensor}'"
             )
 
-        # Average across all valid days
-        avg_profile = [
-            sum(p[i] for p in day_profiles) / len(day_profiles) for i in range(96)
-        ]
+        # Average each quarter across the valid days that have it
+        avg_profile: list[float] = []
+        for quarter in range(96):
+            values = [v for p in day_profiles if (v := p[quarter]) is not None]
+            avg_profile.append(sum(values) / len(values) if values else 0.0)
 
         total_kwh = sum(avg_profile)
         logger.info(
@@ -2336,34 +2356,33 @@ class BatterySystemManager:
                 logger.warning("Closing quarter for %s remains pending: %s", day, e)
             except Exception as e:
                 # A malformed saved day or a bug: no retry fixes it, so it is
-                # reported now. Days are independent, so the newer days still
-                # run; this one stays pending.
+                # reported now and the day is no longer retried, which keeps
+                # the expiry sweep from reporting it a second time. Days are
+                # independent, so the newer days still run.
                 self._report_closing_quarter_error(day, e)
+                self.daily_view_store.update_day(day, _stop_retrying)
 
     def _report_closing_quarter_error(self, day: date | None, error: Exception) -> None:
-        """Surface an unexpected finalization error for one day, or the sweep.
+        """Surface a closing-quarter failure on the dashboard and at ERROR.
 
-        Logged at ERROR with its traceback and put on the dashboard once per
-        calendar day for each failing day, so neither the log nor a dismissed
-        entry repeats it every 15 minutes; later runs that day log one line.
+        Every such failure shares one coalesced dashboard entry whose count
+        grows, so a chronic cause (a recorder gap, a recurring bug) is one
+        entry rather than one per day; the log names each day.
         """
         subject = f"the closing quarter of {day}" if day else "past days"
-        key = day.isoformat() if day else "sweep"
-        today = time_utils.today()
-        if self._closing_quarter_errors_shown_on.get(key) == today:
-            logger.warning("Finalizing %s still fails: %s", subject, error)
-            return
-        self._closing_quarter_errors_shown_on[key] = today
         logger.error("Finalizing %s failed", subject, exc_info=error)
-        self._runtime_failure_tracker.record_failure(
+        self._record_closing_quarter_failure(error, day.isoformat() if day else "sweep")
+
+    def _record_closing_quarter_failure(self, error: Exception, day: str) -> None:
+        self._runtime_failure_tracker.record_failure_once(
             category="CLOSING_QUARTER_FINALIZATION",
-            operation=f"Finalizing {subject} from the HA recorder",
+            operation="Finalizing the last quarter of past days from the HA recorder",
             error=error,
-            context={"day": key},
+            context={"day": day},
         )
 
     def _give_up_on_expired_closing_quarters(self, today: date) -> None:
-        """Stop retrying every day whose retries ran out, and report each once.
+        """Stop retrying every day whose retries ran out, and report each.
 
         Checks every saved day older than the retry window, not just the one
         that left it today, so a day whose last retry day passed while the
@@ -2372,14 +2391,9 @@ class BatterySystemManager:
 
         Not silent degradation: such a day's totals keep the prediction for
         its closing quarter, so the user is told on the dashboard and at
-        ERROR. Reporting at expiry, once per day, keeps a persistent failure
-        from re-raising a dismissed banner every run.
+        ERROR. Reporting once, at expiry, keeps a persistent failure from
+        re-raising a dismissed banner every run.
         """
-
-        def stop_retrying(view: DailyView) -> DailyView | None:
-            if not view.finalization_pending:
-                return None
-            return replace(view, finalization_pending=False)
 
         oldest_retried = today - timedelta(days=self.CLOSING_QUARTER_RETRY_DAYS)
         for day_str in self.daily_view_store.list_available_dates():
@@ -2387,7 +2401,7 @@ class BatterySystemManager:
             if day >= oldest_retried:
                 continue
             try:
-                given_up = self.daily_view_store.update_day(day, stop_retrying)
+                given_up = self.daily_view_store.update_day(day, _stop_retrying)
             except Exception as e:
                 self._report_closing_quarter_error(day, e)
                 continue
@@ -2399,12 +2413,7 @@ class BatterySystemManager:
                 "its prediction for it"
             )
             logger.error("%s", error)
-            self._runtime_failure_tracker.record_failure(
-                category="CLOSING_QUARTER_FINALIZATION",
-                operation=f"Finalizing {day} from the HA recorder",
-                error=error,
-                context={"day": day.isoformat()},
-            )
+            self._record_closing_quarter_failure(error, day.isoformat())
 
     def _finalize_closing_quarter(self, day: date) -> None:
         """Replace one completed day's predicted closing quarter with recorder actuals.

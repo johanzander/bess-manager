@@ -3,7 +3,7 @@
 import os
 import threading
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -443,8 +443,26 @@ def test_a_day_that_fails_unexpectedly_does_not_block_newer_days(
 
     monkeypatch.setattr(manager.sensor_collector, "collect_energy_data", collect)
     manager.finalize_previous_days()
-    assert manager.daily_view_store.load_day(older).finalization_pending  # type: ignore[union-attr]
-    assert not manager.daily_view_store.load_day(newer).finalization_pending  # type: ignore[union-attr]
+    assert manager.daily_view_store.load_day(older).periods[-1].data_source == "predicted"  # type: ignore[union-attr]
+    assert manager.daily_view_store.load_day(newer).periods[-1].data_source == "actual"  # type: ignore[union-attr]
+
+
+def test_a_saved_day_of_the_wrong_shape_is_unreadable_and_blocks_no_other_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
+) -> None:
+    older, newer = date(2026, 11, 8), date(2026, 11, 9)
+    _pin(monkeypatch, newer + timedelta(days=1), 7)
+    manager = _manager(mock_controller, tmp_path)
+    (tmp_path / f"{older}.json").write_text("[]")
+    _unfinished(manager, newer)
+    monkeypatch.setattr(
+        manager.sensor_collector,
+        "collect_energy_data",
+        MagicMock(return_value=_energy(manager, 0.31)),
+    )
+    manager.finalize_previous_days()
+    assert manager.daily_view_store.load_day(older) is None
+    assert manager.daily_view_store.load_day(newer).periods[-1].data_source == "actual"  # type: ignore[union-attr]
 
 
 def _closing_failures(manager: BatterySystemManager) -> list[Any]:
@@ -517,31 +535,56 @@ def test_a_day_the_recorder_never_supplies_is_reported_once_when_its_retries_run
     assert _closing_failures(manager) == []
 
 
-def test_an_error_no_retry_can_fix_is_shown_at_once_and_once_a_day(
+def test_an_error_no_retry_can_fix_is_reported_once_and_not_retried(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
 ) -> None:
     day = date(2026, 11, 9)
     _pin(monkeypatch, day + timedelta(days=1), 7)
     manager = _manager(mock_controller, tmp_path)
     _unfinished(manager, day)
+    collect = MagicMock(side_effect=ValueError("SOC 101%"))
+    monkeypatch.setattr(manager.sensor_collector, "collect_energy_data", collect)
+    retry_days = BatterySystemManager.CLOSING_QUARTER_RETRY_DAYS
+    for days_later in range(1, retry_days + 2):
+        _run_every_quarter(manager, monkeypatch, day + timedelta(days=days_later))
+    reported = _closing_failures(manager)
+    assert len(reported) == 1 and reported[0].occurrence_count == 1
+    assert collect.call_count == 1
+    manager.dismiss_runtime_failure(reported[0].id)
+    _run_every_quarter(manager, monkeypatch, day + timedelta(days=retry_days + 2))
+    assert _closing_failures(manager) == []
+
+
+def test_a_malformed_saved_day_gives_one_entry_through_its_retry_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
+) -> None:
+    day = date(2026, 11, 9)
+    _pin(monkeypatch, day + timedelta(days=1))
+    manager = _manager(mock_controller, tmp_path)
+    _unfinished(manager, day)
+    view = manager.daily_view_store.load_day(day)
+    assert view is not None
+    manager.daily_view_store.save_day(
+        replace(view, periods=[*view.periods, view.periods[-1]])
+    )
     monkeypatch.setattr(
         manager.sensor_collector,
         "collect_energy_data",
-        MagicMock(side_effect=ValueError("malformed stored day")),
+        MagicMock(return_value=_energy(manager, 0.31)),
     )
-    manager.finalize_previous_days()
+    retry_days = BatterySystemManager.CLOSING_QUARTER_RETRY_DAYS
+    for days_later in range(1, retry_days + 2):
+        _run_every_quarter(manager, monkeypatch, day + timedelta(days=days_later))
     reported = _closing_failures(manager)
-    assert len(reported) == 1
-    manager.dismiss_runtime_failure(reported[0].id)
-    _run_every_quarter(manager, monkeypatch, day + timedelta(days=1))
-    assert _closing_failures(manager) == []
-    _pin(monkeypatch, day + timedelta(days=2), 7)
-    manager.finalize_previous_days()
-    assert len(_closing_failures(manager)) == 1
+    assert len(reported) == 1 and reported[0].occurrence_count == 1
+    assert "rows for its closing quarter" in reported[0].error_message
 
 
-def test_each_given_up_day_is_reported_under_its_own_date(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
+def test_days_given_up_on_share_one_entry_and_the_log_names_each(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_controller: Any,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     first, second = date(2026, 11, 8), date(2026, 11, 9)
     _pin(monkeypatch, second + timedelta(days=1))
@@ -558,13 +601,11 @@ def test_each_given_up_day_is_reported_under_its_own_date(
         _pin(monkeypatch, given_up + timedelta(days=retry_days + 1), 7)
         manager.finalize_previous_days()
     reported = _closing_failures(manager)
-    assert len(reported) == 2
+    assert len(reported) == 1 and reported[0].occurrence_count == 2
+    assert second.isoformat() in reported[0].error_message
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
     for failed_day in (first, second):
-        assert any(
-            failed_day.isoformat() in f.operation
-            and failed_day.isoformat() in f.error_message
-            for f in reported
-        )
+        assert any(failed_day.isoformat() in message for message in errors)
 
 
 def test_concurrent_updates_to_a_past_day_both_survive(tmp_path: Path) -> None:
@@ -718,6 +759,56 @@ def test_a_failed_recorder_load_is_retried_on_the_next_request(
     assert closing.grid_imported == pytest.approx(0.3)
 
 
+def test_a_past_day_batch_missing_a_reading_is_fetched_again_on_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    day = date(2026, 11, 9)
+    _pin(monkeypatch, day + timedelta(days=1), 30)
+    collector = _collector()
+    without_soc = _counters(import_entity=100.3)
+    del without_soc["sensor.soc_entity"]
+    fetch = MagicMock(
+        side_effect=[
+            _batch({94: _counters(), 95: without_soc}),
+            _batch({94: _counters(), 95: _counters(import_entity=100.3)}),
+        ]
+    )
+    with patch("core.bess.sensor_collector.get_sensor_data_batch", fetch):
+        with pytest.raises(HistoricalDataUnavailableError):
+            collector.collect_energy_data(95, target_date=day)
+        _pin(monkeypatch, day + timedelta(days=1), 45)  # the next finalize run
+        closing = collector.collect_energy_data(95, target_date=day)
+    assert closing.grid_imported == pytest.approx(0.3)
+
+
+def test_a_failed_load_is_retried_after_five_minutes_on_the_fall_back_night(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(time_utils, "TIMEZONE", ZoneInfo("Europe/Helsinki"))
+
+    def at_utc(hour: int, minute: int) -> None:
+        monkeypatch.setattr(
+            time_utils,
+            "datetime",
+            pinned_datetime_class(datetime(2026, 10, 25, hour, minute, tzinfo=UTC)),
+        )
+
+    at_utc(0, 50)  # 03:50 summer time; a restart backfills today's quarters
+    collector = _collector()
+    fetch = MagicMock(
+        side_effect=[
+            {"status": "error", "message": "recorder busy"},
+            _batch({3: _counters(), 4: _counters(import_entity=100.3)}),
+        ]
+    )
+    with patch("core.bess.sensor_collector.get_sensor_data_batch", fetch):
+        with pytest.raises(HistoricalDataUnavailableError):
+            collector.collect_energy_data(4)
+        at_utc(1, 0)  # ten minutes later, 03:00 again on the wall clock
+        quarter = collector.collect_energy_data(4)
+    assert quarter.grid_imported == pytest.approx(0.3)
+
+
 def test_a_gap_in_todays_history_does_not_refetch_the_day_per_period(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -840,7 +931,7 @@ def test_a_failing_expiry_check_is_reported_and_does_not_stop_finalization(
     assert len(_closing_failures(manager)) == 1
 
 
-def test_an_unexpected_error_is_on_the_dashboard_at_once_and_once_per_day(
+def test_an_unexpected_error_is_on_the_dashboard_at_once_as_one_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
 ) -> None:
     older, newer = date(2026, 11, 8), date(2026, 11, 9)
@@ -857,11 +948,8 @@ def test_an_unexpected_error_is_on_the_dashboard_at_once_and_once_per_day(
         _pin(monkeypatch, newer + timedelta(days=1), minute)
         manager.finalize_previous_days()
     reported = _closing_failures(manager)
-    assert sorted(f.context["day"] for f in reported) == [
-        older.isoformat(),
-        newer.isoformat(),
-    ]
-    assert all("bug in the finalize path" in f.error_message for f in reported)
+    assert len(reported) == 1 and reported[0].occurrence_count == 2
+    assert "bug in the finalize path" in reported[0].error_message
 
 
 def test_a_malformed_saved_day_is_reported_as_a_row_problem_not_a_disk_fault(
@@ -980,7 +1068,7 @@ def test_an_unavailable_recorder_is_queried_once_per_day_by_a_restart_backfill(
     assert fetch.call_count == 1
 
 
-def test_an_error_no_retry_can_fix_logs_its_traceback_once_a_day(
+def test_an_error_no_retry_can_fix_logs_its_traceback_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     mock_controller: Any,

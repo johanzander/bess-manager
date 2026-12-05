@@ -271,6 +271,7 @@ def _backward_pass_value(
     soe: float,
     target: float | None,
     export_cap: float | None = None,
+    discharge_blocked: bool = False,
 ) -> float:
     """One-period V at `soe` from the named backward pass, with a zero
     continuation row so the value is exactly the best reward it admits."""
@@ -286,6 +287,7 @@ def _backward_pass_value(
             initial_soe=soe,
             min_grid_export_kwh=None if target is None else [target],
             export_cap_kwh=None if export_cap is None else [export_cap],
+            discharge_blocked=[discharge_blocked],
         )
         return float(V[0, round((soe - settings.min_soe_kwh) / SOE_STEP_KWH)])
     power_row = np.concatenate(
@@ -312,6 +314,7 @@ def _backward_pass_value(
         DEFAULT_CAPABILITIES,
         min_grid_export_kwh=target,
         export_cap_kwh=export_cap,
+        discharge_blocked=discharge_blocked,
     )
     return float(values[0])
 
@@ -325,6 +328,7 @@ def _selector_value(
     soe: float,
     target: float | None,
     export_cap: float | None = None,
+    discharge_blocked: bool = False,
 ) -> float:
     """The selector's argmax value under the same zero continuation."""
     result = select_action(
@@ -341,6 +345,7 @@ def _selector_value(
             dt=DT,
             min_grid_export_kwh=None if target is None else [target],
             export_cap_kwh=None if export_cap is None else [export_cap],
+            discharge_blocked=[discharge_blocked],
         ),
         battery_settings=settings,
     )
@@ -453,4 +458,52 @@ def test_backward_passes_apply_the_selectors_export_cap_mask(
     assert backward == pytest.approx(capped, abs=1e-9), (
         f"{backward_pass} backward pass valued this state at {backward} while "
         f"the selector's best export-capped candidate is worth {capped}"
+    )
+
+
+# Exporting pays (positive sell price), so unblocked every pass discharges and
+# each case below shows the discharge block (#936) moving V.
+DISCHARGE_BLOCK_CASES: dict[str, dict[str, float]] = {
+    # A mid battery against a 0.4 kW deficit: the main grid's discharges and
+    # the residual-cover column must both go.
+    "deficit": {"home": 0.1, "solar": 0.0},
+    # A solar surplus below max: the SOLAR_EXPORT bypass is not a discharge
+    # and must survive the block, as it does in the selector.
+    "solar_surplus": {"home": 0.0, "solar": 0.4},
+}
+
+
+@pytest.mark.parametrize("backward_pass", ["grid", "pwl"])
+@pytest.mark.parametrize("case", DISCHARGE_BLOCK_CASES)
+def test_backward_passes_apply_the_selectors_discharge_block(
+    backward_pass: str, case: str
+) -> None:
+    """A backward pass that ignores the block values a discharge the replay
+    will never plan (P1). Both passes must land on the selector's blocked
+    value."""
+    settings = make_battery_settings(cycle_cost_per_kwh=0.0)
+    spec = DISCHARGE_BLOCK_CASES[case]
+    home, solar, buy, sell = spec["home"], spec["solar"], 1.5, 2.0
+    soe = settings.min_soe_kwh + 160 * SOE_STEP_KWH
+
+    blocked = _selector_value(
+        settings, home, solar, buy, sell, soe, None, discharge_blocked=True
+    )
+    unblocked = _selector_value(settings, home, solar, buy, sell, soe, None)
+    assert blocked < unblocked, "fixture no longer discriminates"
+
+    backward = _backward_pass_value(
+        backward_pass,
+        settings,
+        home,
+        solar,
+        buy,
+        sell,
+        soe,
+        None,
+        discharge_blocked=True,
+    )
+    assert backward == pytest.approx(blocked, abs=1e-9), (
+        f"{backward_pass} backward pass valued this state at {backward} while "
+        f"the selector's best non-discharging candidate is worth {blocked}"
     )

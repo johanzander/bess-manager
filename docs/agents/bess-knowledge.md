@@ -1029,7 +1029,7 @@ degraded one, which is why the feature has no cold-start step.
 The user points BESS at a template sensor (`consumption_overlay`) whose
 `blocks` attribute is a sparse list of timestamped spans:
 
-    {start, end, energy_kwh, mode}
+    {start, end, energy_kwh, mode, grid_only}
 
 `energy_kwh` is the total for the whole span, apportioned across the periods
 the span overlaps — so 15-minute, hourly and arbitrary block boundaries all
@@ -1037,6 +1037,19 @@ work, and a horizon longer than 96 periods needs no special case.  `mode` is
 `add` (the default; negative values subtract) or `set` (replace the base
 across the span).  A `set` block covering part of a period replaces only that
 fraction, so a block ending at 07:10 does not erase 07:00–07:15 wholesale.
+
+`grid_only: true` (#936, default false) says the grid carries the block's load
+and the battery must not — an EV charging under a discharge inhibit.  The load
+still enters the forecast (so the fuse cap sees it), and every period the block
+touches, even partly, is **discharge-blocked**: the optimizer offers no
+discharge candidate there, in the selector and both backward passes alike,
+and the period's intra-period discharge verdict stays closed so the write path
+never lifts the discharge ceiling (or releases the VPP IDLE hold) inside it.
+Charging stays allowed — the inhibit does not stop it, and the fuse cap
+already limits it against the declared load.  Without the flag the optimizer
+planned discharge (or pre-charged) for hours the inhibit then refused, and
+re-planned the same mistake every period.  A non-boolean `grid_only`, or one
+on a negative-energy block, is rejected like any other malformed block.
 
 **Where it applies, and why that matters**
 (`battery_system_manager.py::_apply_consumption_overlay`): in

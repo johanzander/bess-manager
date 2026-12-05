@@ -685,6 +685,7 @@ class PeriodInputs:
     min_grid_export_kwh: list[float] | None = None
     capabilities: PlatformCapabilities = DEFAULT_CAPABILITIES
     sell_price_floored: list[bool] | None = None
+    discharge_blocked: list[bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -746,6 +747,13 @@ def select_action(
     `period_inputs.min_grid_export_kwh` is the period's minimum grid export
     (the Octopus Power Down export pulse), filtered with the same "constrain,
     don't raise" floor, after both fuse caps -- see the comment at the filter.
+
+    `period_inputs.discharge_blocked[t]` withholds every discharge candidate
+    (#936): a grid_only Planned Consumption Changes block, whose load the grid
+    carries while a discharge inhibit holds the battery. It shapes the
+    candidate set itself, like the AC cap, so the flow filters above measure
+    their floors over what the period can actually do. IDLE, the SOLAR_EXPORT
+    bypass and STORE stay -- the inhibit stops none of them.
     """
     period_max_charge = (
         period_inputs.max_charge_power_per_period[t]
@@ -844,16 +852,21 @@ def select_action(
         consider(0.0, forced_next_soe=soe)
 
     # Discharge -- exact breakpoint enumeration (Finding 1/2/3/5).
-    for p in _discharge_candidates(
-        soe,
-        battery_settings,
-        dt,
-        home,
-        solar,
-        capabilities=period_inputs.capabilities,
-        ac_cap_kwh=ac_cap_kwh,
-    ):
-        consider(-p)
+    discharge_blocked = (
+        period_inputs.discharge_blocked is not None
+        and period_inputs.discharge_blocked[t]
+    )
+    if not discharge_blocked:
+        for p in _discharge_candidates(
+            soe,
+            battery_settings,
+            dt,
+            home,
+            solar,
+            capabilities=period_inputs.capabilities,
+            ac_cap_kwh=ac_cap_kwh,
+        ):
+            consider(-p)
 
     # Charge (STORE) -- Finding 4: no grid search needed on this side at
     # all, a single representative candidate fully covers it.

@@ -9,7 +9,7 @@ a DEBUG comparison when the counter already had a real nonzero delta.
 """
 
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from unittest.mock import MagicMock, patch
 
 from core.bess.sensor_collector import SensorCollector
@@ -57,6 +57,8 @@ def _make_runtime_collector():
         "export_entity": 10.0,
         "soc_entity": 45.0,
     }
+    # Read earlier on the day the test collects.
+    collector._last_readings_day = date(2026, 7, 25)
     return collector
 
 

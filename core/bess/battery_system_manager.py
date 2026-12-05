@@ -4976,7 +4976,9 @@ class BatterySystemManager:
             [anchor]
             if anchor is not None
             else available_periods(self.daily_view_store, period=period)
-            or [time_utils.today() - timedelta(days=7)]
+            # No completed period saved yet: the one before the current week
+            # or month, which then reports that it has no observations.
+            or [period_days(time_utils.today(), period)[0] - timedelta(days=1)]
         )
         first: PerformanceAnalysis | None = None
         for candidate in candidates:
@@ -5012,17 +5014,30 @@ class BatterySystemManager:
             ),
         )
         with self._performance_cache_lock:
-            if key not in self._performance_cache:
+            analysis = self._performance_cache.pop(key, None)
+            if analysis is None:
                 if len(self._performance_cache) >= self.PERFORMANCE_CACHE_SIZE:
+                    # Least recently used first: every hit re-inserts its key.
                     self._performance_cache.pop(next(iter(self._performance_cache)))
-                self._performance_cache[key] = analyze_period(
+                analysis = analyze_period(
                     self.daily_view_store,
                     anchor,
                     model,
                     period=period,
                     battery_history_source=source,
                 )
-            return self._performance_cache[key]
+            self._performance_cache[key] = analysis
+        # The periods a user can pick change with every saved day, which the
+        # key of an older period does not see.
+        return replace(
+            analysis,
+            available_periods=[
+                d.isoformat()
+                for d in available_periods(
+                    self.daily_view_store, include_current=True, period=period
+                )
+            ],
+        )
 
     def get_current_daily_view(self, current_period: int | None = None) -> DailyView:
         """Get daily view for specified or current period.

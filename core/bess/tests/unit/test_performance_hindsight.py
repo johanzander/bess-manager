@@ -633,3 +633,49 @@ def test_usable_capacity_is_calibrated_from_one_way_battery_runs() -> None:
     assert result.capacity_kwh == pytest.approx(true_capacity, rel=0.01)
     assert result.charge == pytest.approx(true_efficiency, abs=0.002)
     assert result.discharge == pytest.approx(true_efficiency, abs=0.002)
+
+
+@pytest.mark.slow
+def test_a_trailing_gap_keeps_the_target_at_the_last_observed_quarter(
+    tmp_path: Path,
+) -> None:
+    """The next day's opening is only the closing level of a period that ends observed."""
+    store = DailyViewStore(tmp_path)
+    model = synthetic_week(store)
+    last_day = WEEK + timedelta(days=6)
+    view = store.load_day(last_day)
+    assert view is not None
+    del view.periods[90:]
+    store.save_day(view)
+    following = WEEK + timedelta(days=7)
+    opening = PeriodData(
+        0,
+        EnergyData(0, 0.2, 0, 0, 0.2, 0, 1.5, 1.5),
+        time_utils.period_start(following, 0),
+        "actual",
+        EconomicData.from_energy_data(
+            EnergyData(0, 0.2, 0, 0, 0.2, 0, 1.5, 1.5), 0.3, 0.08
+        ),
+    )
+    store.save_day(DailyView(following, [opening], 0, 1, 0))
+    result = analyze_period(store, WEEK, model, today=following + timedelta(days=1))
+    c = result.comparison
+    assert c is not None
+    assert c.terminal_evidence == "last observed quarter closing battery energy"
+    assert c.terminal_timestamp == time_utils.period_start(last_day, 90).isoformat()
+    assert c.terminal_energy_kwh == pytest.approx(0)
+
+
+def test_a_quarter_stored_twice_is_excluded_as_a_duplicate_not_missing(
+    tmp_path: Path,
+) -> None:
+    store = DailyViewStore(tmp_path)
+    model = synthetic_week(store)
+    view = store.load_day(date(2026, 9, 9))
+    assert view is not None
+    view.periods.insert(31, view.periods[30])
+    store.save_day(view)
+    result = analyze_period(store, WEEK, model, today=date(2026, 9, 10))
+    assert [
+        (e.date, e.period, e.reason) for e in result.coverage.excluded_intervals
+    ] == [("2026-09-09", 30, "duplicate quarter records")]

@@ -1,0 +1,63 @@
+name: Docs site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "!docs/agents/**"
+      - "!docs/superpowers/**"
+      - "assets/**"
+      - "mkdocs.yml"
+      - ".github/workflows/docs.yml"
+  # PRs build the site (strict) so a broken link or nav entry fails review,
+  # but never deploy.
+  pull_request:
+    paths:
+      - "docs/**"
+      - "!docs/agents/**"
+      - "!docs/superpowers/**"
+      - "assets/**"
+      - "mkdocs.yml"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    # Only the main repo publishes the site — not the beta mirror or forks.
+    if: github.repository == 'johanzander/bess-manager'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "mkdocs-material==9.*"
+      # Screenshots live in the repo-root assets/ (used by README); copy them
+      # into the docs tree for the build instead of duplicating them in git.
+      - run: cp -r assets docs/assets
+      # --strict turns broken links and missing nav files into build failures.
+      - run: mkdocs build --strict
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

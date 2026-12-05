@@ -91,6 +91,7 @@ def _api_stub(scenario: dict):
 
 _INTEGRATION_KEYS = (
     "growatt_found",
+    "growatt_device_id",
     "solax_found",
     "solis_found",
     "solax_has_growatt_tou",
@@ -295,3 +296,72 @@ def test_huawei_discover_integrations_end_to_end(monkeypatch):
 
     assert result["huawei_found"] is True
     assert "huawei_solar_luna2000" in result["detected_inverter_platforms"]
+
+
+# ---------------------------------------------------------------------------
+# Growatt cloud device selection edge cases (#948)
+#
+# The scenario files above pin the realistic case: a plant "Total" device
+# listed before the inverter on the same growatt_server config entry. These
+# cover the two shapes no scenario holds.
+# ---------------------------------------------------------------------------
+
+_GROWATT_ENTRY = {
+    "entry_id": "entry-growatt",
+    "domain": "growatt_server",
+    "state": "loaded",
+}
+
+
+def _growatt_device(device_id: str) -> dict:
+    return {"id": device_id, "config_entries": ["entry-growatt"]}
+
+
+def _growatt_entity(device_id: str, unique_id: str) -> dict:
+    return {
+        "entity_id": f"sensor.{unique_id.replace('-', '_').lower()}",
+        "platform": "growatt_server",
+        "config_entry_id": "entry-growatt",
+        "device_id": device_id,
+        "unique_id": unique_id,
+    }
+
+
+def _growatt_metadata(
+    monkeypatch: pytest.MonkeyPatch, devices: list[dict], registry: list[dict]
+) -> dict:
+    ctrl = HomeAssistantAPIController.__new__(HomeAssistantAPIController)
+    monkeypatch.setattr(ctrl, "_ws_query", lambda commands: [[_GROWATT_ENTRY], devices])
+    return ctrl.discover_ha_metadata(entity_registry=registry)
+
+
+def test_growatt_plant_device_only_yields_no_device_id(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A config entry whose only device is the plant is never used for TOU."""
+    metadata = _growatt_metadata(
+        monkeypatch,
+        [_growatt_device("plant")],
+        [_growatt_entity("plant", "2533412-total_energy_today")],
+    )
+
+    assert metadata["growatt_device_id"] is None
+    assert "owns inverter sensors" in caplog.text
+
+
+def test_growatt_multiple_inverters_picks_first_and_warns(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Several inverters on one entry: first is used, and the choice is logged."""
+    metadata = _growatt_metadata(
+        monkeypatch,
+        [_growatt_device("plant"), _growatt_device("inv-a"), _growatt_device("inv-b")],
+        [
+            _growatt_entity("plant", "2533412-total_energy_today"),
+            _growatt_entity("inv-a", "AAA111-tlx_statement_of_charge"),
+            _growatt_entity("inv-b", "BBB222-tlx_statement_of_charge"),
+        ],
+    )
+
+    assert metadata["growatt_device_id"] == "inv-a"
+    assert "2 inverter devices" in caplog.text

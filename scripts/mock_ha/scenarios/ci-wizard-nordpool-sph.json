@@ -139,6 +139,14 @@
   ],
   "devices": [
     {
+      "id": "mock_growatt_plant_001",
+      "name": "Home Total",
+      "manufacturer": "Growatt",
+      "model": null,
+      "config_entries": ["mock_growatt_config_entry"],
+      "identifiers": [["growatt_server", "1234567"]]
+    },
+    {
       "id": "mock_growatt_device_002",
       "name": "XYZ9876543",
       "manufacturer": "Growatt",
@@ -157,74 +165,93 @@
   },
   "entity_registry": [
     {
+      "entity_id": "sensor.home_total_energy_today",
+      "platform": "growatt_server",
+      "device_id": "mock_growatt_plant_001",
+      "config_entry_id": "mock_growatt_config_entry",
+      "unique_id": "1234567-total_energy_today"
+    },
+    {
       "entity_id": "sensor.xyz9876543_state_of_charge",
       "platform": "growatt_server",
+      "device_id": "mock_growatt_device_002",
       "config_entry_id": "mock_growatt_config_entry",
       "unique_id": "xyz9876543-mix_statement_of_charge"
     },
     {
       "entity_id": "sensor.xyz9876543_battery_charging",
       "platform": "growatt_server",
+      "device_id": "mock_growatt_device_002",
       "config_entry_id": "mock_growatt_config_entry",
       "unique_id": "xyz9876543-mix_battery_charge"
     },
     {
       "entity_id": "sensor.xyz9876543_battery_discharging_w",
       "platform": "growatt_server",
+      "device_id": "mock_growatt_device_002",
       "config_entry_id": "mock_growatt_config_entry",
       "unique_id": "xyz9876543-mix_battery_discharge_w"
     },
     {
       "entity_id": "sensor.xyz9876543_import_from_grid",
       "platform": "growatt_server",
+      "device_id": "mock_growatt_device_002",
       "config_entry_id": "mock_growatt_config_entry",
       "unique_id": "xyz9876543-mix_import_from_grid"
     },
     {
       "entity_id": "sensor.xyz9876543_export_to_grid",
       "platform": "growatt_server",
+      "device_id": "mock_growatt_device_002",
       "config_entry_id": "mock_growatt_config_entry",
       "unique_id": "xyz9876543-mix_export_to_grid"
     },
     {
       "entity_id": "sensor.xyz9876543_all_pv_wattage",
       "platform": "growatt_server",
+      "device_id": "mock_growatt_device_002",
       "config_entry_id": "mock_growatt_config_entry",
       "unique_id": "xyz9876543-mix_wattage_pv_all"
     },
     {
       "entity_id": "sensor.xyz9876543_lifetime_battery_charged",
       "platform": "growatt_server",
+      "device_id": "mock_growatt_device_002",
       "config_entry_id": "mock_growatt_config_entry",
       "unique_id": "xyz9876543-mix_battery_charge_lifetime"
     },
     {
       "entity_id": "sensor.xyz9876543_lifetime_battery_discharged",
       "platform": "growatt_server",
+      "device_id": "mock_growatt_device_002",
       "config_entry_id": "mock_growatt_config_entry",
       "unique_id": "xyz9876543-mix_battery_discharge_lifetime"
     },
     {
       "entity_id": "sensor.xyz9876543_lifetime_solar_energy",
       "platform": "growatt_server",
+      "device_id": "mock_growatt_device_002",
       "config_entry_id": "mock_growatt_config_entry",
       "unique_id": "xyz9876543-mix_solar_generation_lifetime"
     },
     {
       "entity_id": "sensor.xyz9876543_lifetime_export_to_grid",
       "platform": "growatt_server",
+      "device_id": "mock_growatt_device_002",
       "config_entry_id": "mock_growatt_config_entry",
       "unique_id": "xyz9876543-mix_export_to_grid_lifetime"
     },
     {
       "entity_id": "sensor.xyz9876543_lifetime_import_from_grid",
       "platform": "growatt_server",
+      "device_id": "mock_growatt_device_002",
       "config_entry_id": "mock_growatt_config_entry",
       "unique_id": "xyz9876543-mix_import_from_grid_total"
     },
     {
       "entity_id": "sensor.xyz9876543_lifetime_load_consumption",
       "platform": "growatt_server",
+      "device_id": "mock_growatt_device_002",
       "config_entry_id": "mock_growatt_config_entry",
       "unique_id": "xyz9876543-mix_load_consumption_lifetime"
     },
@@ -256,6 +283,7 @@
   },
   "expected_discovery": {
     "growatt_found": true,
+    "growatt_device_id": "mock_growatt_device_002",
     "solax_found": false,
     "nordpool_found": true,
     "nordpool_area": null,

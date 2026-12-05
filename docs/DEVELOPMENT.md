@@ -1,14 +1,27 @@
 # BESS Manager Development Guide
 
-This guide helps you set up a development environment for the BESS Battery Manager add-on.
+This guide helps you set up a development environment for the BESS Manager add-on.
 
 ## Documentation
 
 - **[SOFTWARE_DESIGN.md](SOFTWARE_DESIGN.md)** — Architecture, components, and data flow
 - **[INSTALLATION.md](INSTALLATION.md)** — Add-on installation and sensor configuration
 - **[USER_GUIDE.md](USER_GUIDE.md)** — Dashboard and interface guide
-- **[CLAUDE.md](../CLAUDE.md)** — Coding guidelines and architecture conventions for Claude Code
-- **[TODO.md](../TODO.md)** — Prioritized improvements and known issues
+- **[CLAUDE.md](https://github.com/johanzander/bess-manager/blob/main/CLAUDE.md)** — Coding guidelines and architecture conventions for Claude Code
+- **[TODO.md](https://github.com/johanzander/bess-manager/blob/main/TODO.md)** — Prioritized improvements and known issues
+
+### Previewing the docs site
+
+The guides are published as a MkDocs Material site by `.github/workflows/docs.yml`.
+Screenshots live in the repo-root `assets/` folder and are copied into `docs/` at
+build time (`docs/assets/` is gitignored), so copy them before a local preview:
+
+```bash
+pip install "mkdocs-material==9.*"
+cp -r assets docs/assets
+mkdocs serve            # http://127.0.0.1:8000
+mkdocs build --strict   # same check CI runs on PRs that touch the docs
+```
 
 ## Development Environment Setup
 
@@ -29,7 +42,8 @@ When running HomeAssistant locally (e.g., on `localhost:8123`):
 
 - Set `HA_URL=http://localhost:8123` in `.env`
 
-- No token is required when running both services locally
+- Set `HA_TOKEN` to a long-lived access token — Home Assistant's REST API
+  requires one even on localhost
 
 - Useful for rapid development and testing
 
@@ -50,7 +64,7 @@ Example `.env` configuration:
 # Local development
 
 HA_URL=http://localhost:8123
-HA_TOKEN=  # Not needed for local development
+HA_TOKEN=your_long_lived_access_token_here
 
 # OR Production environment
 
@@ -177,11 +191,11 @@ python3 -m venv .venv && .venv/bin/pip install -r backend/requirements.txt -r re
 ### Testing
 
 ```bash
-# Fast tests only (recommended during development, ~3s)
-.venv/bin/pytest -m "not slow"
+# Fast tests in parallel (recommended during development, ~2min)
+.venv/bin/pytest -m "not slow" -n auto
 
-# Algorithm/integration tests (full optimizer, ~30min)
-.venv/bin/pytest -m slow
+# Algorithm/integration tests in parallel (full optimizer, ~3min)
+.venv/bin/pytest -m slow -n auto
 
 # Run all tests
 .venv/bin/pytest
@@ -220,7 +234,7 @@ This is a strong correctness tool: it already caught the solar-export
 over-crediting bug (savings inflated ~8–16% on sunny days, fixed in 9.6.0) and a
 discharge-pacing limitation — both invisible to plan-only tests. If you change
 the optimizer or inverter control, verify `R == P` still holds. Deep reference:
-[`docs/agents/simulator.md`](agents/simulator.md).
+[`docs/agents/simulator.md`](https://github.com/johanzander/bess-manager/blob/main/docs/agents/simulator.md).
 
 ### E2E Tests (Playwright)
 
@@ -294,15 +308,25 @@ CI runs on every PR (`.github/workflows/ci.yml`):
 
 | Job | Trigger | What it runs |
 |-----|---------|-------------|
-| **Fast tests** | `backend/` or `core/` changed | `pytest -m "not slow"` (~3s, 333 tests) |
-| **Algorithm tests** | `core/bess/` changed | `pytest -m slow` (~30min, 116 tests) |
+| **Fast tests** | `backend/` or `core/` changed | `pytest -m "not slow" -n auto` |
+| **Algorithm tests** | `core/bess/` changed | `pytest -m slow -n auto` |
 | **Frontend checks** | `frontend/` changed | `npm test` + type-check + lint |
-| **E2E tests** | backend/frontend/e2e/docker changed | Playwright against docker-compose mock HA (2 phases: smoke + wizard) |
-| **Code quality** | Always | Black + Ruff formatting/linting |
+| **E2E tests** | backend/frontend/e2e/docker changed | Playwright against docker-compose mock HA |
+| **Code quality** | Always | Black + Ruff, plus mypy on changed files (ratchet) |
 | **Docker build & boot** | backend/frontend/Dockerfile changed | Production image boots and responds |
+| **Merge gate** | Always | Aggregates the jobs above — the single required check |
 
-The quality gate script (`scripts/quality-check.sh`) runs fast tests + linting
-and is used by the automated issue-fix bot.
+A separate workflow, `.github/workflows/pr-linkage.yml`, fails a PR whose body
+links no issue (#828). Use one of:
+
+- `Resolves-on-release #<issue>` — the PR fixes the issue; it stays open until
+  the fix ships in a stable release
+- `Refs #<issue>` — related or partial work (also `Part of` / `Tracks`)
+- `Closes #<issue>` — graduation PRs only; it closes the issue on merge
+- `No issue: <reason>` — chores, docs and CI changes with no issue
+
+The quality gate script (`scripts/quality-check.sh`) runs the same checks
+locally — fast tests, formatting, linting and the mypy ratchet.
 
 ### Code Quality
 
@@ -388,7 +412,7 @@ Normal users should install from the GitHub repository — see [INSTALLATION.md]
 
 3. Install the local add-on:
    - Settings → Add-ons → Reload
-   - Find "BESS Battery Manager" under Local add-ons
+   - Find "BESS Manager" under Local add-ons
    - Click "Install"
 
 ## Mock HA Development Environment
@@ -428,6 +452,7 @@ mock-ha container (FastAPI)
   → GET  /api/states/{entity_id}      → sensor state from scenario JSON
   → POST /api/services/{domain}/{svc} → record call, return canned response
   → GET  /mock/service_log            → inspect what was written to inverter
+  → POST /mock/hang_writes {"seconds": N} → writes wait N s (stalled inverter cloud)
 ```
 
 The mock server loads a scenario JSON at startup. BESS reads sensors and writes
@@ -499,45 +524,38 @@ The debug log includes:
 
 ## Automated Agent Workflow
 
-GitHub issues are handled by a three-stage automated pipeline. See
-`docs/agents/workflow.md` for the full process description.
+GitHub issues flow through a gated, staged pipeline. Each stage is its own
+workflow running `anthropics/claude-code-action`; `CLAUDE.md` holds the
+authoritative description, and `docs/agents/workflow.md` the PR and release
+process.
 
-### Stage 1 — Triage (automatic on every new issue)
+| Stage | Trigger | Workflow | What it does |
+|-------|---------|----------|--------------|
+| 1. Triage | Issue opened/edited (automatic) | `issue-triage.yml` | Classifies and labels; asks for a debug log when one is missing |
+| 2. Analyze | `@claude-bot analyze` | `issue-analyze.yml` | Root-cause diagnosis via the `bess-analyst` sub-agent; no code changes |
+| 3. Fix | `@claude-bot fix` | `issue-fix.yml` | Runs the `implement-issue` skill per the Stage 2 plan and opens a draft PR |
+| 4. Review | `@claude-bot` on a PR | `pr-review.yml` | Reviews the diff against the rules and checklist |
+| 5. Integrate | `@claude-bot integrate` | `issue-integrate.yml` | Drives a new inverter or price provider through the experimental→stable lifecycle |
 
-`.github/workflows/issue-triage.yml` fires when an issue is opened. It
-classifies the issue (bug / feature / question) and applies labels. For bugs
-without debug info it posts instructions for getting a BESS debug export. For
-bugs with debug info it posts an initial root-cause analysis immediately.
+Stages 2–5 are triggered by hand because they cost real money.
 
-When a user replies with a debug log on a `needs-debug-log` issue, the workflow
-fires again automatically and runs deeper analysis.
-
-### Stage 2 — Fix (triggered by `@claude-bot`)
-
-Commenting `@claude-bot fix this` on an issue triggers
-`.github/workflows/claude-bot.yml`, which runs `scripts/issue_fixer.py`. The
-bot explores the codebase, implements a fix, runs `pytest`, and opens a draft
-PR. It will attempt to fix test failures before opening the PR.
-
-### Stage 3 — Review (triggered by `@claude-bot` on a PR)
-
-Commenting `@claude-bot` on a PR triggers `scripts/pr_reviewer.py`, which
-reviews the diff against `docs/agents/rules.md` and `docs/agents/architecture.md`
-and posts a review comment.
-
-**Human gate**: Draft PRs are never merged automatically. You approve and merge.
+**Human gate**: PRs are always opened as drafts and no agent ever merges one.
+You approve and merge.
 
 ### Agent Documentation
 
-The `docs/agents/` directory contains focused files loaded into agent system prompts:
+`docs/agents/` holds the focused files agents load; the index in `CLAUDE.md`
+says when to read each. The core set:
 
 | File | Purpose |
 |------|---------|
 | `rules.md` | Hard constraints (loaded by every agent) |
-| `architecture.md` | Component map and key files (agent summary) |
+| `architecture.md` | Component map and key files |
+| `optimizer-architecture.md` | Normative design of the optimizer core |
 | `patterns.md` | Code patterns with good/bad examples |
 | `testing.md` | Test philosophy and mock HA bug reproduction |
 | `workflow.md` | PR/release process and label conventions |
+| `bess-knowledge.md` | Domain knowledge: savings, optimizer decisions, schedule logic |
 
 ### Testing Philosophy
 

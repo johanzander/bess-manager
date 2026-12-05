@@ -418,7 +418,8 @@ class BESSController:
         # Closing-quarter finalization (every 15 minutes, offset from the
         # quarterly schedule update and the price refresh). Kept out of
         # update_battery_schedule so a recorder problem here can never cost
-        # a quarter of battery control.
+        # a quarter of battery control. Its first run, at 00:07, is after the
+        # recorder has committed the previous day's last readings.
         self.scheduler.add_job(
             self.system.finalize_previous_days,
             CronTrigger(minute="7,22,37,52"),

@@ -29,6 +29,11 @@ from .dp_battery_algorithm import (
     print_optimization_results,
 )
 from .dp_schedule import DPSchedule
+from .energy_balance import (
+    LOAD_BALANCE_COUNTERS,
+    derive_load_consumption_stats,
+    statistic_start,
+)
 from .entsoe_source import EntsoeSource
 from .exceptions import (
     ConsumptionOverlayError,
@@ -115,6 +120,13 @@ _POWER_DOWN_OCTOPOINTS_CHECK_INTERVAL = timedelta(hours=1)
 # days of a session, not weeks, so this comfortably covers the lag while
 # keeping the per-check disk cost bounded regardless of install age.
 _POWER_DOWN_OCTOPOINTS_LOOKBACK_DAYS = 14
+# Stands in for a recorder statistic_id when the ha_statistics load history is
+# derived from the lifetime counters, so logs and the debug export say so.
+DERIVED_LOAD_STATISTIC_ID = "derived:lifetime_energy_balance"
+
+# Hours of the day that must carry data for the ha_statistics profile to be
+# used; fewer, and the forecast falls back to the fixed profile.
+HA_STATISTICS_MIN_HOURS = 12
 
 
 def ha_statistics_quarterly_profile(
@@ -332,6 +344,21 @@ class BatterySystemManager:
         self._performance_cache_lock = threading.Lock()
 
         self._runtime_failure_tracker = RuntimeFailureTracker()
+        self._closing_quarter_expiry_checked_on: date | None = None
+        # Failing day (ISO date, or "sweep") -> the day it was last put on
+        # the dashboard; see _report_closing_quarter_error.
+        self._closing_quarter_errors_shown_on: dict[str, date] = {}
+        # ha_statistics load history derived from the lifetime counters, cached
+        # per [today-7, today) window and counter entities:
+        # ((start, end, entity_ids), stats, source_stats).
+        self._derived_load_history: (
+            tuple[
+                tuple[datetime, datetime, tuple[str, ...]],
+                list[dict],
+                dict[str, list[dict]],
+            ]
+            | None
+        ) = None
         self._health_recovery_tracker = HealthRecoveryTracker()
         self._health_failing_since: dict[str, datetime] = {}
         self._sustained_health_failures: set[str] = set()
@@ -400,8 +427,8 @@ class BatterySystemManager:
     VALID_CONTROL_MODES: ClassVar[set[str]] = {"tou", "vpp"}
 
     # A day whose closing quarter the recorder still cannot supply after this
-    # many days is left as recorded: the recorder has most likely purged it,
-    # and every retry re-reads the day's file.
+    # many days is reported once and left as recorded: the recorder has most
+    # likely purged it, and every retry re-reads the day's file.
     CLOSING_QUARTER_RETRY_DAYS: ClassVar[int] = 3
 
     # Performance analyses are CPU-heavy and their inputs rarely change.
@@ -1773,8 +1800,6 @@ class BatterySystemManager:
         if strategy == "ha_statistics":
             # Data-insufficiency or missing-sensor errors are handled the same
             # way: fall back to fixed until the situation resolves.
-            # TODO: derive load from solar+import-export so this works on all
-            # platforms (see TODO.md "ha_statistics on all platforms").
             try:
                 result = self._get_ha_statistics_forecast()
                 self._runtime_failure_tracker.dismiss_by_category(
@@ -1921,7 +1946,180 @@ class BatterySystemManager:
 
         return statistic_id, stats
 
-    def _fetch_ha_statistics_raw(self) -> tuple[str, list[dict]]:
+    def _fetch_load_consumption_stats(
+        self, start_dt: datetime, end_dt: datetime
+    ) -> tuple[str, list[dict], dict[str, list[dict]]]:
+        """Fetch hourly house-load 'change' statistics for [start_dt, end_dt).
+
+        Reads the mapped ``lifetime_load_consumption`` sensor when it has
+        history for at least ``HA_STATISTICS_MIN_HOURS`` hours of the day.
+        Otherwise — unmapped, or mapped with too little history (newly mapped,
+        or misconfigured; the latter is reported on the dashboard) —
+        derives the history from the five lifetime counters every platform
+        maps (``LOAD_BALANCE_COUNTERS``), whose recorder history already
+        exists. That matches ``get_load_consumption_lifetime``, which derives
+        when the sensor is absent or unreadable.
+
+        The derived history is cached per window and counter entities: the
+        window is [today-7, today), fixed for the whole day, and the
+        side-by-side comparison fetches it on every prediction run even for
+        users on another strategy. A window missing its last hour (fetched
+        before HA compiled it) is not cached.
+
+        Returns:
+            (statistic_id, stats, source_stats) — statistic_id is the load
+            sensor's, or ``DERIVED_LOAD_STATISTIC_ID`` for the derived
+            history. source_stats maps each counter's recorder statistic_id
+            to its raw entries when derived ({} when read from the sensor),
+            so a debug export can let a replay derive the history again.
+
+        Raises:
+            HAStatisticsUnavailableError: no load sensor history and a counter
+                is unmapped, or a counter has no statistics in the window.
+        """
+        controller = self.controller
+        load_sensor_problem = ""
+        if controller.is_sensor_configured("lifetime_load_consumption"):
+            target_sensor, _ = controller._resolve_entity_id(
+                "lifetime_load_consumption"
+            )
+            statistic_id, stats = self._fetch_recorder_change_stats(
+                target_sensor, start_dt, end_dt
+            )
+            _, hours_with_data = ha_statistics_quarterly_profile(
+                stats, time_utils.TIMEZONE
+            )
+            if hours_with_data >= HA_STATISTICS_MIN_HOURS:
+                self._runtime_failure_tracker.dismiss_by_category(
+                    "HA_STATISTICS_LOAD_SENSOR"
+                )
+                return statistic_id, stats, {}
+            load_sensor_problem = (
+                f"the mapped load sensor {target_sensor} (statistic_id: "
+                f"{statistic_id}) has only {hours_with_data}/24 hours of "
+                f"recorder history in the past 7 days"
+            )
+        else:
+            self._runtime_failure_tracker.dismiss_by_category(
+                "HA_STATISTICS_LOAD_SENSOR"
+            )
+
+        unmapped = [
+            key
+            for key in LOAD_BALANCE_COUNTERS
+            if not controller.is_sensor_configured(key)
+        ]
+        if unmapped:
+            needed = (
+                f"{load_sensor_problem}, and all five lifetime counters are "
+                f"needed to derive it"
+                if load_sensor_problem
+                else (
+                    "ha_statistics needs either the 'lifetime_load_consumption' "
+                    "sensor or all five lifetime counters to derive it from"
+                )
+            )
+            raise HAStatisticsUnavailableError(
+                f"{needed}; unmapped: {', '.join(unmapped)}"
+            )
+
+        entity_ids = {
+            key: controller._resolve_entity_id(key)[0] for key in LOAD_BALANCE_COUNTERS
+        }
+        cache_key = (start_dt, end_dt, tuple(entity_ids.values()))
+        if (
+            self._derived_load_history is not None
+            and self._derived_load_history[0] == cache_key
+        ):
+            _, cached_stats, cached_source = self._derived_load_history
+            if load_sensor_problem:
+                self._report_unusable_load_sensor(load_sensor_problem)
+            return DERIVED_LOAD_STATISTIC_ID, cached_stats, cached_source
+
+        counter_stats: dict[str, list[dict]] = {}
+        source_stats: dict[str, list[dict]] = {}
+        for key, entity_id in entity_ids.items():
+            statistic_id, stats = self._fetch_recorder_change_stats(
+                entity_id, start_dt, end_dt
+            )
+            if not stats:
+                cause = f"{load_sensor_problem}; " if load_sensor_problem else ""
+                raise HAStatisticsUnavailableError(
+                    f"{cause}Cannot derive load history: no statistics data "
+                    f"returned for {key} ({statistic_id}) in the past 7 days"
+                )
+            counter_stats[key] = stats
+            source_stats[statistic_id] = stats
+
+        stats, incomplete_hours, clamped_hours = derive_load_consumption_stats(
+            counter_stats
+        )
+        if incomplete_hours or clamped_hours:
+            logger.warning(
+                "Derived load history: %d hour(s) skipped (missing from a "
+                "counter), %d negative hour(s) carried into a neighbouring hour, "
+                "%d hour(s) used",
+                incomplete_hours,
+                clamped_hours,
+                len(stats),
+            )
+        if not stats:
+            raise HAStatisticsUnavailableError(
+                "Cannot derive load history: the lifetime counters share no "
+                "hour of statistics in the past 7 days"
+            )
+        # Cache only a complete window: a fetch just after midnight, before
+        # HA compiled the last hour, would otherwise keep that gap all day.
+        last_hour = end_dt - timedelta(hours=1)
+        if statistic_start(stats[-1]["start"]) >= last_hour:
+            self._derived_load_history = (cache_key, stats, source_stats)
+        # Only now: the report says the history was derived from the counters.
+        if load_sensor_problem:
+            self._report_unusable_load_sensor(load_sensor_problem)
+        return DERIVED_LOAD_STATISTIC_ID, stats, source_stats
+
+    def _report_unusable_load_sensor(self, problem: str) -> None:
+        """Report a mapped load sensor ha_statistics can't use.
+
+        Only when ha_statistics is the active strategy is this a failure: it
+        is logged at ERROR and shown on the dashboard, as continuing on the
+        derived history requires (rules.md). The side-by-side comparison also
+        reaches here for users on another strategy, for whom the sensor's
+        recorder history does not matter — there it is logged and any earlier
+        report is cleared.
+        """
+        if self.home_settings.consumption_strategy != "ha_statistics":
+            logger.info(
+                "ha_statistics comparison: %s — deriving the load history from "
+                "the lifetime counters",
+                problem,
+            )
+            self._runtime_failure_tracker.dismiss_by_category(
+                "HA_STATISTICS_LOAD_SENSOR"
+            )
+            return
+        # Logged once, when first recorded: every forecast call re-checks.
+        if self._runtime_failure_tracker.has_active_failure(
+            "HA_STATISTICS_LOAD_SENSOR"
+        ):
+            return
+        logger.error(
+            "ha_statistics: %s — deriving the load history from the lifetime "
+            "counters",
+            problem,
+        )
+        self._runtime_failure_tracker.record_failure(
+            category="HA_STATISTICS_LOAD_SENSOR",
+            operation=(
+                "Consumption forecast using HA Statistics — mapped load sensor "
+                "unusable, load history derived from the lifetime counters"
+            ),
+            error=HAStatisticsUnavailableError(problem),
+        )
+
+    def _fetch_ha_statistics_raw(
+        self,
+    ) -> tuple[str, list[dict], dict[str, list[dict]]]:
         """Resolve the load-consumption statistic_id and fetch its raw 7-day stats.
 
         Shared by _get_ha_statistics_forecast (which reduces this to a
@@ -1934,32 +2132,19 @@ class BatterySystemManager:
         what the forecast actually uses (issue #706).
 
         Returns:
-            (statistic_id, stats) — stats is the raw HA Recorder
-            list of {"start": ..., "change": ...} entries, residual of any
-            configured managed loads.
+            (statistic_id, stats, source_stats) — stats is the raw HA
+            Recorder list of {"start": ..., "change": ...} entries, residual
+            of any configured managed loads. When the load history is derived
+            from the lifetime counters, statistic_id names that derivation and
+            source_stats holds the counters' raw entries (else {}).
 
         Raises:
-            HAStatisticsUnavailableError: sensor not configured, or no
-                statistics data available for it in the past 7 days.
+            HAStatisticsUnavailableError: no load history can be read — see
+                _fetch_load_consumption_stats.
             ManagedLoadsError: a configured managed-load sensor has no
                 statistics data available for it in the past 7 days.
         """
         from datetime import time
-
-        # Resolve entity_id via controller's canonical resolution path
-        try:
-            target_sensor, _ = self._controller._resolve_entity_id(
-                "lifetime_load_consumption"
-            )
-        except ValueError as e:
-            raise HAStatisticsUnavailableError(
-                "ha_statistics strategy requires 'lifetime_load_consumption' sensor "
-                "configured in the Sensors tab"
-            ) from e
-
-        # HA statistic_ids use the full entity_id with 'sensor.' prefix
-        if not target_sensor.startswith("sensor."):
-            target_sensor = f"sensor.{target_sensor}"
 
         today_date = time_utils.today()
         start_date = today_date - timedelta(days=7)
@@ -1968,14 +2153,9 @@ class BatterySystemManager:
         start_dt = datetime.combine(start_date, time(0, 0), tzinfo=tz)
         end_dt = datetime.combine(today_date, time(0, 0), tzinfo=tz)
 
-        statistic_id, stats = self._fetch_recorder_change_stats(
-            target_sensor, start_dt, end_dt
+        statistic_id, stats, source_stats = self._fetch_load_consumption_stats(
+            start_dt, end_dt
         )
-        if not stats:
-            raise HAStatisticsUnavailableError(
-                f"No statistics data returned for {target_sensor} "
-                f"(statistic_id: {statistic_id}) in the past 7 days"
-            )
 
         managed_load_sensors = self.home_settings.managed_load_sensors
         if managed_load_sensors:
@@ -1999,10 +2179,10 @@ class BatterySystemManager:
                     "load sensor's for those hours)",
                     clamped_hours,
                     len(stats),
-                    target_sensor,
+                    statistic_id,
                 )
 
-        return statistic_id, stats
+        return statistic_id, stats, source_stats
 
     def get_ha_statistics_for_debug_export(self) -> dict | None:
         """Best-effort raw HA Recorder statistics, for the debug export.
@@ -2017,10 +2197,14 @@ class BatterySystemManager:
         if self._controller is None:
             return None
         try:
-            statistic_id, stats = self._fetch_ha_statistics_raw()
+            statistic_id, stats, source_stats = self._fetch_ha_statistics_raw()
         except (HAStatisticsUnavailableError, ManagedLoadsError):
             return None
-        return {"statistic_id": statistic_id, "stats": stats}
+        export: dict = {"statistic_id": statistic_id, "stats": stats}
+        if source_stats:
+            # A replay derives the history again from these counters (#941).
+            export["source_stats"] = source_stats
+        return export
 
     def get_consumption_overlay_for_debug_export(self) -> dict:
         """Declared overlay blocks beside the managed loads' measured energy (#863).
@@ -2078,13 +2262,13 @@ class BatterySystemManager:
         (morning/evening peaks, overnight baseline).
         """
 
-        target_sensor, stats = self._fetch_ha_statistics_raw()
+        target_sensor, stats, _ = self._fetch_ha_statistics_raw()
 
         quarterly_profile, hours_with_data = ha_statistics_quarterly_profile(
             stats, time_utils.TIMEZONE
         )
 
-        if hours_with_data < 12:
+        if hours_with_data < HA_STATISTICS_MIN_HOURS:
             raise HAStatisticsUnavailableError(
                 f"Insufficient statistics data: only {hours_with_data}/24 hours "
                 f"have data for {target_sensor}"
@@ -2150,48 +2334,142 @@ class BatterySystemManager:
         if os.environ.get("BESS_HISTORICAL_SEED_FILE", ""):
             return
         today = time_utils.today()
+        if self._closing_quarter_expiry_checked_on != today:
+            # Stamped first, so a sweep that fails is reported once a day
+            # rather than re-run, and never stops the days below.
+            self._closing_quarter_expiry_checked_on = today
+            try:
+                self._give_up_on_expired_closing_quarters(today)
+            except Exception as e:
+                self._report_closing_quarter_error(None, e)
         for days_ago in range(self.CLOSING_QUARTER_RETRY_DAYS, 0, -1):
             day = today - timedelta(days=days_ago)
-            view = self.daily_view_store.load_day(day)
-            if view is None or not view.finalization_pending:
-                continue
-            closing_period = get_period_count(day) - 1
-            closing = [p for p in view.periods if p.period == closing_period]
-            if len(closing) != 1:
-                logger.warning(
-                    "Closing quarter for %s not finalized: the stored day has %d rows for it",
-                    day,
-                    len(closing),
-                )
-                continue
-            original = closing[0]
             try:
-                energy = self.sensor_collector.collect_energy_data(
-                    closing_period, target_date=day
-                )
-            except HistoricalDataUnavailableError as e:
+                self._finalize_closing_quarter(day)
+            except (HistoricalDataUnavailableError, OSError) as e:
+                # The recorder or the disk may recover: retried next run, and
+                # a day that never succeeds is reported once its retries run
+                # out.
                 logger.warning("Closing quarter for %s remains pending: %s", day, e)
+            except Exception as e:
+                # A malformed saved day or a bug: no retry fixes it, so it is
+                # reported now. Days are independent, so the newer days still
+                # run; this one stays pending.
+                self._report_closing_quarter_error(day, e)
+
+    def _report_closing_quarter_error(self, day: date | None, error: Exception) -> None:
+        """Surface an unexpected finalization error for one day, or the sweep.
+
+        Logged at ERROR with its traceback on every run, and put on the
+        dashboard once per calendar day for each failing day, so a dismissed
+        entry does not come back every 15 minutes.
+        """
+        subject = f"the closing quarter of {day}" if day else "past days"
+        logger.error("Finalizing %s failed", subject, exc_info=error)
+        key = day.isoformat() if day else "sweep"
+        today = time_utils.today()
+        if self._closing_quarter_errors_shown_on.get(key) == today:
+            return
+        self._closing_quarter_errors_shown_on[key] = today
+        self._runtime_failure_tracker.record_failure(
+            category="CLOSING_QUARTER_FINALIZATION",
+            operation=f"Finalizing {subject} from the HA recorder",
+            error=error,
+            context={"day": key},
+        )
+
+    def _give_up_on_expired_closing_quarters(self, today: date) -> None:
+        """Stop retrying every day whose retries ran out, and report each once.
+
+        Checks every saved day older than the retry window, not just the one
+        that left it today, so a day whose last retry day passed while the
+        add-on was stopped is still reported. Runs once a day: it reads every
+        saved day.
+
+        Not silent degradation: such a day's totals keep the prediction for
+        its closing quarter, so the user is told on the dashboard and at
+        ERROR. Reporting at expiry, once per day, keeps a persistent failure
+        from re-raising a dismissed banner every run.
+        """
+
+        def stop_retrying(view: DailyView) -> DailyView | None:
+            if not view.finalization_pending:
+                return None
+            return replace(view, finalization_pending=False)
+
+        oldest_retried = today - timedelta(days=self.CLOSING_QUARTER_RETRY_DAYS)
+        for day_str in self.daily_view_store.list_available_dates():
+            day = date.fromisoformat(day_str)
+            if day >= oldest_retried:
                 continue
-            # Energy comes from the recorder; the price stays the one the
-            # day was recorded with.
-            economic = EconomicData.from_energy_data(
-                energy,
-                original.economic.buy_price,
-                original.economic.sell_price,
-                energy.battery_charged * self.battery_settings.cycle_cost_per_kwh,
+            try:
+                given_up = self.daily_view_store.update_day(day, stop_retrying)
+            except Exception as e:
+                self._report_closing_quarter_error(day, e)
+                continue
+            if not given_up:
+                continue
+            error = HistoricalDataUnavailableError(
+                f"The last quarter of {day} could not be finalized within "
+                f"{self.CLOSING_QUARTER_RETRY_DAYS} days; that day's totals use "
+                "its prediction for it"
             )
-            self.daily_view_store.finalize_period(
-                day,
-                replace(
-                    original,
-                    energy=energy,
-                    economic=economic,
-                    timestamp=time_utils.period_start(day, closing_period),
-                    data_source="actual",
-                    decision=DecisionData.from_observed_flows(energy),
+            logger.error("%s", error)
+            self._runtime_failure_tracker.record_failure(
+                category="CLOSING_QUARTER_FINALIZATION",
+                operation=f"Finalizing {day} from the HA recorder",
+                error=error,
+                context={"day": day.isoformat()},
+            )
+
+    def _finalize_closing_quarter(self, day: date) -> None:
+        """Replace one completed day's predicted closing quarter with recorder actuals.
+
+        Raises:
+            HistoricalDataUnavailableError: the recorder cannot supply it yet.
+            ValueError: the stored day does not have exactly one closing row.
+            OSError: the day's saved file could not be updated.
+        """
+        view = self.daily_view_store.load_day(day)
+        if view is None or not view.finalization_pending:
+            return
+        closing_period = get_period_count(day) - 1
+        closing = [p for p in view.periods if p.period == closing_period]
+        if len(closing) != 1:
+            raise ValueError(
+                f"the stored day has {len(closing)} rows for its closing quarter"
+            )
+        original = closing[0]
+        energy = self.sensor_collector.collect_energy_data(
+            closing_period, target_date=day
+        )
+        # Energy comes from the recorder; the price stays the one the
+        # day was recorded with.
+        economic = EconomicData.from_energy_data(
+            energy,
+            original.economic.buy_price,
+            original.economic.sell_price,
+            energy.battery_charged * self.battery_settings.cycle_cost_per_kwh,
+        )
+        finalized = self.daily_view_store.finalize_period(
+            day,
+            replace(
+                original,
+                energy=energy,
+                economic=economic,
+                timestamp=time_utils.period_start(day, closing_period),
+                data_source="actual",
+                decision=DecisionData(
+                    strategic_intent=original.decision.strategic_intent,
+                    observed_intent=infer_intent_from_flows(
+                        energy.battery_net_change, energy
+                    ),
                 ),
-            )
-            logger.info("Closing quarter for %s finalized from the recorder", day)
+            ),
+        )
+        if not finalized:
+            raise OSError("the day's saved file could not be updated")
+        logger.info("Closing quarter for %s finalized from the recorder", day)
 
     def _get_price_data(
         self, prepare_next_day: bool
@@ -2634,13 +2912,8 @@ class BatterySystemManager:
         recent_dates = self.daily_view_store.list_available_dates()[
             -_POWER_DOWN_OCTOPOINTS_LOOKBACK_DAYS:
         ]
-        for day_str in recent_dates:
-            day = date.fromisoformat(day_str)
-            if day == today:
-                continue  # Handled above, from the in-memory list.
-            view = self.daily_view_store.load_day(day)
-            if view is None or not view.power_down_sessions:
-                continue
+
+        def award_octopoints(view: DailyView) -> DailyView | None:
             new_sessions = list(view.power_down_sessions)
             changed = False
             for i, record in enumerate(new_sessions):
@@ -2655,12 +2928,15 @@ class BatterySystemManager:
                     "Power Down session %s awarded %d Octopoints (backfilled on %s)",
                     record.session_start.isoformat(),
                     points,
-                    day,
+                    view.date,
                 )
-            if changed:
-                self.daily_view_store.save_day(
-                    replace(view, power_down_sessions=new_sessions)
-                )
+            return replace(view, power_down_sessions=new_sessions) if changed else None
+
+        for day_str in recent_dates:
+            day = date.fromisoformat(day_str)
+            if day == today:
+                continue  # Handled above, from the in-memory list.
+            self.daily_view_store.update_day(day, award_octopoints)
 
     def _get_planned_intent_for_period(self, period: int) -> str | None:
         """Get the DP-planned strategic intent for a period.
@@ -4869,8 +5145,10 @@ class BatterySystemManager:
             self.daily_view_store.save_day(
                 replace(
                     view,
+                    # Only a predicted closing quarter carries the day's
+                    # price; a missing placeholder has none to finalize with.
                     finalization_pending=bool(
-                        view.periods and view.periods[-1].data_source != "actual"
+                        view.periods and view.periods[-1].data_source == "predicted"
                     ),
                 )
             )

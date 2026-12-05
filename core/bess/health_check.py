@@ -2,6 +2,9 @@ import logging
 import math
 from datetime import datetime
 
+from .ha_api_controller import CONTROL_WRITE_FAILURE_CATEGORIES
+from .runtime_failure_tracker import RuntimeFailure
+
 logger = logging.getLogger(__name__)
 
 
@@ -418,6 +421,32 @@ def perform_health_check(
     return health_check
 
 
+def _control_write_check(active_failures: list[RuntimeFailure]) -> dict:
+    """Battery Control sub-check: are the inverter's control writes landing?
+
+    A failure stays active until the next successful write to the same target
+    (or a user dismissal), so this reports writes failing now, not ones that
+    failed once and have since recovered.
+    """
+    failing = [
+        f for f in active_failures if f.category in CONTROL_WRITE_FAILURE_CATEGORIES
+    ]
+    check = {"name": "Control Writes", "entity_id": None}
+    if not failing:
+        return {**check, "status": "OK", "message": "Writes accepted"}
+    latest = max(failing, key=lambda f: f.timestamp)
+    count = sum(f.occurrence_count for f in failing)
+    return {
+        **check,
+        "status": "ERROR",
+        "error": (
+            f"{count} rejected write(s), last at "
+            f"{latest.timestamp:%Y-%m-%d %H:%M}: {latest.operation} - "
+            f"{latest.error_message}"
+        ),
+    }
+
+
 def run_system_health_checks(system_manager):
     """Run all health checks across the system.
 
@@ -440,6 +469,16 @@ def run_system_health_checks(system_manager):
     inverter_checks = system_manager._inverter_controller.check_health(
         system_manager._controller
     )
+    # A platform's own probes are reads, and reads can pass while HA rejects
+    # every write (#948). Whether writes land is observed once, in the HA write
+    # path, for every platform -- so it is judged here, not in each controller.
+    write_check = _control_write_check(
+        system_manager._runtime_failure_tracker.get_active_failures()
+    )
+    for component in inverter_checks:
+        component["checks"].append(write_check)
+        if write_check["status"] == "ERROR":
+            component["status"] = "ERROR"
     all_component_checks.extend(inverter_checks)
 
     # 3. & 4. SensorCollector (Battery Monitoring + Energy Monitoring) - operational sensors

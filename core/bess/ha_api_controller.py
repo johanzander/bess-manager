@@ -38,6 +38,12 @@ logger = logging.getLogger(__name__)
 # Beyond this the readings genuinely disagree and no load is reported.
 _LIVE_LOAD_SKEW_TOLERANCE_W = 100.0
 
+# Failure categories a write that steers the battery is recorded under: every
+# write through _service_call_with_retry without an explicit category is one.
+# The vendor integration's services keep their own name so a debug bundle shows
+# which path failed. System health reads this set (#953) -- never restate it.
+CONTROL_WRITE_FAILURE_CATEGORIES = frozenset({"battery_control", "inverter_control"})
+
 # Growatt GEN4 via solax_modbus: the single place that says which TOU slots the
 # product controls (#794). The suffix map, the setup wizard's required-sensor
 # list and the controller health check all derive from this — never restate it.
@@ -1475,11 +1481,19 @@ class HomeAssistantAPIController:
             k: v for k, v in kwargs.items() if k not in ("return_response", "blocking")
         }
 
-        resolved_category = category or (
-            "battery_control"
-            if service_domain in ["number", "input_number", "switch"]
-            else ("inverter_control" if is_vendor_domain else "other")
-        )
+        # Any other write is to an inverter entity (number, switch, select,
+        # time, button): the modbus, SolaX, Solis and Huawei schedules are
+        # written through the latter three, so filing them by domain under
+        # "other" hid them from Battery Control health (#953).
+        # Reads are not control writes, whichever domain serves them: a failed
+        # read must not read as a rejected write, and no read clears one.
+        if is_safe_read:
+            default_category = "other"
+        elif is_vendor_domain:
+            default_category = "inverter_control"
+        else:
+            default_category = "battery_control"
+        resolved_category = category or default_category
         operation = operation or f"Call {service_domain}.{service_name}"
 
         if is_safe_read:

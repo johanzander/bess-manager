@@ -698,6 +698,19 @@ Assistant does not answer within its timeout is not retried (HA is still
 executing it), and further writes are refused locally for 1, 2, 4, then 8
 minutes until one succeeds; refusals record no failure of their own (#937).
 
+**Control writes in Battery Control health**: a platform's own `check_health()`
+only reads (entities, or the schedule read), and a read can pass while Home
+Assistant rejects every write (#948). So `run_system_health_checks()` adds a
+"Control Writes" sub-check to the inverter's Battery Control component, on
+every platform: ERROR — and the component ERROR with it — while the runtime
+tracker holds an active failure in `CONTROL_WRITE_FAILURE_CATEGORIES`
+(`ha_api_controller.py`), the one declaration of which failure categories are
+control writes. Every write through `_service_call_with_retry` without an
+explicit category files under it (`inverter_control` for the vendor
+integration's services, `battery_control` for number/switch/select/time/button
+entities). It clears with the failure: on the next successful write to that
+target, or a user dismissal (#953).
+
 **Severity model**: each component check is governed by two flags —
 `is_required` (is this component critical to the system, used to set the
 dashboard's `has_critical_errors` banner) and `required_methods` (which

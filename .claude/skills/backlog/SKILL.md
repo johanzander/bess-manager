@@ -331,6 +331,13 @@ comparison over the digest, so a quiet backlog costs one process instead of a
 model pass, and `RHYTHM: nothing due.` is a legitimate noop tick. **Do not
 re-derive these by reading issues; act on what it lists.**
 
+**Prefer the gate to a long-lived `/loop` for unattended runs** (#960).
+`scripts/backlog-gate.sh`, scheduled hourly by launchd, runs this script with
+no model and starts a fresh headless pass (Sonnet, $3 cap) only when an action
+appears that the previous pass did not list. A `/loop` inside a long session
+pays to re-read its whole context on every tick, nothing-due ticks included.
+A pass the gate started was started *because* something is new: act on it.
+
 **Board data is always live** (the digest reads `gh`), but the pass *logic* —
 this script, `backlog-digest.sh`, this skill — runs from the checkout the loop
 started in and is never refreshed mid-loop. Each tick does a read-only

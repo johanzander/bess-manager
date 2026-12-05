@@ -51,6 +51,10 @@ class ScheduleStore:
         self._current_date: date | None = None
         self._persist_path = persist_path or PERSIST_PATH
         self._persisted_intents: dict[int, str] = {}  # period -> intent
+        # Today's periods that ran under a user force mode, keyed by period
+        # start: the intent actually commanded, which history records instead
+        # of the plan's (core/bess/force_mode.py).
+        self._forced_intents: dict[datetime, str] = {}
 
         # Load persisted intents on startup
         self._load_from_disk()
@@ -171,6 +175,35 @@ class ScheduleStore:
         """
         return self._persisted_intents.get(period)
 
+    def set_forced_intent(self, period_start: datetime, intent: str | None) -> None:
+        """Record the force-mode intent a period was commanded with, or None
+        when the plan commanded it (a mid-period clear re-applies it unforced).
+
+        Persisted with the planned intents, so history recorded after a
+        restart still reads what ran.
+        """
+        today = time_utils.today()
+        forced_intents = {
+            start: forced
+            for start, forced in self._forced_intents.items()
+            if start.date() == today
+        }
+        if intent is None:
+            forced_intents.pop(period_start, None)
+        else:
+            forced_intents[period_start] = intent
+        # Every period write records its period, forced or not: only a change
+        # is worth a disk write.
+        if forced_intents == self._forced_intents:
+            return
+        self._forced_intents = forced_intents
+        self._save_to_disk()
+
+    def get_forced_intent(self, period_start: datetime) -> str | None:
+        """The force-mode intent the period starting at ``period_start`` was
+        commanded with, or None when it followed the plan."""
+        return self._forced_intents.get(period_start)
+
     def _save_to_disk(self) -> None:
         """Persist today's strategic intents to survive restart.
 
@@ -207,6 +240,11 @@ class ScheduleStore:
         data = {
             "date": time_utils.today().isoformat(),
             "period_intents": {str(k): v for k, v in period_intents.items()},
+            "forced_intents": {
+                start.isoformat(): intent
+                for start, intent in self._forced_intents.items()
+                if start.date() == today
+            },
         }
 
         try:
@@ -226,6 +264,7 @@ class ScheduleStore:
         Only loads if the persisted file is from today.
         """
         self._persisted_intents = {}
+        self._forced_intents = {}
 
         if not self._persist_path.exists():
             logger.debug("No persisted intents file found")
@@ -247,6 +286,11 @@ class ScheduleStore:
             # Load period intents
             period_intents = data.get("period_intents", {})
             self._persisted_intents = {int(k): v for k, v in period_intents.items()}
+            # Absent in a file written before force mode existed.
+            self._forced_intents = {
+                datetime.fromisoformat(start): intent
+                for start, intent in data.get("forced_intents", {}).items()
+            }
             logger.info(
                 f"Loaded {len(self._persisted_intents)} persisted strategic intents from disk"
             )

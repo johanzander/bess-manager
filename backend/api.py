@@ -25,6 +25,8 @@ from api_dataclasses import (
     APIConsumptionForecastComparison,
     APIDashboardHourlyData,
     APIDashboardResponse,
+    APIForceMode,
+    APIForceModeRequest,
     APIPredictionSnapshot,
     APISavingsBucket,
     APISetupCompletePayload,
@@ -305,18 +307,134 @@ def _replan_in_background(bess_controller: Any) -> None:
     Prices are refreshed first: free-import windows are only fetched there.
     """
 
-    def _replan() -> None:
+    _rebuild_schedule_in_background(
+        bess_controller,
+        "pricing settings change",
+        refresh_prices=True,
+        report_failure_as=None,
+    )
+
+
+def _rebuild_schedule_in_background(
+    bess_controller: Any,
+    reason: str,
+    *,
+    refresh_prices: bool,
+    report_failure_as: str | None,
+) -> None:
+    """Re-optimize and command the current period off the request thread, so
+    a change reaches the inverter now rather than at the next quarterly run.
+
+    ``report_failure_as`` is the runtime-failure category a failed rebuild is
+    recorded under, so it reaches the dashboard; None only logs it.
+    """
+
+    def _rebuild() -> None:
         try:
-            bess_controller.system.refresh_prices()
+            if refresh_prices:
+                bess_controller.system.refresh_prices()
             now = time_utils.now()
-            bess_controller.system.update_battery_schedule(
+            applied = bess_controller.system.update_battery_schedule(
                 current_period=time_utils.timestamp_to_period_index(now)
             )
-            logger.info("Schedule rebuilt after pricing settings change")
         except Exception as e:
-            logger.warning("Could not rebuild schedule after settings change: %s", e)
+            error: Exception = e
+        else:
+            if applied:
+                logger.info("Schedule rebuilt after {}", reason)
+                return
+            error = RuntimeError("the schedule update did not complete")
+        if report_failure_as is None:
+            logger.warning("Could not rebuild schedule after {}: {}", reason, error)
+            return
+        logger.error("Could not rebuild schedule after {}: {}", reason, error)
+        bess_controller.ha_controller.failure_tracker.record_failure(
+            category=report_failure_as,
+            operation=f"Rebuild schedule after {reason}",
+            error=error,
+        )
 
-    threading.Thread(target=_replan, daemon=True).start()
+    threading.Thread(target=_rebuild, daemon=True).start()
+
+
+def _force_mode_state(bess_controller: Any) -> APIForceMode:
+    system = bess_controller.system
+    mode = system.force_mode
+    activated_at = (
+        bess_controller.settings_store.get_section("force_mode")["activated_at"]
+        if mode is not None
+        else None
+    )
+    return APIForceMode(
+        active=mode is not None,
+        mode=mode,
+        activatedAt=activated_at,
+        supportedModes=sorted(system.supported_force_modes),
+    )
+
+
+@router.get("/api/force-mode")
+async def get_force_mode() -> APIForceMode:
+    """Current force-mode override and the modes this platform supports."""
+    from app import bess_controller
+
+    _require_configured_system(bess_controller)
+    return _force_mode_state(bess_controller)
+
+
+@router.put("/api/force-mode")
+async def set_force_mode(body: APIForceModeRequest) -> APIForceMode:
+    """Force the inverter into one mode until cleared; the optimizer keeps planning."""
+    from app import bess_controller
+
+    _require_configured_system(bess_controller)
+    system = bess_controller.system
+    if body.mode not in system.supported_force_modes:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Force mode {body.mode!r} is not supported by this inverter "
+                f"platform. Supported: {sorted(system.supported_force_modes)}"
+            ),
+        )
+    # Re-sending the active mode (e.g. an automation that repeats it) is a
+    # no-op: "since" must keep the original activation, and there is nothing
+    # new to command.
+    if body.mode == system.force_mode:
+        return _force_mode_state(bess_controller)
+    bess_controller.settings_store.save_section(
+        "force_mode",
+        {"mode": body.mode, "activated_at": time_utils.now().isoformat()},
+    )
+    system.set_force_mode(body.mode)
+    _rebuild_schedule_in_background(
+        bess_controller,
+        "force mode change",
+        refresh_prices=False,
+        report_failure_as="force_mode",
+    )
+    return _force_mode_state(bess_controller)
+
+
+@router.delete("/api/force-mode")
+async def clear_force_mode() -> APIForceMode:
+    """Clear the force-mode override and return to the optimizer plan."""
+    from app import bess_controller
+
+    _require_configured_system(bess_controller)
+    if bess_controller.system.force_mode is None:
+        return _force_mode_state(bess_controller)
+    bess_controller.settings_store.save_section(
+        "force_mode", {"mode": None, "activated_at": None}
+    )
+    bess_controller.system.set_force_mode(None)
+    _rebuild_schedule_in_background(
+        bess_controller,
+        "force mode change",
+        refresh_prices=False,
+        report_failure_as="force_mode",
+    )
+    return _force_mode_state(bess_controller)
 
 
 # ---------------------------------------------------------------------------
@@ -618,6 +736,7 @@ async def patch_settings(updates: dict):
                 control_mode = section.get("control_mode")
                 if control_mode and platform == "solax_modbus_growatt_min":
                     bess_controller.system.switch_control_mode(control_mode)
+                bess_controller.forget_dropped_force_mode()
 
             elif store_key == "demo_mode":
                 enabled = section.get("enabled", False)
@@ -3629,6 +3748,7 @@ async def setup_complete(payload: APISetupCompletePayload):
                 and sections["inverter"]["platform"] == "solax_modbus_growatt_min"
             ):
                 bess_controller.system.switch_control_mode(payload.inverterControlMode)
+            bess_controller.forget_dropped_force_mode()
 
         # Apply settings to live system so BESS starts immediately without
         # requiring a restart. Unconditional, not gated on payload.sensors:

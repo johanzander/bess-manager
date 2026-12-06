@@ -14,6 +14,8 @@ Three things are pinned here, matching the three claims 4a makes:
    the action and the resulting SoE -- not on a candidate list.
 """
 
+from functools import partial
+
 import pytest
 
 from core.bess.dp_battery_algorithm import optimize_battery_schedule
@@ -30,6 +32,7 @@ from core.bess.execution_model import (
 from core.bess.growatt_min_controller import GrowattMinController
 from core.bess.growatt_sph_controller import GrowattSphController
 from core.bess.huawei_controller import HuaweiController
+from core.bess.schedule_store import ScheduleStore
 from core.bess.settings import BatterySettings
 from core.bess.solax_controller import SolaxController
 from core.bess.solax_modbus_growatt_controller import SolaxModbusGrowattController
@@ -70,7 +73,14 @@ class TestDischargeRateSemantics:
         assert caps.discharge_rate_semantics == DISCHARGE_RATE_TARGET
         assert caps.discharge_rate_is_load_following is False
 
-    @pytest.mark.parametrize("controller_cls", [GrowattSphController, HuaweiController])
+    @pytest.mark.parametrize(
+        "controller_cls",
+        [
+            GrowattSphController,
+            partial(HuaweiController, schedule_store=ScheduleStore()),
+        ],
+        ids=["GrowattSphController", "HuaweiController"],
+    )
     def test_period_list_platforms_have_no_rate_at_all(self, controller_cls):
         """SPH/Huawei declare `discharge_rate_is_load_following = False`, but
         the reason is not that they force a power -- they have no per-period
@@ -128,7 +138,7 @@ class TestDischargeRateSemantics:
         for controller in (
             GrowattMinController(_settings()),
             GrowattSphController(_settings()),
-            HuaweiController(_settings()),
+            HuaweiController(_settings(), ScheduleStore()),
             SolaxController(_settings()),
             SolisModbusController(_settings()),
             SolaxModbusGrowattController(_settings(), control_mode="tou"),

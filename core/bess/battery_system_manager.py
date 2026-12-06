@@ -546,7 +546,10 @@ class BatterySystemManager:
         if self.inverter_platform == "solis_modbus":
             return SolisModbusController(battery_settings=self.battery_settings)
         if self.inverter_platform == "huawei_solar_luna2000":
-            return HuaweiController(battery_settings=self.battery_settings)
+            return HuaweiController(
+                battery_settings=self.battery_settings,
+                schedule_store=self.schedule_store,
+            )
         if self.inverter_platform in (
             "solax_modbus_growatt_min",
             "solax_modbus_growatt_sph",

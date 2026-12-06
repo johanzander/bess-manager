@@ -52,6 +52,8 @@ class FakeHuaweiHA(MockHomeAssistantController):
 
     def __init__(self) -> None:
         super().__init__()
+        # The forcible service calls require the battery's device ID.
+        self.huawei_device_id = "luna2000"
         self.tou_text: str | None = None
         self.tou_writes = 0
         self.fail_tou_write = False

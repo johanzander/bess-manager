@@ -2105,7 +2105,7 @@ class HomeAssistantAPIController:
             option=option,
         )
 
-    def _require_huawei_device_id(self) -> str:
+    def require_huawei_device_id(self) -> str:
         if not self.huawei_device_id:
             raise SystemConfigurationError(
                 "Huawei battery device_id not configured. Run the setup wizard "
@@ -2122,7 +2122,7 @@ class HomeAssistantAPIController:
         Raises:
             SystemConfigurationError: If huawei_device_id is not configured.
         """
-        device_id = self._require_huawei_device_id()
+        device_id = self.require_huawei_device_id()
         self._service_call_with_retry(
             self._vendor_service_domain(),
             "forcible_discharge",
@@ -2138,7 +2138,7 @@ class HomeAssistantAPIController:
         Raises:
             SystemConfigurationError: If huawei_device_id is not configured.
         """
-        device_id = self._require_huawei_device_id()
+        device_id = self.require_huawei_device_id()
         self._service_call_with_retry(
             self._vendor_service_domain(),
             "stop_forcible_charge",
@@ -2187,7 +2187,7 @@ class HomeAssistantAPIController:
         Raises:
             SystemConfigurationError: If huawei_device_id is not configured.
         """
-        device_id = self._require_huawei_device_id()
+        device_id = self.require_huawei_device_id()
         self._service_call_with_retry(
             self._vendor_service_domain(),
             "set_tou_periods",

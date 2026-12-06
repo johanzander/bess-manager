@@ -43,8 +43,17 @@ def battery_settings() -> BatterySettings:
     )
 
 
-def planned_period(period: int, timestamp: datetime, intent: str) -> PeriodData:
-    """One stored optimization period, as ScheduleStore holds it."""
+def planned_period(
+    period: int,
+    timestamp: datetime,
+    intent: str,
+    battery_action: float | None = None,
+) -> PeriodData:
+    """One stored optimization period, as ScheduleStore holds it. The action
+    (kWh per quarter) defaults to export_day()'s 3 kW for BATTERY_EXPORT and
+    nothing otherwise."""
+    if battery_action is None:
+        battery_action = -0.75 if intent == "BATTERY_EXPORT" else 0.0
     return PeriodData(
         period=period,
         energy=EnergyData(
@@ -58,7 +67,7 @@ def planned_period(period: int, timestamp: datetime, intent: str) -> PeriodData:
             battery_soe_end=5.0,
         ),
         timestamp=timestamp,
-        decision=DecisionData(strategic_intent=intent),
+        decision=DecisionData(strategic_intent=intent, battery_action=battery_action),
     )
 
 
@@ -70,6 +79,8 @@ class IntentsAsStoredPlan(ScheduleStore):
     def __init__(self) -> None:
         super().__init__()
         self.controller: HuaweiController | None = None
+        # Quarters whose stored plan has no battery action (kW = 0).
+        self.no_action_periods: set[int] = set()
 
     def get_period_data_at(self, timestamp: datetime) -> PeriodData | None:
         assert self.controller is not None
@@ -77,7 +88,8 @@ class IntentsAsStoredPlan(ScheduleStore):
         intents = self.controller.strategic_intents
         if period >= len(intents):
             return None
-        return planned_period(period, timestamp, intents[period])
+        action = 0.0 if period in self.no_action_periods else None
+        return planned_period(period, timestamp, intents[period], action)
 
 
 @pytest.fixture
@@ -1175,6 +1187,7 @@ class FakeForcibleBattery:
         self.discharge_limit_w = discharge_limit_w
         self.discharge_limit_w_readable = True
         self.inhibit_active = False
+        self.device_id_configured = True
         self.discharge_power_w = 0
         self.duration_min = 0
         self.discharge_calls = 0
@@ -1193,12 +1206,18 @@ class FakeForcibleBattery:
     def get_discharge_inhibit_active(self) -> bool:
         return self.inhibit_active
 
+    def require_huawei_device_id(self) -> str:
+        if not self.device_id_configured:
+            raise SystemConfigurationError("Huawei battery device_id not configured")
+        return "huawei-battery"
+
     def get_huawei_forcible_mode(self) -> str:
         if not self.status_mapped:
             raise AssertionError("status read attempted while unmapped")
         return self.mode
 
     def huawei_forcible_discharge(self, power_w: int, duration_min: int) -> None:
+        self.require_huawei_device_id()
         # huawei_solar rejects a power above the battery's maximum (services.py).
         if self.discharge_limit_w is not None and power_w > self.discharge_limit_w:
             raise ValueError(f"power {power_w} W above battery maximum")
@@ -1231,6 +1250,15 @@ class FakeBatteryWhoseStopFails(FakeForcibleBattery):
 
     def huawei_stop_forcible_charge(self) -> None:
         self.stop_calls += 1
+        raise TimeoutError("HA did not answer within 10 s")
+
+
+class FakeBatteryWhoseStopTimesOut(FakeForcibleBattery):
+    """stop_forcible_charge reaches the battery but HA times out, so BESS sees
+    an exception although the battery has stopped (#937)."""
+
+    def huawei_stop_forcible_charge(self) -> None:
+        super().huawei_stop_forcible_charge()
         raise TimeoutError("HA did not answer within 10 s")
 
 
@@ -1313,6 +1341,17 @@ def export_day() -> tuple[list[str], list[float]]:
     return intents, actions
 
 
+def apply_export_quarter(
+    controller: HuaweiController, battery: FakeForcibleBattery, rate: int
+) -> tuple[bool, str]:
+    """A BATTERY_EXPORT apply as BatterySystemManager sends it: rate 0 in an
+    exporting quarter means the discharge inhibit is active."""
+    battery.inhibit_active = rate == 0
+    return controller.apply_period(
+        battery, False, rate, True, strategic_intent="BATTERY_EXPORT"
+    )
+
+
 class TestForcibleBatteryExport:
     """A TOU discharge period only covers the house; BATTERY_EXPORT plans to
     sell stored energy, which on a LUNA2000 takes a forcible discharge."""
@@ -1359,6 +1398,7 @@ class TestForcibleBatteryExport:
         an EV charging); a forced export already running must end."""
         controller.apply_intents(make_schedule_mock(export_day()[0]))
         battery = FakeForcibleBattery(mode="Discharge")
+        battery.inhibit_active = True
 
         success, error = controller.apply_period(
             battery, False, 0, True, strategic_intent="BATTERY_EXPORT"
@@ -1666,28 +1706,40 @@ class TestForcibleBatteryExport:
 
         with wall_clock_in(72):
             for rate in (100, 0, 100):
-                success, error = controller.apply_period(
-                    battery, False, rate, True, strategic_intent="BATTERY_EXPORT"
-                )
+                success, error = apply_export_quarter(controller, battery, rate)
                 assert success, error
 
         assert battery.discharge_calls == 2
         assert battery.stop_calls == 1
         assert battery.mode == "Discharge"
 
+    def test_export_resumes_after_a_stop_that_timed_out_but_ran(
+        self, controller: HuaweiController
+    ) -> None:
+        """A stop that raised may still have stopped the battery (#937), so
+        the inhibit release must restart the export rather than report
+        success while the battery sits idle (#939)."""
+        controller.apply_intents(make_schedule_mock(export_day()[0]))
+        battery = FakeBatteryWhoseStopTimesOut()
+
+        with wall_clock_in(72):
+            for rate in (100, 0, 100, 100):
+                apply_export_quarter(controller, battery, rate)
+
+        assert battery.discharge_calls == 2
+        assert battery.mode == "Discharge"
+
     def test_repeated_applies_after_an_inhibit_change_send_no_more_commands(
         self, controller: HuaweiController
     ) -> None:
-        """apply_discharge_inhibit re-applies only on a change, but a period
-        retry can repeat the same apply; that must not re-send (#943)."""
+        """A period retry, or apply_discharge_inhibit retrying a failed write
+        each minute, repeats the same apply; that must not re-send (#943)."""
         controller.apply_intents(make_schedule_mock(export_day()[0]))
         battery = FakeForcibleBattery()
 
         with wall_clock_in(72):
             for rate in (100, 100, 0, 0, 100, 100):
-                controller.apply_period(
-                    battery, False, rate, True, strategic_intent="BATTERY_EXPORT"
-                )
+                apply_export_quarter(controller, battery, rate)
 
         assert battery.discharge_calls == 2
         assert battery.stop_calls == 1
@@ -1716,6 +1768,67 @@ class TestForcibleBatteryExport:
         assert success, error
         assert battery.discharge_calls == 1
         assert battery.mode == "Stop"
+
+    def test_replayed_zero_rate_does_not_stop_the_export_after_inhibit_lifted(
+        self, controller: HuaweiController
+    ) -> None:
+        """The quarter started inhibited and its write failed, so the retry
+        replays rate 0. The inhibit has lifted and the export resumed since;
+        the replay must not stop it (#939, #952)."""
+        controller.apply_intents(make_schedule_mock(export_day()[0]))
+        battery = FakeForcibleBattery()
+
+        with wall_clock_in(72):
+            apply_export_quarter(controller, battery, 0)
+            apply_export_quarter(controller, battery, 100)
+            success, error = controller.apply_period(
+                battery, False, 0, True, strategic_intent="BATTERY_EXPORT"
+            )
+
+        assert success, error
+        assert battery.stop_calls == 0
+        assert battery.mode == "Discharge"
+
+    def test_owed_export_is_stopped_when_the_plan_exports_nothing(
+        self, controller: HuaweiController
+    ) -> None:
+        """A BATTERY_EXPORT quarter with no planned action writes rate 0
+        without any inhibit; the export still running from the quarter
+        before must end, not be taken for a stale replay (#939)."""
+        controller.apply_intents(make_schedule_mock(export_day()[0]))
+        assert isinstance(controller._schedule_store, IntentsAsStoredPlan)
+        controller._schedule_store.no_action_periods = {73}
+        battery = FakeForcibleBattery()
+
+        with wall_clock_in(72):
+            apply_export_quarter(controller, battery, 100)
+        with wall_clock_in(73):
+            success, error = controller.apply_period(
+                battery, False, 0, True, strategic_intent="BATTERY_EXPORT"
+            )
+
+        assert success, error
+        assert battery.stop_calls == 1
+        assert battery.mode == "Stop"
+
+    def test_missing_device_id_marks_no_stop_owed(
+        self, controller: HuaweiController
+    ) -> None:
+        """Without a device ID the start fails before any service call, so
+        nothing reached the battery and no stop is owed — or every platform
+        switch would fail until restart (#939)."""
+        controller.apply_intents(make_schedule_mock(export_day()[0]))
+        battery = FakeForcibleBattery()
+        battery.device_id_configured = False
+
+        with wall_clock_in(72):
+            success, error = apply_export_quarter(controller, battery, 100)
+        controller.leave_control_mode(battery)
+
+        assert not success
+        assert "device_id" in error
+        assert battery.discharge_calls == 0
+        assert battery.stop_calls == 0
 
     def test_replayed_period_with_another_intent_does_not_stop_the_export(
         self, controller: HuaweiController
@@ -1748,9 +1861,7 @@ class TestForcibleBatteryExport:
 
         with wall_clock_in(72):
             for rate in (0, 100, 0, 0):
-                controller.apply_period(
-                    battery, False, rate, True, strategic_intent="BATTERY_EXPORT"
-                )
+                apply_export_quarter(controller, battery, rate)
 
         assert battery.discharge_calls == 1
         assert battery.stop_calls == 2
@@ -1828,15 +1939,8 @@ class TestForcibleBatteryExport:
         battery = FakeForcibleBattery(mode="Discharge")
 
         with wall_clock_in(72):
-            controller.apply_period(
-                battery, False, 0, True, strategic_intent="BATTERY_EXPORT"
-            )
-            controller.apply_period(
-                battery, False, 100, True, strategic_intent="BATTERY_EXPORT"
-            )
-            controller.apply_period(
-                battery, False, 0, True, strategic_intent="BATTERY_EXPORT"
-            )
+            for rate in (0, 100, 0):
+                apply_export_quarter(controller, battery, rate)
 
         assert battery.stop_calls == 2
         assert battery.mode == "Stop"

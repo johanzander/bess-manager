@@ -639,16 +639,21 @@ alongside the TOU working mode) at the plan's discharge power — capped at the
 battery's maximum discharging power register; if that register has no state,
 or the capped power is 0 W, the period fails rather than send the command —
 for 16 minutes, one minute past the quarter so export doesn't lapse between
-ticks. The controller's current plan (as handed over by `apply_intents`)
-decides, not only the caller: a period retry replays the intent it captured,
-which may belong to an earlier quarter or predate a re-plan. A start needs the
-plan to say BATTERY_EXPORT for the quarter, and while it does, an apply with
-another intent doesn't stop the export.
+ticks. The current plan and discharge inhibit decide, not only the caller: a
+period retry replays the intent and rate it captured, which may belong to an
+earlier quarter, predate a re-plan, or predate an inhibit change. The plan is
+read from the stored schedule by the quarter's start time (so the 23:55
+next-day plan doesn't answer for today's last quarter), and exports when the
+quarter is BATTERY_EXPORT with a non-zero planned rate. While it exports, a
+start needs discharge inhibit to be inactive and a stop needs it to be active:
+an apply with another intent, or a rate-0 BATTERY_EXPORT replay after the
+inhibit lifted, doesn't stop the export. A start without a Huawei device ID
+fails before any service call.
 
 Within a quarter a command is not repeated unless the other one was sent after
-it: an inhibit release after a successful stop restarts the export, and a
-start after a failed stop is still stopped. A start re-reads discharge
-inhibit, since a period retry replays the rate it captured. Other repeats (a period retry, or the
+it: an inhibit release after a stop restarts the export (also after a stop
+that raised, since it may have reached the battery), and a start after a
+failed stop is still stopped. Other repeats (a period retry, or the
 discharge-inhibit check, which re-applies the period when the inhibit state
 changes and again each minute while that write fails) return the earlier
 attempt's result without writing, so a stalled link isn't flooded; the next

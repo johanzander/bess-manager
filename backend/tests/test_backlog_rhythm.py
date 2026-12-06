@@ -1846,7 +1846,8 @@ def test_three_verdicts_spend_the_automatic_review_budget(tmp_path: Path) -> Non
     ]
     pr = _pr(939, isDraft=False, headRefOid="d", reviews=spent)
     actions = _actions_for(_run(tmp_path, [], [pr]), 939)
-    assert "escalated" in actions
+    # Head "d" is past the last verdict, so the escalation names the push.
+    assert "escalated_new_commits" in actions
     assert "request_review" not in actions
 
 
@@ -2005,3 +2006,86 @@ def test_a_dismissed_review_is_not_the_last_verdict(tmp_path: Path) -> None:
         reviews=[{"state": "APPROVED"}, {"state": "DISMISSED"}],
     )
     assert _actions_for(_run(tmp_path, [], [pr]), 948) == {"awaiting_maintainer"}
+
+
+def _three_rounds_fork(**over: object) -> dict:
+    """#939's shape: a fork PR, out of draft, three CHANGES_REQUESTED verdicts,
+    the last one on commit "c"."""
+    pr = _pr(
+        939,
+        isDraft=False,
+        isCrossRepository=True,
+        reviewDecision="CHANGES_REQUESTED",
+        headRefOid="c",
+        commits=[
+            _commit("a", "feat: first try"),
+            _commit("b", "fix: address review"),
+            _commit("c", "fix: address re-review"),
+        ],
+        reviews=[
+            {"state": "CHANGES_REQUESTED", "commit": {"oid": "a"}},
+            {"state": "CHANGES_REQUESTED", "commit": {"oid": "b"}},
+            {"state": "CHANGES_REQUESTED", "commit": {"oid": "c"}},
+        ],
+    )
+    pr.update(over)
+    return pr
+
+
+def test_a_push_after_the_last_of_three_rounds_is_a_new_action(
+    tmp_path: Path,
+) -> None:
+    """The hourly gate fingerprints `subject verb`. A contributor push onto a
+    PR already escalated for three rounds changed nothing in that fingerprint,
+    so the gate never started a pass and nobody was told (#962)."""
+    pushed = _three_rounds_fork(
+        headRefOid="d",
+        commits=[
+            _commit("a", "feat: first try"),
+            _commit("b", "fix: address review"),
+            _commit("c", "fix: address re-review"),
+            _commit("d", "fix: address third review"),
+        ],
+    )
+    action = next(
+        a for a in _run(tmp_path, [], [pushed])["actions"] if a.get("pr") == 939
+    )
+    assert action["action"] == "escalated_new_commits"
+    assert action["rank"] == 0
+    assert "waiting for your review" in action["detail"]
+
+
+def test_three_rounds_with_no_push_since_stay_escalated(tmp_path: Path) -> None:
+    actions = _actions_for(_run(tmp_path, [], [_three_rounds_fork()]), 939)
+    assert actions == {"escalated"}
+
+
+def test_a_draft_push_after_three_rounds_stays_escalated(tmp_path: Path) -> None:
+    """A draft belongs to its implement-issue session, not to the
+    maintainer's review queue, so its pushes do not ask for a review."""
+    draft = _three_rounds_fork(
+        isDraft=True,
+        headRefOid="d",
+        commits=[
+            _commit("a", "feat: first try"),
+            _commit("b", "fix: address review"),
+            _commit("c", "fix: address re-review"),
+            _commit("d", "fix: address third review"),
+        ],
+    )
+    assert _actions_for(_run(tmp_path, [], [draft]), 939) == {"escalated"}
+
+
+def test_a_main_merge_after_three_rounds_is_not_a_new_action(tmp_path: Path) -> None:
+    """A merge of main is not new code (the verdict-staleness rule), so it
+    must not wake the gate either."""
+    merged = _three_rounds_fork(
+        headRefOid="m",
+        commits=[
+            _commit("a", "feat: first try"),
+            _commit("b", "fix: address review"),
+            _commit("c", "fix: address re-review"),
+            _commit("m", "Merge branch 'main' into fix/x"),
+        ],
+    )
+    assert _actions_for(_run(tmp_path, [], [merged]), 939) == {"escalated"}

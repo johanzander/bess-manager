@@ -983,3 +983,12 @@ anything in planned_tou") is now inaccurate for the deferred case. Fix by
 making slot preservation `same_segment`-aware directly, before anything
 relaxes the single-partition assumption (a multi-window-per-period or VPP
 mode would).
+
+## From #962 (escalated_new_commits) review — pre-existing, not addressed
+
+`backlog-rhythm.sh` counts `$rounds` as every CHANGES_REQUESTED ever posted,
+ignoring a later APPROVED. So a PR with three rounds followed by an approval
+covering its head stays `escalated` every tick ("another round will not
+settle it") instead of reaching `mark_ready` / `awaiting_maintainer`, and its
+why-text claims "without an approval". Fix by counting rounds since the last
+APPROVED, or checking for a current approval before the rounds escalation.

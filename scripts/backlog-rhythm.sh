@@ -587,6 +587,43 @@ actions=$(printf '%s' "$digest" | jq \
       # $approved_draft, so it can chain as an elif and never also report
       # resume_implementation for the same PR.
       | ([ .reviews[]? | select(.state == "CHANGES_REQUESTED") ] | length) as $rounds
+      # A VERDICT COVERS THE COMMIT IT WAS GIVEN ON, not the PR (#956).
+      # Commits pushed after it are unreviewed: after an APPROVED they are
+      # not ready to merge, after a CHANGES_REQUESTED they are the fixes and
+      # need reviewing, not another rework. `reviewDecision` cannot say so --
+      # GitHub leaves it at CHANGES_REQUESTED across a push -- so the last
+      # verdict is compared by SHA against the head, which a rebase or a
+      # skewed clock cannot fool the way a timestamp comparison could.
+      #
+      # A MERGE OF MAIN IS NOT NEW CODE. sweep-prs merges main into a BEHIND
+      # branch, and advance-prs push-after-approval rule already holds that
+      # a clean main merge leaves an approval standing -- counting it would
+      # pay for a review of an unchanged diff on every sweep. So only commits
+      # after the reviewed one whose headline is not a merge of main make the
+      # verdict stale. If the reviewed commit is gone from the branch (a
+      # rebase or force-push), nothing shows the new history is only merges,
+      # so any head other than the reviewed commit is stale.
+      #
+      # The last verdict is the last APPROVED or CHANGES_REQUESTED: COMMENTED
+      # and DISMISSED reviews decide nothing.
+      #
+      # Computed AHEAD of the escalation below, because an escalated PR still
+      # changes state when its contributor pushes. backlog-gate.sh fingerprints
+      # only `subject verb`, so an escalation that reads the same before and
+      # after a push never wakes it -- #939 sat a whole day with a push
+      # waiting for review that way (#962). A push after the last verdict
+      # therefore escalates as `escalated_new_commits`, a distinct verb.
+      | [ .reviews[]? | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED") ] as $verdict_reviews
+      | ($verdict_reviews | last) as $last_review
+      | ($last_review.state?) as $last_verdict
+      | ([ .commits[]?.oid ] | index($last_review.commit.oid?)) as $reviewed_at
+      | (if $last_review == null then false
+         elif $reviewed_at == null then $last_review.commit.oid != .headRefOid
+         else ([ .commits[($reviewed_at + 1):][]
+                 | select(.messageHeadline
+                          | test("^Merge .*\\bmain\\b|^chore: merge main into ") | not) ]
+               | length > 0) end) as $verdict_stale
+      | ($verdict_reviews | length) as $verdicts
       # The APPROVED-but-still-draft state, computed here because it must
       # OUTRANK the deferral below. #629 sat approved, green and draft while
       # every pass reported it as ordinary unfinished work, because the session
@@ -611,7 +648,13 @@ actions=$(printf '%s' "$digest" | jq \
                     and (.conclusion // "") != "NEUTRAL") ] | length == 0) as $checks_green
       | (.isDraft and $is_approved and $checks_green
          and .mergeable != "CONFLICTING") as $approved_draft
-      | (if $rounds >= 3
+      # Drafts keep plain `escalated`: a draft push belongs to its own
+      # implement-issue session, not to the maintainer review queue.
+      | (if $rounds >= 3 and $verdict_stale and (.isDraft | not)
+         then {pr: .number, action: "escalated_new_commits",
+               why: "\($rounds) CHANGES_REQUESTED rounds without an approval, and commits pushed after the last one",
+               detail: "new commits since the last verdict are waiting for your review -- the reviewer and the implementer disagree about the design, so another automatic round will not settle it"}
+         elif $rounds >= 3
          then {pr: .number, action: "escalated",
                why: "\($rounds) CHANGES_REQUESTED rounds without an approval",
                detail: "the reviewer and the implementer disagree about the design; another round will not settle it"}
@@ -681,25 +724,8 @@ actions=$(printf '%s' "$digest" | jq \
          # trap. COMMENTED is skipped because the bot posts its inline notes as
          # a COMMENTED review before its real verdict (see request-pr-review.sh).
          #
-         # A VERDICT COVERS THE COMMIT IT WAS GIVEN ON, not the PR (#956).
-         # Commits pushed after it are unreviewed: after an APPROVED they are
-         # not ready to merge, after a CHANGES_REQUESTED they are the fixes and
-         # need reviewing, not another rework. `reviewDecision` cannot say so --
-         # GitHub leaves it at CHANGES_REQUESTED across a push -- so the last
-         # verdict is compared by SHA against the head, which a rebase or a
-         # skewed clock cannot fool the way a timestamp comparison could.
-         #
-         # A MERGE OF MAIN IS NOT NEW CODE. sweep-prs merges main into a BEHIND
-         # branch, and advance-prs push-after-approval rule already holds that
-         # a clean main merge leaves an approval standing -- counting it would
-         # pay for a review of an unchanged diff on every sweep. So only commits
-         # after the reviewed one whose headline is not a merge of main make the
-         # verdict stale. If the reviewed commit is gone from the branch (a
-         # rebase or force-push), nothing shows the new history is only merges,
-         # so any head other than the reviewed commit is stale.
-         #
-         # The last verdict is the last APPROVED or CHANGES_REQUESTED: COMMENTED
-         # and DISMISSED reviews decide nothing.
+         # Whether the last verdict still covers the head is $verdict_stale,
+         # computed above the escalation so both read the one declaration.
          #
          # The PO fires `request_review` without asking (backlog SKILL.md,
          # Autonomous spend), so the spend is capped: once a PR carries three
@@ -712,18 +738,7 @@ actions=$(printf '%s' "$digest" | jq \
          # ends with nothing reviewed. The local review posts a formal verdict,
          # so the next pass can read it like any other.
          elif (.isDraft | not)
-         then [ .reviews[]? | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED") ] as $verdict_reviews
-              | ($verdict_reviews | last) as $last_review
-              | ($last_review.state?) as $last_verdict
-              | ([ .commits[]?.oid ] | index($last_review.commit.oid?)) as $reviewed_at
-              | (if $last_review == null then false
-                 elif $reviewed_at == null then $last_review.commit.oid != .headRefOid
-                 else ([ .commits[($reviewed_at + 1):][]
-                         | select(.messageHeadline
-                                  | test("^Merge .*\\bmain\\b|^chore: merge main into ") | not) ]
-                       | length > 0) end) as $verdict_stale
-              | ($verdict_reviews | length) as $verdicts
-              | (if .isCrossRepository
+         then (if .isCrossRepository
                  then "/code-review \(.number), then post its verdict as a formal review: scripts/gh-agent.sh --as dev pr review \(.number) --approve|--request-changes --body <findings> — the bot does not review fork PRs"
                  else "scripts/request-pr-review.sh \(.number) — do NOT merge on the draft flag alone" end) as $review_cmd
               | (if ($verdict_stale | not)
@@ -741,9 +756,10 @@ actions=$(printf '%s' "$digest" | jq \
                        why: "out of draft and approved",
                        detail: "nothing left but your merge"}
                  elif $verdicts >= 3
-                 then {pr: .number, action: "escalated",
+                 then {pr: .number,
+                       action: (if $verdict_stale then "escalated_new_commits" else "escalated" end),
                        why: "commits after the last verdict, and \($verdicts) verdicts already spent -- the automatic review budget is 3",
-                       detail: "review it yourself, or decide whether it warrants another automatic round"}
+                       detail: "new commits since the last verdict are waiting for your review -- review it yourself, or decide whether it warrants another automatic round"}
                  else {pr: .number, issue: $issue_no, action: "request_review",
                        why: (if $last_verdict == null
                              then "out of draft but never reviewed — Stage 4 has not run"
@@ -814,7 +830,7 @@ actions=$(printf '%s' "$digest" | jq \
   # resume_implementation for no reason beyond d < m < r, and so led every
   # pass with start new work.
   | map(. + {rank:
-      (if .action == "escalated" then 0
+      (if .action == "escalated" or .action == "escalated_new_commits" then 0
        # In Verification sits right after escalations in the flow-policy
        # ladder ("graduate: cut the release, close the issue") -- landed work,
        # above the PRs still in flight at rank 2.

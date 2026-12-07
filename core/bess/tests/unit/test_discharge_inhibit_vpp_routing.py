@@ -13,12 +13,15 @@ in the mock's discharge_rate call list, but never touched the VPP command
 actually controlling the inverter.
 """
 
-from types import SimpleNamespace
+from collections.abc import Iterator
+
+import pytest
 
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.price_manager import MockSource
 from core.bess.simulation.vpp_simulator import VppCommand, vpp_command_to_power
 from core.bess.tests.conftest import MockHomeAssistantController
+from core.bess.tests.helpers import at_period, store_plan_period
 
 PERIOD = 20
 
@@ -49,16 +52,12 @@ def _make_vpp_bsm(
     return bsm, controller
 
 
-def _set_intent(bsm: BatterySystemManager, period: int, intent: str) -> None:
-    intents = ["IDLE"] * 96
-    intents[period] = intent
-    bsm._inverter_controller.strategic_intents = intents
-
-
-def _set_discharge_action(bsm: BatterySystemManager, period: int, kwh: float) -> None:
-    actions = [0.0] * 96
-    actions[period] = kwh
-    bsm._inverter_controller.current_schedule = SimpleNamespace(actions=actions)
+@pytest.fixture(autouse=True)
+def _clock_in_test_period() -> Iterator[None]:
+    """The minute tick reconciles the period the clock is in (#952), so the
+    clock sits inside PERIOD, where these tests' plan rows are."""
+    with at_period(PERIOD):
+        yield
 
 
 class TestApplyDischargeInhibitRoutesThroughVppPath:
@@ -67,8 +66,7 @@ class TestApplyDischargeInhibitRoutesThroughVppPath:
         # control entirely (no forced rate to suppress), so it no longer
         # exercises this routing path. BATTERY_EXPORT still forces a rate.
         bsm, controller = _make_vpp_bsm(inhibit_active=False)
-        _set_intent(bsm, PERIOD, "BATTERY_EXPORT")
-        _set_discharge_action(bsm, PERIOD, -3.75)  # -15 kW -> 100%
+        store_plan_period(bsm, PERIOD, "BATTERY_EXPORT", -3.75)  # -15 kW -> 100%
         bsm._apply_period_schedule(PERIOD)
         assert controller.calls["growatt_vpp_periods"][-1]["power_pct"] == -100
 
@@ -87,8 +85,7 @@ class TestApplyDischargeInhibitRoutesThroughVppPath:
 
     def test_inhibit_release_restores_the_actual_vpp_command(self) -> None:
         bsm, controller = _make_vpp_bsm(inhibit_active=True)
-        _set_intent(bsm, PERIOD, "BATTERY_EXPORT")
-        _set_discharge_action(bsm, PERIOD, -3.75)  # -15 kW -> 100%
+        store_plan_period(bsm, PERIOD, "BATTERY_EXPORT", -3.75)  # -15 kW -> 100%
         bsm._apply_period_schedule(PERIOD)  # inhibited: desired=100, applied=0
 
         controller.inhibit_active = False
@@ -136,8 +133,7 @@ class TestInhibitHoldsLoadSupport:
     def test_load_support_follows_load_without_inhibit(self) -> None:
         """Unchanged #413 behaviour: no inhibit, the period follows load."""
         bsm, controller = _make_vpp_bsm(inhibit_active=False)
-        _set_intent(bsm, PERIOD, "LOAD_SUPPORT")
-        _set_discharge_action(bsm, PERIOD, -0.1)
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -0.1)
         bsm._apply_period_schedule(PERIOD)
 
         power = _battery_power_under_last_command(bsm, controller)
@@ -145,8 +141,7 @@ class TestInhibitHoldsLoadSupport:
 
     def test_inhibit_keeps_the_battery_out_of_the_load(self) -> None:
         bsm, controller = _make_vpp_bsm(inhibit_active=True)
-        _set_intent(bsm, PERIOD, "LOAD_SUPPORT")
-        _set_discharge_action(bsm, PERIOD, -0.1)
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -0.1)
         bsm._apply_period_schedule(PERIOD)
 
         assert not _discharging(_battery_power_under_last_command(bsm, controller))
@@ -156,8 +151,7 @@ class TestInhibitHoldsLoadSupport:
         an EV that starts charging mid-period stops the discharge, and one that
         stops hands the period back to load-following."""
         bsm, controller = _make_vpp_bsm(inhibit_active=False)
-        _set_intent(bsm, PERIOD, "LOAD_SUPPORT")
-        _set_discharge_action(bsm, PERIOD, -0.1)
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -0.1)
         bsm._apply_period_schedule(PERIOD)
 
         controller.inhibit_active = True

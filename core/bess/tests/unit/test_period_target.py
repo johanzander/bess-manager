@@ -8,7 +8,8 @@ the live readings and the platform's rate mapping are all arguments.
 from core.bess import time_utils
 from core.bess.execution_model import command_index
 from core.bess.growatt_min_controller import GrowattMinController
-from core.bess.period_target import LiveInputs, derive_period_target
+from core.bess.models import PeriodData
+from core.bess.period_target import LiveInputs, PeriodTarget, derive_period_target
 from core.bess.settings import BatterySettings
 from core.bess.tests.helpers import make_period_data
 
@@ -21,7 +22,9 @@ BASELINE_DISCHARGE_RATE = 20
 CALM = LiveInputs(inhibit_active=False, at_reserve_floor=False)
 
 
-def _derive(period_data, live=CALM, load_following=True):
+def _derive(
+    period_data: PeriodData, live: LiveInputs = CALM, load_following: bool = True
+) -> PeriodTarget:
     return derive_period_target(
         time_utils.period_index_to_timestamp(PERIOD),
         PERIOD,

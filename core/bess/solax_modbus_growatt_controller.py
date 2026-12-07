@@ -293,62 +293,56 @@ class SolaxModbusGrowattController(GrowattMinController):
                 target.charge_rate,
                 target.discharge_authorized,
             )
-        return self._apply_period_tou(
-            controller, target.grid_charge, target.discharge_rate
-        )
+        return self._apply_period_tou(controller, target)
 
-    def _apply_period_tou(
-        self, controller, grid_charge: bool, discharge_rate: int
-    ) -> tuple[bool, str]:
+    def _apply_period_tou(self, controller, target: PeriodTarget) -> tuple[bool, str]:
         """Write period control settings, including TOU mode update when needed.
 
-        Derives the required TOU mode from the current period's strategic intent.
-        Only writes the TOU segment when the mode actually changes, minimising
-        inverter writes.
+        The TOU mode comes from the target's intent -- the time-keyed plan the
+        manager read -- never from `strategic_intents[wall-clock period]`,
+        which holds tomorrow's plan after 23:55 (#952). Only writes the TOU
+        segment when the mode actually changes, minimising inverter writes.
         """
         errors = []
-        now = time_utils.now()
-        current_period = time_utils.timestamp_to_period_index(now)
+        grid_charge, discharge_rate = target.grid_charge, target.discharge_rate
+        current_period = target.period_index
+        intent = target.intent
+        mode = self.INTENT_TO_MODE.get(intent, "load_first")
 
-        mode = "load_first"
-        if current_period < len(self.strategic_intents):
-            intent = self.strategic_intents[current_period]
-            mode = self.INTENT_TO_MODE.get(intent, "load_first")
-
-            if mode != self._last_written_tou_mode:
-                enabled = mode != "load_first"
-                logger.info(
-                    "TOU segment 1 mode: %s -> %s (period %d, intent %s)",
-                    self._last_written_tou_mode,
-                    mode,
-                    current_period,
-                    intent,
+        if mode != self._last_written_tou_mode:
+            enabled = mode != "load_first"
+            logger.info(
+                "TOU segment 1 mode: %s -> %s (period %d, intent %s)",
+                self._last_written_tou_mode,
+                mode,
+                current_period,
+                intent,
+            )
+            try:
+                controller.set_tou_segment_via_entities(
+                    segment_id=1,
+                    batt_mode=mode,
+                    start_time="00:00",
+                    end_time="23:59",
+                    enabled=enabled,
                 )
-                try:
-                    controller.set_tou_segment_via_entities(
-                        segment_id=1,
-                        batt_mode=mode,
-                        start_time="00:00",
-                        end_time="23:59",
-                        enabled=enabled,
-                    )
-                    self._last_written_tou_mode = mode
-                    self._update_tou_display_state()
-                except Exception as e:
-                    logger.error("FAILED: set TOU segment mode to %s: %s", mode, e)
-                    # The write may still have reached the inverter (#875).
-                    self._last_written_tou_mode = None
-                    errors.append(str(e))
-            else:
-                # #717: a period whose intent leaves the mode unchanged issues
-                # no segment write. Log the skip so a debug bundle still shows
-                # what TOU mode was in force for the period.
-                logger.info(
-                    "TOU segment 1 mode: %s unchanged (period %d, intent %s) - no write",
-                    mode,
-                    current_period,
-                    intent,
-                )
+                self._last_written_tou_mode = mode
+                self._update_tou_display_state()
+            except Exception as e:
+                logger.error("FAILED: set TOU segment mode to %s: %s", mode, e)
+                # The write may still have reached the inverter (#875).
+                self._last_written_tou_mode = None
+                errors.append(str(e))
+        else:
+            # #717: a period whose intent leaves the mode unchanged issues
+            # no segment write. Log the skip so a debug bundle still shows
+            # what TOU mode was in force for the period.
+            logger.info(
+                "TOU segment 1 mode: %s unchanged (period %d, intent %s) - no write",
+                mode,
+                current_period,
+                intent,
+            )
 
         # #166 added a gate here to skip writing discharge_rate=0 in load_first
         # mode, on the theory that it disables the inverter's native self-use

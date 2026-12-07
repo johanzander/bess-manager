@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.price_manager import MockSource
 from core.bess.tests.conftest import MockHomeAssistantController
+from core.bess.tests.helpers import store_plan_from_arrays
 
 
 class SolaxMockController(MockHomeAssistantController):
@@ -64,6 +65,7 @@ def _set_intent(bsm: BatterySystemManager, period: int, intent: str) -> None:
     intents = ["IDLE"] * 96
     intents[period] = intent
     bsm._inverter_controller.strategic_intents = intents
+    store_plan_from_arrays(bsm, period)
 
 
 def _set_action(bsm: BatterySystemManager, period: int, kwh: float) -> None:
@@ -71,6 +73,7 @@ def _set_action(bsm: BatterySystemManager, period: int, kwh: float) -> None:
     actions = [0.0] * 96
     actions[period] = kwh
     bsm._inverter_controller.current_schedule = SimpleNamespace(actions=actions)
+    store_plan_from_arrays(bsm, period)
 
 
 PERIOD = 20

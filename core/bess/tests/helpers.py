@@ -561,6 +561,63 @@ def make_target(**overrides: Any) -> PeriodTarget:
     return PeriodTarget(**fields)
 
 
+def at_period(period: int, minute: int = 1) -> Any:
+    """Pin `time_utils.now()` to `minute` minutes into today's `period` -- for
+    tests of the clock-driven reconcile (minute tick, retries; #952)."""
+    from unittest.mock import patch
+
+    return patch.object(
+        time_utils,
+        "now",
+        return_value=time_utils.period_index_to_timestamp(period)
+        + timedelta(minutes=minute),
+    )
+
+
+def store_plan_period(
+    bsm: Any,
+    period: int,
+    intent: str,
+    action_kwh: float,
+    **row: Any,
+) -> None:
+    """Put one planned period in the manager's schedule store -- the plan the
+    hardware write path reads (#952). `row` takes `make_period_data`'s
+    keyword arguments.
+
+    Each call is stored as strictly newer than the last, as a real re-plan is:
+    under a pinned clock two stores would otherwise share a timestamp and the
+    store's newest-first lookup would keep returning the first."""
+    from unittest.mock import patch
+
+    from core.bess.models import OptimizationResult
+
+    result = OptimizationResult(
+        input_data={},
+        period_data=[make_period_data(period, intent, action_kwh, **row)],
+    )
+    store = bsm.schedule_store
+    stamp = time_utils.now()
+    latest = store.get_latest_schedule()
+    if latest is not None and stamp <= latest.timestamp:
+        stamp = latest.timestamp + timedelta(microseconds=1)
+    with patch.object(time_utils, "now", return_value=stamp):
+        store.store_schedule(result, optimization_period=period)
+
+
+def store_plan_from_arrays(bsm: Any, period: int) -> None:
+    """Store `period`'s plan row from whatever the test put in the inverter
+    controller's `strategic_intents` / `current_schedule.actions` -- for test
+    helpers that set intent and action separately. The write path reads the
+    row, not the arrays (#952)."""
+    inverter = bsm._inverter_controller
+    intents = inverter.strategic_intents
+    intent = intents[period] if period < len(intents) else "IDLE"
+    schedule = inverter.current_schedule
+    action = schedule.actions[period] if schedule is not None else 0.0
+    store_plan_period(bsm, period, intent, action)
+
+
 def make_period_data(
     period: int,
     intent: str,

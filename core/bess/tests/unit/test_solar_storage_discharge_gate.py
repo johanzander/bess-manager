@@ -113,14 +113,15 @@ class TestSolarStorageDischargeGate:
 
         assert controller.calls["discharge_rate"][-1] == 0
 
-    def test_no_stored_schedule_holds_discharge(self):
-        """No schedule stored yet -> gate cannot evaluate, discharge stays 0 (safe default)."""
+    def test_no_stored_schedule_writes_nothing(self):
+        """No plan stored for the period -> nothing is written: the write path
+        reads the time-keyed plan, never the controller's arrays (#952)."""
         bsm, controller = _make_bsm(buy_prices=[2.0] * 96)
         _set_intent(bsm, PERIOD, "SOLAR_STORAGE")
 
         bsm._apply_period_schedule(PERIOD)
 
-        assert controller.calls["discharge_rate"][-1] == 0
+        assert controller.calls["discharge_rate"] == []
 
 
 def _solar_storage_periods(result, settings):

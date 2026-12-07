@@ -9,6 +9,15 @@ one read of each live input, and handed to the inverter controller as one
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+from typing import TYPE_CHECKING
+
+from .execution_model import intra_period_discharge_gate
+from .models import PeriodData
+from .strategic_intent import discharge_ceiling_lifts, idle_hold_releasable
+from .time_utils import PERIOD_HOURS
+
+if TYPE_CHECKING:
+    from .inverter_controller import InverterController
 
 
 class ApplyTrigger(Enum):
@@ -49,3 +58,64 @@ class PeriodTarget:
     discharge_authorized: bool
     inhibit_active: bool
     forced: bool = False
+
+
+def derive_period_target(
+    period_start: datetime,
+    period_index: int,
+    period_data: PeriodData,
+    live: LiveInputs,
+    inverter: "InverterController",
+    discharge_rate_is_load_following: bool,
+) -> PeriodTarget:
+    """The wanted state for one period, from its plan row and one read of the
+    live inputs. Pure: the same arguments always give the same target.
+
+    The rules are the ones the write path has always applied, in the same
+    order -- rate mapping, the intra-period ceiling lift (#526, #811), the
+    IDLE-hold release (#786) and the discharge inhibit -- but fed from the
+    period's own plan row, so nothing depends on which day's plan the
+    controller's arrays hold (#952).
+    """
+    decision = period_data.decision
+    intent = decision.strategic_intent
+    # A quarter is 0.25 h on every day, DST included (time_utils.PERIOD_HOURS).
+    battery_action_kw = (decision.battery_action or 0.0) / PERIOD_HOURS
+
+    grid_charge, discharge_rate, block_passive_charging = inverter.compute_rates(
+        intent, battery_action_kw
+    )
+    charge_rate = inverter.compute_charge_rate(
+        intent, inverter.INTENT_TO_CONTROL[intent], battery_action_kw
+    )
+
+    verdict_open = decision.intra_period_discharge_allowed
+    planned_import = period_data.energy.grid_imported
+    # Only where the rate is a load-following ceiling: on a forced-power
+    # platform a lifted ceiling would force a full-power discharge (#324).
+    if discharge_rate_is_load_following and discharge_ceiling_lifts(
+        intent, verdict_open, planned_import
+    ):
+        discharge_rate = max(discharge_rate, intra_period_discharge_gate(True))
+
+    # The inhibit (e.g. an EV charging) forbids the battery serving the house:
+    # it zeroes a discharge rate and withdraws an IDLE-hold release.
+    discharge_authorized = (
+        idle_hold_releasable(verdict_open, planned_import) and not live.inhibit_active
+    )
+    if live.inhibit_active:
+        discharge_rate = 0
+
+    return PeriodTarget(
+        period_start=period_start,
+        period_index=period_index,
+        intent=intent,
+        battery_action_kw=battery_action_kw,
+        grid_charge=grid_charge,
+        discharge_rate=discharge_rate,
+        charge_rate=charge_rate,
+        block_passive_charging=block_passive_charging,
+        at_reserve_floor=live.at_reserve_floor,
+        discharge_authorized=discharge_authorized,
+        inhibit_active=live.inhibit_active,
+    )

@@ -18,6 +18,12 @@ from core.bess.dp_battery_algorithm import (
     optimize_battery_schedule,
     period_import_caps_kwh,
 )
+from core.bess.models import (
+    DecisionData,
+    EconomicData,
+    EnergyData,
+    PeriodData,
+)
 from core.bess.period_target import PeriodTarget
 from core.bess.price_manager import MockSource, PriceManager
 from core.bess.settings import (
@@ -553,3 +559,37 @@ def make_target(**overrides: Any) -> PeriodTarget:
     }
     fields.update(overrides)
     return PeriodTarget(**fields)
+
+
+def make_period_data(
+    period: int,
+    intent: str,
+    action_kwh: float,
+    *,
+    discharge_allowed: bool = False,
+    grid_imported: float = 0.0,
+    grid_exported: float = 0.0,
+    sell_price: float = 0.0,
+) -> PeriodData:
+    """One planned period as the schedule store holds it, keyed to today's
+    `period` -- what the hardware write path reads (#952)."""
+    return PeriodData(
+        period=period,
+        energy=EnergyData(
+            solar_production=0.0,
+            home_consumption=0.0,
+            battery_charged=max(action_kwh, 0.0),
+            battery_discharged=max(-action_kwh, 0.0),
+            grid_imported=grid_imported,
+            grid_exported=grid_exported,
+            battery_soe_start=10.0,
+            battery_soe_end=10.0,
+        ),
+        timestamp=time_utils.period_index_to_timestamp(period),
+        economic=EconomicData(sell_price=sell_price),
+        decision=DecisionData(
+            strategic_intent=intent,
+            battery_action=action_kwh,
+            intra_period_discharge_allowed=discharge_allowed,
+        ),
+    )

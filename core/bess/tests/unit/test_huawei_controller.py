@@ -7,6 +7,7 @@ import pytest
 from core.bess.exceptions import SystemConfigurationError
 from core.bess.huawei_controller import HuaweiController
 from core.bess.settings import BatterySettings
+from core.bess.tests.helpers import make_target
 
 
 def make_intents(hourly: dict[int, str], default: str = "IDLE") -> list[str]:
@@ -930,10 +931,12 @@ def surplus_destination_per_period(
         )
         success, error = controller.apply_period(
             select,
-            grid_charge,
-            discharge_rate,
-            block_passive_charging,
-            strategic_intent=intent,
+            make_target(
+                grid_charge=grid_charge,
+                discharge_rate=discharge_rate,
+                block_passive_charging=block_passive_charging,
+                intent=intent,
+            ),
         )
         assert success, error
         assert select.option is not None
@@ -1008,7 +1011,13 @@ class TestExcessPvFollowsThePlan:
         )
 
         success, error = controller.apply_period(
-            select, grid_charge, discharge_rate, block, strategic_intent="SOLAR_EXPORT"
+            select,
+            make_target(
+                grid_charge=grid_charge,
+                discharge_rate=discharge_rate,
+                block_passive_charging=block,
+                intent="SOLAR_EXPORT",
+            ),
         )
 
         assert not success

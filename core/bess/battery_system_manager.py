@@ -6,6 +6,7 @@ Complete replacement for battery_system.py that preserves ALL functionality.
 import json
 import logging
 import os
+import threading
 import traceback
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
@@ -42,7 +43,7 @@ from .exceptions import (
     PeakShavingSensorError,
     SystemConfigurationError,
 )
-from .execution_model import PlatformCapabilities, intra_period_discharge_gate
+from .execution_model import PlatformCapabilities
 from .growatt_min_controller import GrowattMinController
 from .growatt_sph_controller import GrowattSphController
 from .ha_api_controller import HomeAssistantAPIController
@@ -67,6 +68,14 @@ from .models import (
 )
 from .octopus_energy_source import OctopusEnergySource
 from .official_nordpool_source import OfficialNordpoolSource
+from .period_target import (
+    ApplyTrigger,
+    LiveInputs,
+    PendingFailure,
+    PeriodTarget,
+    derive_period_target,
+    planned_rates,
+)
 from .power_down_outcome import PowerDownSessionOutcome, match_rewarded_octopoints
 from .power_monitor import HomePowerMonitor
 from .prediction_snapshot import PredictionSnapshotStore, _period_data_from_dict
@@ -89,7 +98,6 @@ from .settings import (
 from .solax_controller import SolaxController
 from .solax_modbus_growatt_controller import SolaxModbusGrowattController
 from .solis_modbus_controller import SolisModbusController
-from .strategic_intent import discharge_ceiling_lifts, idle_hold_releasable
 from .terminal_value import TerminalValueCurve, calculate_terminal_curve
 from .time_utils import (
     PERIODS_PER_DAY_NORMAL,
@@ -188,6 +196,13 @@ def _stop_retrying(view: DailyView) -> DailyView | None:
     if not view.finalization_pending:
         return None
     return replace(view, finalization_pending=False)
+
+
+def _same_instant(a: datetime, b: datetime) -> bool:
+    """Equal as instants. Zoned datetimes sharing a ZoneInfo compare by wall
+    time and ignore `fold`, so the two passes of the repeated autumn hour
+    would otherwise compare equal."""
+    return a.astimezone(UTC) == b.astimezone(UTC)
 
 
 class BatterySystemManager:
@@ -295,22 +310,16 @@ class BatterySystemManager:
         self._current_schedule = None
         self._initial_soc_pct = None  # SOC at midnight (%), set at period 0
 
-        # Discharge inhibit tracking
-        self._desired_discharge_rate: int = 0  # Rate from schedule before inhibit
-        self._desired_grid_charge: bool = False  # grid_charge alongside the rate above
-        self._desired_block_passive_charging: bool = False  # alongside the rate above
-        self._desired_strategic_intent: str = ""  # alongside the rate above
-        self._desired_charge_rate: int = (
-            100  # GRID_CHARGING rate (#754) alongside the rate above
-        )
-        self._desired_discharge_authorized: bool = (
-            False  # DP's discharge verdict (#786) alongside the rate above
-        )
-        self._last_applied_discharge_rate: int = 0  # Last rate written to inverter
-        # Release actually written alongside it (#786): the plan's decision
-        # with the discharge inhibit applied, so an inhibit toggling on an IDLE
-        # period (rate 0 either way) still triggers a rewrite.
-        self._last_applied_discharge_authorized: bool = False
+        # Per-period hardware control (#952, architecture.md → Hardware
+        # Control). One lock serialises every write of a period's controls;
+        # the minute tick compares with the last *attempted* target so a
+        # failed write is retried by the timed retries, not every minute.
+        self._control_lock = threading.Lock()
+        self._last_attempted: PeriodTarget | None = None
+        self._last_applied: PeriodTarget | None = None
+        self._pending_failure: PendingFailure | None = None
+        # A missing plan is reported once per period, not once per minute.
+        self._no_plan_reported_for: datetime | None = None
 
         # Export-limit curtailment state (#269) — tracks whether the hardware
         # is currently curtailed so release can fire even on a period whose
@@ -1019,11 +1028,9 @@ class BatterySystemManager:
                 # Applied TOU/VPP state on self._inverter_controller is left
                 # untouched — there's only ever one instance now (#369), so
                 # there's nothing to carry forward or swap in. current_schedule
-                # IS refreshed here (unlike TOU/VPP state) because
-                # _apply_period_schedule reads current_schedule.actions for
-                # every per-period hardware write, even on a not-apply cycle
-                # where the DP re-optimized battery-action magnitudes without
-                # changing which TOU/VPP mode is active.
+                # IS refreshed here (unlike TOU/VPP state) for the display
+                # paths that read it. The per-period hardware write reads the
+                # schedule store by period start, not these arrays (#952).
                 # Nothing in the plan changed, but the inverter may still have
                 # lost a segment we programmed or restored one we did not
                 # (issue #551). Since #554 the write path is skipped on cycles
@@ -3994,248 +4001,171 @@ class BatterySystemManager:
             )
 
     def _apply_period_schedule(self, period: int) -> None:
-        """Apply period settings with proper charge/discharge power rates.
+        """The quarterly cycle's write of one of today's periods.
 
-        Uses per-period strategic intent for full quarterly resolution control.
-        Delegates the intent→rates mapping and hardware write to the inverter controller.
+        `period` is the current period, computed from the clock by the cycle
+        that calls this; the write itself goes through the one reconcile entry
+        point (`docs/agents/architecture.md` → Hardware Control, #952).
         """
-        # Guard: period must be within the strategic intents array
-        if period >= len(self._inverter_controller.strategic_intents):
-            logger.warning(
-                "Period %d exceeds strategic intents length %d",
-                period,
-                len(self._inverter_controller.strategic_intents),
-            )
-            return
-
-        strategic_intent = self._inverter_controller.strategic_intents[period]
-
-        # Get battery action for this specific period (kWh → kW)
-        battery_action_kwh = 0.0
-        battery_action_kw = 0.0
-        if (
-            self._inverter_controller.current_schedule
-            and self._inverter_controller.current_schedule.actions
-        ):
-            if period < len(self._inverter_controller.current_schedule.actions):
-                battery_action_kwh = self._inverter_controller.current_schedule.actions[
-                    period
-                ]
-                num_periods = len(self._inverter_controller.current_schedule.actions)
-                period_duration_hours = 24.0 / num_periods
-                battery_action_kw = battery_action_kwh / period_duration_hours
-
-        # Delegate intent→rates mapping to the inverter controller
-        grid_charge, discharge_rate, block_passive_charging = (
-            self._inverter_controller.compute_rates_for_period(
-                period, battery_action_kw
-            )
+        self._reconcile(
+            time_utils.period_index_to_timestamp(period), ApplyTrigger.QUARTERLY
         )
-        # #754: the action-derived GRID_CHARGING rate, computed here (where
-        # `period` and `battery_action_kw` are known exactly) rather than
-        # re-derived from wall-clock time inside the controller -- which
-        # could not tell "the period this write is about" apart from
-        # "whatever period it happens to be right now" once a retry
-        # (_schedule_period_retry) fires minutes later against a plan whose
-        # rate can change every period.
-        assert self._inverter_controller is not None  # already dereferenced above
-        charge_rate = self._inverter_controller.compute_charge_rate(
-            strategic_intent,
-            self._inverter_controller.INTENT_TO_CONTROL[strategic_intent],
-            battery_action_kw,
-        )
-
-        # Intra-period discharge gate: the optimizer's planned rate is a
-        # 15-min average, but load_first lets the battery cover an
-        # intra-period solar/load deficit beyond that average. Allow that only
-        # when the stored energy is worth less than buying from grid now --
-        # a comparison the DP makes where it owns the value function and
-        # records as `decision.intra_period_discharge_allowed` (#526). Only
-        # valid where discharge_rate is a load-following ceiling -- on
-        # platforms where it's an immediate forced power command (VPP-style
-        # control), opening the gate would force a full-power discharge
-        # instead of gently covering a deficit (#324).
-        #
-        # `max(planned, gate)` -- the gate may only raise the ceiling, never
-        # lower an already-committed plan. For SOLAR_EXPORT/SOLAR_STORAGE the
-        # planned baseline is always 0, so the gate fully determines the
-        # outcome; LOAD_SUPPORT has a nonzero plan-scaled baseline to protect.
-        #
-        # LOAD_SUPPORT was removed from this gate by #393 as "a broad override
-        # of the #147 reservation pacing" and re-landed by #520, because that
-        # reasoning double-counts the reservation. The DP's authorization IS
-        # a dV/dSoE comparison -- the future value the pacing protects is
-        # already inside it. Gate closed -> import, reservation protected by
-        # construction. Gate open -> the energy is worth more now than later,
-        # so there is nothing being reserved. The gate does not override
-        # reservation pacing; it evaluates it. #393's headline "the gate
-        # evaluates true for 76% of LOAD_SUPPORT periods" measured
-        # gate-OPENNESS, not pacing-override: it means that in 76% of those
-        # periods battery-now genuinely beat grid-now. (Corpus-wide, measured
-        # post-#526: the gate is open in 431/603 = 71.5% of LOAD_SUPPORT
-        # periods and raises the ceiling above the plan-scaled rate in 427 of
-        # them -- this is a broad behaviour by design, and the argument above
-        # is why that breadth is correct rather than alarming.)
-        # Read through the capability object, not off the controller
-        # directly: it is the one place the platform is interpreted, and for
-        # Solis the two used to disagree -- it declares `period_list` (no
-        # per-period rate) while inheriting the base class's load-following
-        # True, so the planner and this write path read the same hardware two
-        # different ways. Solis now declares both explicitly; routing through
-        # the capability is what keeps a future platform from re-opening it.
-        if self.platform_capabilities.discharge_rate_is_load_following:
-            # Resolved by exact timestamp (not positional index -
-            # optimization_period) so the standalone next-day schedule
-            # (period_data[0] anchored to tomorrow 00:00 despite
-            # optimization_period=0) is never misread as today's period.
-            target_timestamp = time_utils.period_index_to_timestamp(period)
-            period_data = self.schedule_store.get_period_data_at(target_timestamp)
-            # Which intents lift, and IDLE's fall-through condition (#811), live
-            # in `strategic_intent.discharge_ceiling_lifts`.
-            if period_data is not None and discharge_ceiling_lifts(
-                strategic_intent,
-                period_data.decision.intra_period_discharge_allowed,
-                period_data.energy.grid_imported,
-            ):
-                discharge_rate = max(discharge_rate, intra_period_discharge_gate(True))
-                if strategic_intent == "IDLE":
-                    logger.info(
-                        "Period %d: IDLE discharge ceiling lifted to %d%% "
-                        "(open verdict, planned import %.4f kWh within noise floor)",
-                        period,
-                        discharge_rate,
-                        period_data.energy.grid_imported,
-                    )
-
-        # PV export-limit curtailment (issue #269): opt-in, platform-agnostic
-        # decision — curtail whenever this period is exporting at a sell
-        # price below the configured floor, regardless of strategic_intent
-        # (the reporting evidence showed the "battery full" case classifies
-        # as SOLAR_STORAGE, not SOLAR_EXPORT, since the battery is still
-        # charging at its rate limit while the surplus above that rate
-        # exports). No-op on platforms without supports_export_limit_control
-        # via InverterController.apply_export_limit's base implementation.
-        #
-        # The write is skipped only when there's genuinely nothing to assert:
-        # no export this period AND the hardware isn't currently curtailed.
-        # Any exporting period actively (re)asserts the correct state either
-        # way, and _export_limit_curtailed additionally forces a release on
-        # a later *non*-exporting period that would otherwise leave an
-        # earlier curtailment stuck on with no further write to clear it.
-        #
-        # A write failure here (e.g. an unconfigured entity) must not take
-        # down the rest of this period's hardware apply below.
-        if self.battery_settings.export_curtailment_enabled:
-            target_timestamp = time_utils.period_index_to_timestamp(period)
-            period_data = self.schedule_store.get_period_data_at(target_timestamp)
-            if period_data is not None and (
-                period_data.energy.grid_exported > 0 or self._export_limit_curtailed
-            ):
-                should_curtail = self.battery_settings.should_curtail_export(
-                    period_data.energy.grid_exported,
-                    period_data.economic.sell_price,
-                )
-                try:
-                    self._inverter_controller.apply_export_limit(
-                        self.controller, should_curtail
-                    )
-                    self._export_limit_curtailed = should_curtail
-                    self._runtime_failure_tracker.dismiss_by_category(
-                        "export_limit_curtailment"
-                    )
-                except Exception as e:
-                    # ha_api_controller's own retry logic already records a
-                    # failure under this same category via record_failure_once
-                    # for HTTP-level errors, so use record_failure_once here
-                    # too (rather than record_failure) to coalesce with it
-                    # instead of producing a second banner entry for one
-                    # underlying failure.
-                    self._runtime_failure_tracker.record_failure_once(
-                        category="export_limit_curtailment",
-                        operation=f"Period {period}: apply export-limit curtailment",
-                        error=e,
-                    )
-
-        at_reserve_floor = self._at_reserve_floor()
-
-        # Store the schedule's desired discharge rate before inhibit check so that
-        # apply_discharge_inhibit() can restore it when the inhibit sensor clears.
-        self._desired_discharge_rate = discharge_rate
-        self._desired_grid_charge = grid_charge
-        self._desired_block_passive_charging = block_passive_charging
-        self._desired_strategic_intent = strategic_intent
-        self._desired_charge_rate = charge_rate
-        self._desired_discharge_authorized = self._planned_discharge_authorized(period)
-        discharge_authorized = self._inhibit_gated(self._desired_discharge_authorized)
-
-        # Check discharge inhibit (e.g. EV actively charging during Tibber grid award)
-        if discharge_rate > 0:
-            if self.controller.get_discharge_inhibit_active():
-                logger.info(
-                    "Period %d: Discharge inhibited by external sensor — setting discharge rate to 0%%",
-                    period,
-                )
-                discharge_rate = 0
-
-        logger.info(
-            "Period %d (%s): Intent=%s, Action=%.2f kWh (%.2f kW), DischargeRate=%d%%",
-            period,
-            format_period(period),
-            strategic_intent,
-            battery_action_kwh,
-            battery_action_kw,
-            discharge_rate,
-        )
-
-        logger.debug(
-            "HARDWARE: Setting grid charge to %s for period %d",
-            grid_charge,
-            period,
-        )
-        logger.info(
-            "HARDWARE: Setting discharge power rate to %d%% for period %d",
-            discharge_rate,
-            period,
-        )
-
-        # Delegate hardware write to the inverter controller.
-        # This is complementary to _hardware_write_pending (which retries the
-        # full TOU schedule on the next hourly cycle).  This retry targets the
-        # per-period write at finer granularity within the 15-min window.
-        success, error_msg = self._inverter_controller.apply_period(
-            self.controller,
-            grid_charge,
-            discharge_rate,
-            block_passive_charging,
-            strategic_intent,
-            at_reserve_floor,
-            charge_rate,
-            discharge_authorized,
-        )
-
-        if not success:
-            retry_scheduled = self._schedule_period_retry(
-                period,
-                grid_charge,
-                discharge_rate,
-                block_passive_charging,
-                strategic_intent,
-                charge_rate=charge_rate,
-                discharge_authorized=self._desired_discharge_authorized,
-            )
-            if not retry_scheduled:
-                self._report_period_apply_failure(
-                    f"Period {period} ({format_period(period)}): Could not apply "
-                    f"optimization to inverter, no retry available",
-                    error_msg,
-                )
-        else:
-            self._last_applied_discharge_rate = discharge_rate
-            self._last_applied_discharge_authorized = discharge_authorized
-            self._runtime_failure_tracker.dismiss_by_category("period_apply")
-
         # Apply charging power rate (BSM-level concern: uses power monitor)
         self.adjust_charging_power()
+
+    def reconcile_current_period(self, trigger: ApplyTrigger) -> bool:
+        """Reconcile the period the clock is in now -- what retries and the
+        minute tick call. Returns whether the inverter holds the wanted state
+        (True also when there was nothing to write). A fresh install with no
+        inverter platform has nothing to reconcile."""
+        if not self.is_configured:
+            return True
+        return self._reconcile(time_utils.current_period_start(), trigger)
+
+    def _reconcile(self, period_start: datetime, trigger: ApplyTrigger) -> bool:
+        """The only path that writes a period's controls to the inverter.
+
+        Holds `_control_lock` so a quarterly cycle, a retry and a minute tick
+        never write concurrently. A minute tick that finds the lock held skips
+        instead of waiting: the writer holding it is applying the current
+        state anyway, and queued ticks would pile up behind a slow cloud
+        write.
+        """
+        if not self._control_lock.acquire(
+            blocking=trigger is not ApplyTrigger.MINUTE_TICK
+        ):
+            logger.debug("Reconcile (%s) skipped: another write in progress", trigger)
+            return True
+        try:
+            return self._reconcile_locked(period_start, trigger)
+        finally:
+            self._control_lock.release()
+
+    def _reconcile_locked(self, period_start: datetime, trigger: ApplyTrigger) -> bool:
+        assert self._inverter_controller is not None
+        if trigger is ApplyTrigger.RETRY and not self._retry_still_due(period_start):
+            return True
+        # The tick re-checks a quarter already attempted; writing a new one is
+        # the quarterly cycle's job. At :00 the tick would otherwise write the
+        # new quarter from the plan in force before the re-plan -- a second
+        # write every quarter, racing the cycle's TOU/VPP writes -- and before
+        # the first optimization it would report a missing plan (#952 review).
+        last = self._last_attempted
+        if trigger is ApplyTrigger.MINUTE_TICK and not (
+            last is not None and _same_instant(last.period_start, period_start)
+        ):
+            return True
+        period = time_utils.timestamp_to_period_index(period_start)
+        pt = format_period(period)
+
+        # The plan is looked up by the period's start instant, never by a
+        # quarter index into arrays the 23:55 next-day run replaces (#952).
+        period_data = self.schedule_store.get_period_data_at(period_start)
+        if period_data is None:
+            reported = self._no_plan_reported_for
+            if reported is None or not _same_instant(reported, period_start):
+                self._no_plan_reported_for = period_start
+                self._report_period_apply_failure(
+                    f"Period {period} ({pt}): no plan for this period, "
+                    "inverter left unchanged",
+                    "No optimization result covers this period",
+                )
+            return False
+
+        if trigger is ApplyTrigger.QUARTERLY:
+            self._apply_export_curtailment(period, period_data)
+
+        # Each live input is read exactly once per reconcile.
+        live = LiveInputs(
+            inhibit_active=self.controller.get_discharge_inhibit_active(),
+            at_reserve_floor=self._at_reserve_floor(),
+        )
+        target = derive_period_target(
+            period_start,
+            period,
+            period_data,
+            live,
+            self._inverter_controller,
+            self.platform_capabilities.discharge_rate_is_load_following,
+        )
+
+        # A tick with nothing new to say writes nothing: an unchanged target
+        # was already attempted, and a failed attempt is retried by the timed
+        # retries, not every minute (#741).
+        if trigger is ApplyTrigger.MINUTE_TICK and target == self._last_attempted:
+            return True
+        self._last_attempted = target
+
+        logger.info(
+            "Period %d (%s) [%s]: Intent=%s, Action=%.2f kW, DischargeRate=%d%%%s",
+            period,
+            pt,
+            trigger.value,
+            target.intent,
+            target.battery_action_kw,
+            target.discharge_rate,
+            " (discharge inhibited)" if target.inhibit_active else "",
+        )
+
+        success, error_msg = self._inverter_controller.apply_period(
+            self.controller, target
+        )
+        if success:
+            self._last_applied = target
+            # Ends this period's retries, or an earlier period's whose jobs
+            # never ran (a misfire): a successful period clears the banner, so
+            # an old failure must not surface later when another one fails.
+            self._end_pending_failure(report=False)
+            self._runtime_failure_tracker.dismiss_by_category("period_apply")
+            return True
+
+        self._on_apply_failure(target, trigger, error_msg)
+        return False
+
+    def _apply_export_curtailment(self, period: int, period_data: PeriodData) -> None:
+        """PV export-limit curtailment (issue #269): opt-in, platform-agnostic.
+
+        Curtail whenever this period is exporting at a sell price below the
+        configured floor, regardless of strategic_intent (the reporting
+        evidence showed the "battery full" case classifies as SOLAR_STORAGE,
+        not SOLAR_EXPORT). No-op on platforms without
+        supports_export_limit_control via InverterController.apply_export_limit.
+
+        The write is skipped only when there's genuinely nothing to assert: no
+        export this period AND the hardware isn't currently curtailed. Any
+        exporting period (re)asserts the correct state, and
+        _export_limit_curtailed forces a release on a later non-exporting
+        period that would otherwise leave an earlier curtailment stuck on.
+
+        A write failure here (e.g. an unconfigured entity) must not take down
+        the rest of this period's hardware apply.
+        """
+        if not self.battery_settings.export_curtailment_enabled:
+            return
+        if not (period_data.energy.grid_exported > 0 or self._export_limit_curtailed):
+            return
+        assert self._inverter_controller is not None
+        should_curtail = self.battery_settings.should_curtail_export(
+            period_data.energy.grid_exported,
+            period_data.economic.sell_price,
+        )
+        try:
+            self._inverter_controller.apply_export_limit(
+                self.controller, should_curtail
+            )
+            self._export_limit_curtailed = should_curtail
+            self._runtime_failure_tracker.dismiss_by_category(
+                "export_limit_curtailment"
+            )
+        except Exception as e:
+            # ha_api_controller's own retry logic already records a failure
+            # under this same category via record_failure_once for HTTP-level
+            # errors, so coalesce with it instead of a second banner entry.
+            self._runtime_failure_tracker.record_failure_once(
+                category="export_limit_curtailment",
+                operation=f"Period {period}: apply export-limit curtailment",
+                error=e,
+            )
 
     def _report_period_apply_failure(self, operation: str, error_msg: str) -> None:
         """Show one banner for the most recent period that could not be applied."""
@@ -4291,156 +4221,137 @@ class BatterySystemManager:
         current_soe = self.battery_settings.total_capacity * soc / 100.0
         return current_soe <= self.battery_settings.min_soe_kwh
 
-    def _planned_discharge_authorized(self, period: int) -> bool:
-        """Whether the plan lets a forced-power platform release the IDLE hold
-        this period (#786); the rule lives in
-        `strategic_intent.idle_hold_releasable`.
+    # Timed retries of a failed period write, minutes after the FIRST attempt
+    # (the old chain measured the second from the first retry: +3, +11).
+    _PERIOD_RETRY_DELAYS_MIN: ClassVar[list[int]] = [3, 8]
 
-        Resolved by exact timestamp, like the intra-period gate, so the
-        standalone next-day schedule (period_data[0] anchored to tomorrow 00:00
-        despite optimization_period=0) is never misread as today's period.
+    def _run_period_retry(self) -> None:
+        """A retry job. It carries no command: it reconciles the period the
+        clock is in now, so a re-plan or an inhibit change since the failure
+        is what gets written (#952)."""
+        self._reconcile(time_utils.current_period_start(), ApplyTrigger.RETRY)
 
-        False when the schedule store has no period: absence of an economic
-        basis is not permission (#526), and the hold is today's behaviour.
-        """
-        target_timestamp = time_utils.period_index_to_timestamp(period)
-        period_data = self.schedule_store.get_period_data_at(target_timestamp)
-        if period_data is None:
+    def _retry_still_due(self, period_start: datetime) -> bool:
+        """Under the lock, before a retry writes: is there still a pending
+        failure, and is it for the period the clock is in? A retry whose
+        period has ended is dropped -- its period is over, and writing the
+        current period is the quarterly cycle's job."""
+        pending = self._pending_failure
+        if pending is None:
             return False
-        return idle_hold_releasable(
-            period_data.decision.intra_period_discharge_allowed,
-            period_data.energy.grid_imported,
+        if _same_instant(pending.period_start, period_start):
+            self._pending_failure = replace(pending, attempts=pending.attempts + 1)
+            return True
+        logger.warning(
+            "Retry for period %s dropped: that period has ended",
+            pending.period_start.strftime("%H:%M"),
         )
+        self._end_pending_failure(report=True)
+        return False
 
-    def _inhibit_gated(self, discharge_authorized: bool) -> bool:
-        """A released IDLE hold lets the battery serve the house, which is
-        exactly what the discharge inhibit (e.g. an EV charging) forbids. The
-        inhibit only zeroes a *nonzero* discharge rate, and IDLE's is already
-        0, so the hold was what kept the battery out of the load: with the
-        inhibit active the release is withdrawn (#786)."""
-        return (
-            discharge_authorized and not self.controller.get_discharge_inhibit_active()
-        )
+    def _on_apply_failure(
+        self, target: PeriodTarget, trigger: ApplyTrigger, error: str
+    ) -> None:
+        """Record a failed write and arrange its retries (#952, #875).
 
-    _PERIOD_RETRY_DELAYS_MIN: ClassVar[list[int]] = [
-        3,
-        8,
-    ]  # retry at +3 min and +8 min within a 15-min period
-
-    def _schedule_period_retry(
-        self,
-        period: int,
-        grid_charge: bool,
-        discharge_rate: int,
-        block_passive_charging: bool = False,
-        strategic_intent: str = "",
-        attempt: int = 1,
-        charge_rate: int = 100,
-        discharge_authorized: bool = False,
-    ) -> bool:
-        """Schedule a one-shot retry of period hardware write.
-
-        Retries twice within the 15-min period window (at +3 min and +8 min).
-        Returns whether a retry was scheduled; it is not when the scheduler
-        does not exist yet (startup applies a period before it is created), and
-        the caller must then report the failure itself. No period_apply banner
-        is raised while a retry is pending, only once they run out (#875); a
-        service call that used up its own attempts raises its own banner.
-
-        charge_rate (#754) is captured here at the *original* period, same as
-        every other argument -- it must replay this period's actual planned
-        rate on retry, not whatever period the wall clock has moved to by
-        the time the retry fires.
-
-        discharge_authorized (#786) is captured the same way, for the same
-        reason: it is the plan's decision for *this* period, and the wall clock
-        may have moved into one whose decision differs by the time the retry
-        fires. It is the plan's value, not the inhibit-gated one: the inhibit is
-        re-read when the retry fires.
+        No period_apply banner while a retry is pending, only once they run
+        out; a service call that used up its own attempts raises its own.
         """
-        max_attempts = len(self._PERIOD_RETRY_DELAYS_MIN)
-        if attempt > max_attempts:
-            return False
+        period = target.period_index
+        pt = format_period(period)
+        pending = self._pending_failure
+        if pending is not None and _same_instant(
+            pending.period_start, target.period_start
+        ):
+            self._pending_failure = replace(pending, error=error)
+            if trigger is ApplyTrigger.RETRY and pending.attempts > len(
+                self._PERIOD_RETRY_DELAYS_MIN
+            ):
+                self._pending_failure = None
+                self._report_period_apply_failure(
+                    f"Period {period} ({pt}): Failed to apply optimization "
+                    f"after {pending.attempts} attempts",
+                    error,
+                )
+            return
+
+        # A pending failure for another period: that period is over and no
+        # write for it succeeded.
+        self._end_pending_failure(report=True)
 
         if not self._scheduler:
             logger.warning("Cannot schedule period retry — no scheduler available")
-            return False
+            self._report_period_apply_failure(
+                f"Period {period} ({pt}): Could not apply "
+                f"optimization to inverter, no retry available",
+                error,
+            )
+            return
 
         from apscheduler.triggers.date import DateTrigger
 
-        delay_min = self._PERIOD_RETRY_DELAYS_MIN[attempt - 1]
-        retry_time = time_utils.now() + timedelta(minutes=delay_min)
-        pt = format_period(period)
-
-        def retry_period_write():
-            logger.info(
-                "Retrying period %d (%s) hardware write (attempt %d/%d)",
-                period,
-                pt,
-                attempt + 1,
-                max_attempts + 1,
+        # In UTC: minutes added to a zoned time are wall-clock minutes, which
+        # on the fall-back night land an hour off (#952 review).
+        first_attempt_at = time_utils.now().astimezone(UTC)
+        job_ids = []
+        for n, delay_min in enumerate(self._PERIOD_RETRY_DELAYS_MIN, start=1):
+            job_id = f"period_retry_{target.period_start:%Y%m%d%H%M}_{n}"
+            self._scheduler.add_job(
+                self._run_period_retry,
+                DateTrigger(run_date=first_attempt_at + timedelta(minutes=delay_min)),
+                id=job_id,
+                misfire_grace_time=60,
             )
-            retry_authorized = self._inhibit_gated(discharge_authorized)
-            success, error_msg = self._inverter_controller.apply_period(
-                self.controller,
-                grid_charge,
-                discharge_rate,
-                block_passive_charging,
-                strategic_intent,
-                self._at_reserve_floor(),
-                charge_rate,
-                retry_authorized,
-            )
-            if not success:
-                if attempt < max_attempts:
-                    logger.warning(
-                        "Period %d (%s): retry %d failed, retrying in %d min: %s",
-                        period,
-                        pt,
-                        attempt,
-                        self._PERIOD_RETRY_DELAYS_MIN[attempt] - delay_min,
-                        error_msg,
-                    )
-                    self._schedule_period_retry(
-                        period,
-                        grid_charge,
-                        discharge_rate,
-                        block_passive_charging,
-                        strategic_intent,
-                        attempt + 1,
-                        charge_rate,
-                        discharge_authorized,
-                    )
-                else:
-                    self._report_period_apply_failure(
-                        f"Period {period} ({pt}): Failed to apply "
-                        f"optimization after {max_attempts + 1} attempts",
-                        error_msg,
-                    )
-            else:
-                logger.info(
-                    "Period %d (%s) hardware write succeeded on retry %d",
-                    period,
-                    pt,
-                    attempt,
-                )
-                self._last_applied_discharge_rate = discharge_rate
-                self._last_applied_discharge_authorized = retry_authorized
-                self._runtime_failure_tracker.dismiss_by_category("period_apply")
-
-        self._scheduler.add_job(
-            retry_period_write,
-            DateTrigger(run_date=retry_time),
-            misfire_grace_time=60,
+            job_ids.append(job_id)
+        self._pending_failure = PendingFailure(
+            period_start=target.period_start,
+            period_index=target.period_index,
+            first_attempt_at=first_attempt_at,
+            attempts=1,
+            error=error,
+            job_ids=tuple(job_ids),
         )
         logger.info(
-            "Scheduled period %d (%s) retry %d at %s",
+            "Period %d (%s) write failed; retries at +%s min",
             period,
             pt,
-            attempt,
-            retry_time.strftime("%H:%M:%S"),
+            "/+".join(str(d) for d in self._PERIOD_RETRY_DELAYS_MIN),
         )
-        return True
+
+    def _end_pending_failure(self, report: bool) -> None:
+        """Clear the pending failure and remove its retry jobs that have not
+        run. With `report`, show its banner -- unless a write for that period
+        succeeded after all."""
+        pending = self._pending_failure
+        if pending is None:
+            return
+        self._pending_failure = None
+
+        from apscheduler.jobstores.base import JobLookupError
+
+        assert self._scheduler is not None  # a pending failure has jobs
+        now = time_utils.now().astimezone(UTC)
+        for job_id, delay_min in zip(
+            pending.job_ids, self._PERIOD_RETRY_DELAYS_MIN, strict=True
+        ):
+            try:
+                self._scheduler.remove_job(job_id)
+            except JobLookupError:
+                # A date job is removed once it has run; any other miss is a bug.
+                if pending.first_attempt_at + timedelta(minutes=delay_min) > now:
+                    raise
+
+        applied = self._last_applied
+        if report and not (
+            applied is not None
+            and _same_instant(applied.period_start, pending.period_start)
+        ):
+            period = pending.period_index
+            self._report_period_apply_failure(
+                f"Period {period} ({format_period(period)}): Could not apply "
+                "optimization to inverter before the period ended",
+                pending.error,
+            )
 
     def _calculate_initial_cost_basis(self, current_period: int) -> float:
         """Calculate marginal cost of battery energy using historical data.
@@ -5111,15 +5022,22 @@ class BatterySystemManager:
         assert self._inverter_controller is not None
 
         try:
-            now = time_utils.now()
-            current_period = time_utils.timestamp_to_period_index(now)
-            settings = self._inverter_controller.get_period_settings(current_period)
-            charge_rate = settings["charge_rate"]
+            # Keyed by time, like the period write: after 23:55 the controller's
+            # arrays hold tomorrow's plan (#952).
+            period_data = self.schedule_store.get_period_data_at(
+                time_utils.current_period_start()
+            )
+            if period_data is None:
+                # The reconcile reports the missing plan; nothing to adjust to.
+                logger.warning("Charging power not adjusted: no plan for this period")
+                return
+            rates = planned_rates(period_data, self._inverter_controller)
+            charge_rate = rates.charge_rate
 
             if self._power_monitor:
                 self._power_monitor.update_target_charging_power(charge_rate)
                 self._power_monitor.adjust_battery_charging(
-                    grid_charging=settings["grid_charge"]
+                    grid_charging=rates.grid_charge
                 )
             else:
                 # Power monitor disabled — write charge rate directly so the
@@ -5143,61 +5061,6 @@ class BatterySystemManager:
             # exhausted. A transient HA failure skips this tick rather than escaping to
             # APScheduler; the inverter keeps its current rate (issue #643).
             logger.error("Failed to adjust charging power: %s", str(e))
-
-    def apply_discharge_inhibit(self) -> None:
-        """React to discharge inhibit sensor changes within ~1 minute.
-
-        Called every minute by the scheduler. Compares the current inhibit sensor
-        state against the last applied discharge rate and writes to the inverter
-        only when the state has actually changed, avoiding unnecessary Modbus writes.
-        """
-        if not self.is_configured:
-            return
-        inhibit_active = self.controller.get_discharge_inhibit_active()
-        target_rate = 0 if inhibit_active else self._desired_discharge_rate
-
-        authorized = self._desired_discharge_authorized and not inhibit_active
-        if (
-            target_rate == self._last_applied_discharge_rate
-            and authorized == self._last_applied_discharge_authorized
-        ):
-            return
-
-        if inhibit_active:
-            logger.info(
-                "Discharge inhibit became active — suppressing discharge (was %d%%)",
-                self._last_applied_discharge_rate,
-            )
-        else:
-            logger.info(
-                "Discharge inhibit released — restoring discharge rate to %d%%",
-                self._desired_discharge_rate,
-            )
-
-        # Route through the inverter controller's own per-period write path
-        # (same as _apply_period_schedule) rather than writing the EMS
-        # discharge_rate entity directly -- on VPP-style platforms
-        # (discharge_rate_is_load_following False) that entity is never
-        # read by hardware, which made this a dead write there (#324).
-        success, _ = self._inverter_controller.apply_period(
-            self.controller,
-            self._desired_grid_charge,
-            target_rate,
-            self._desired_block_passive_charging,
-            self._desired_strategic_intent,
-            # Fresh, not the value from the scheduled write: this runs
-            # mid-period, and omitting it would default to False and
-            # re-assert the battery_first hold #592 released.
-            self._at_reserve_floor(),
-            self._desired_charge_rate,
-            authorized,
-        )
-        # A failed write is not applied: leave the old value so the next
-        # minute's call sees the change again and retries it (#875).
-        if not success:
-            return
-        self._last_applied_discharge_rate = target_rate
-        self._last_applied_discharge_authorized = authorized
 
     def get_settings(self):
         """Get settings - return dataclasses directly for API layer conversion."""

@@ -25,6 +25,9 @@ TIMEZONE = ZoneInfo("Europe/Stockholm")
 INTERVAL_MINUTES = 15  # Quarterly resolution
 PERIODS_PER_HOUR = 4
 PERIODS_PER_DAY_NORMAL = 96
+# Periods are counted in elapsed time, so every period is a quarter of a real
+# hour -- also on a 92- or 100-period DST day. `24 / period_count` is not.
+PERIOD_HOURS = INTERVAL_MINUTES / 60
 
 
 def now() -> datetime:
@@ -232,6 +235,12 @@ def get_current_period_index() -> int:
     """
     now = datetime.now(tz=TIMEZONE)
     return timestamp_to_period_index(now)
+
+
+def current_period_start() -> datetime:
+    """Start instant of the period containing now -- the key a per-period
+    hardware write looks its plan up by (#952)."""
+    return period_index_to_timestamp(timestamp_to_period_index(now()))
 
 
 def period_wall_clock(period_index: int) -> tuple[int, int]:

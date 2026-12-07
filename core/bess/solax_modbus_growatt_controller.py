@@ -76,6 +76,7 @@ from .dp_schedule import DPSchedule
 from .growatt_min_controller import GrowattMinController
 from .ha_api_controller import SOLAX_GROWATT_MIN_TOU_SUFFIXES
 from .health_check import perform_health_check
+from .period_target import PeriodTarget
 from .settings import BatterySettings
 from .vpp_load_tracking import VPP_HOLD_POWER_PCT
 
@@ -242,23 +243,12 @@ class SolaxModbusGrowattController(GrowattMinController):
 
     # ── Hardware interface ────────────────────────────────────────────────────
 
-    def apply_period(
-        self,
-        controller,
-        grid_charge: bool,
-        discharge_rate: int,
-        block_passive_charging: bool = False,
-        strategic_intent: str = "",
-        at_reserve_floor: bool = False,
-        charge_rate: int = 100,
-        discharge_authorized: bool = False,
-    ) -> tuple[bool, str]:
+    def apply_period(self, controller, target: PeriodTarget) -> tuple[bool, str]:
         """Write period control settings for the current control mode.
 
-        Args:
-            controller: HomeAssistantAPIController instance
-            grid_charge: Whether to enable grid charging
-            discharge_rate: Discharge power rate (0-100%), post-inhibit
+        Target fields, by mode:
+            grid_charge, discharge_rate: both modes; discharge_rate is
+                post-inhibit.
             block_passive_charging: Whether passive solar->battery charging
                 should be blocked this period (SOLAR_EXPORT). TOU mode
                 ignores this -- realized via the separate charge_rate
@@ -266,9 +256,9 @@ class SolaxModbusGrowattController(GrowattMinController):
                 has no charge_rate register, so this is its only channel for
                 distinguishing SOLAR_EXPORT (hold, block charging) from
                 SOLAR_STORAGE (self-use, allow charging) at discharge_rate=0.
-                IDLE is intercepted earlier via strategic_intent (#466) and
+                IDLE is intercepted earlier via the intent (#466) and
                 does not reach this flag.
-            strategic_intent: The period's strategic intent string. TOU mode
+            intent: The period's strategic intent string. TOU mode
                 ignores this (it derives mode from strategic_intents itself).
                 VPP mode acts on it directly: distinguishes LOAD_SUPPORT
                 (#413) and IDLE (#466) from other rate=0 intents --
@@ -295,68 +285,64 @@ class SolaxModbusGrowattController(GrowattMinController):
         if self.control_mode == "vpp":
             return self._apply_period_vpp(
                 controller,
-                grid_charge,
-                discharge_rate,
-                block_passive_charging,
-                strategic_intent,
-                at_reserve_floor,
-                charge_rate,
-                discharge_authorized,
+                target.grid_charge,
+                target.discharge_rate,
+                target.block_passive_charging,
+                target.intent,
+                target.at_reserve_floor,
+                target.charge_rate,
+                target.discharge_authorized,
             )
-        return self._apply_period_tou(controller, grid_charge, discharge_rate)
+        return self._apply_period_tou(controller, target)
 
-    def _apply_period_tou(
-        self, controller, grid_charge: bool, discharge_rate: int
-    ) -> tuple[bool, str]:
+    def _apply_period_tou(self, controller, target: PeriodTarget) -> tuple[bool, str]:
         """Write period control settings, including TOU mode update when needed.
 
-        Derives the required TOU mode from the current period's strategic intent.
-        Only writes the TOU segment when the mode actually changes, minimising
-        inverter writes.
+        The TOU mode comes from the target's intent -- the time-keyed plan the
+        manager read -- never from `strategic_intents[wall-clock period]`,
+        which holds tomorrow's plan after 23:55 (#952). Only writes the TOU
+        segment when the mode actually changes, minimising inverter writes.
         """
         errors = []
-        now = time_utils.now()
-        current_period = time_utils.timestamp_to_period_index(now)
+        grid_charge, discharge_rate = target.grid_charge, target.discharge_rate
+        current_period = target.period_index
+        intent = target.intent
+        mode = self.INTENT_TO_MODE.get(intent, "load_first")
 
-        mode = "load_first"
-        if current_period < len(self.strategic_intents):
-            intent = self.strategic_intents[current_period]
-            mode = self.INTENT_TO_MODE.get(intent, "load_first")
-
-            if mode != self._last_written_tou_mode:
-                enabled = mode != "load_first"
-                logger.info(
-                    "TOU segment 1 mode: %s -> %s (period %d, intent %s)",
-                    self._last_written_tou_mode,
-                    mode,
-                    current_period,
-                    intent,
+        if mode != self._last_written_tou_mode:
+            enabled = mode != "load_first"
+            logger.info(
+                "TOU segment 1 mode: %s -> %s (period %d, intent %s)",
+                self._last_written_tou_mode,
+                mode,
+                current_period,
+                intent,
+            )
+            try:
+                controller.set_tou_segment_via_entities(
+                    segment_id=1,
+                    batt_mode=mode,
+                    start_time="00:00",
+                    end_time="23:59",
+                    enabled=enabled,
                 )
-                try:
-                    controller.set_tou_segment_via_entities(
-                        segment_id=1,
-                        batt_mode=mode,
-                        start_time="00:00",
-                        end_time="23:59",
-                        enabled=enabled,
-                    )
-                    self._last_written_tou_mode = mode
-                    self._update_tou_display_state()
-                except Exception as e:
-                    logger.error("FAILED: set TOU segment mode to %s: %s", mode, e)
-                    # The write may still have reached the inverter (#875).
-                    self._last_written_tou_mode = None
-                    errors.append(str(e))
-            else:
-                # #717: a period whose intent leaves the mode unchanged issues
-                # no segment write. Log the skip so a debug bundle still shows
-                # what TOU mode was in force for the period.
-                logger.info(
-                    "TOU segment 1 mode: %s unchanged (period %d, intent %s) - no write",
-                    mode,
-                    current_period,
-                    intent,
-                )
+                self._last_written_tou_mode = mode
+                self._update_tou_display_state()
+            except Exception as e:
+                logger.error("FAILED: set TOU segment mode to %s: %s", mode, e)
+                # The write may still have reached the inverter (#875).
+                self._last_written_tou_mode = None
+                errors.append(str(e))
+        else:
+            # #717: a period whose intent leaves the mode unchanged issues
+            # no segment write. Log the skip so a debug bundle still shows
+            # what TOU mode was in force for the period.
+            logger.info(
+                "TOU segment 1 mode: %s unchanged (period %d, intent %s) - no write",
+                mode,
+                current_period,
+                intent,
+            )
 
         # #166 added a gate here to skip writing discharge_rate=0 in load_first
         # mode, on the theory that it disables the inverter's native self-use
@@ -625,9 +611,9 @@ class SolaxModbusGrowattController(GrowattMinController):
         supplied by the caller (BatterySystemManager, via apply_period) --
         not re-derived here from wall-clock time. A local re-derivation
         cannot tell "the period this write is about" apart from "whatever
-        period it happens to be right now": a retry
-        (BatterySystemManager._schedule_period_retry, +3/+8 min later) can
-        fire after the wall clock has rolled into a period the DP planned at
+        period it happens to be right now": a write
+        (a retry runs +3/+8 min after the first attempt) can
+        land after the wall clock has rolled into a period the DP planned at
         a *different* rate, including one with the same strategic_intent --
         an intent-equality guard cannot catch that. The caller already knows
         the exact period and its action, so it is the only correct source.

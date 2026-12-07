@@ -15,6 +15,7 @@ from core.bess.settings import BatterySettings
 from core.bess.solax_controller import SolaxController
 from core.bess.solax_modbus_growatt_controller import SolaxModbusGrowattController
 from core.bess.tests.conftest import MockHomeAssistantController
+from core.bess.tests.helpers import make_target
 
 
 def _hourly_to_quarterly(
@@ -429,7 +430,7 @@ class TestGetStrategicIntentSummary:
 class TestApplyPeriod:
     def test_successful_apply(self, min_ctrl, mock_controller):
         success, error = min_ctrl.apply_period(
-            mock_controller, grid_charge=True, discharge_rate=50
+            mock_controller, make_target(grid_charge=True, discharge_rate=50)
         )
         assert success is True
         assert error == ""
@@ -441,7 +442,7 @@ class TestApplyPeriod:
             RuntimeError("fail")
         )
         success, error = min_ctrl.apply_period(
-            mock_controller, grid_charge=True, discharge_rate=0
+            mock_controller, make_target(grid_charge=True, discharge_rate=0)
         )
         assert success is False
         assert "fail" in error
@@ -454,15 +455,23 @@ class TestApplyPeriod:
         15-min period tick, its retry, and the discharge-inhibit path each
         independently call apply_period() and previously always re-issued
         both hardware writes even when nothing had changed."""
-        min_ctrl.apply_period(mock_controller, grid_charge=True, discharge_rate=50)
-        min_ctrl.apply_period(mock_controller, grid_charge=True, discharge_rate=50)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=True, discharge_rate=50)
+        )
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=True, discharge_rate=50)
+        )
 
         assert mock_controller.calls["grid_charge"] == [True]
         assert mock_controller.calls["discharge_rate"] == [50]
 
     def test_changed_value_is_still_written(self, min_ctrl, mock_controller):
-        min_ctrl.apply_period(mock_controller, grid_charge=True, discharge_rate=50)
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=75)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=True, discharge_rate=50)
+        )
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=75)
+        )
 
         assert mock_controller.calls["grid_charge"] == [True, False]
         assert mock_controller.calls["discharge_rate"] == [50, 75]
@@ -471,12 +480,16 @@ class TestApplyPeriod:
         mock_controller.set_grid_charge = lambda _: (_ for _ in ()).throw(
             RuntimeError("fail")
         )
-        min_ctrl.apply_period(mock_controller, grid_charge=True, discharge_rate=50)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=True, discharge_rate=50)
+        )
 
         mock_controller.set_grid_charge = lambda enable: mock_controller.calls[
             "grid_charge"
         ].append(enable)
-        min_ctrl.apply_period(mock_controller, grid_charge=True, discharge_rate=50)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=True, discharge_rate=50)
+        )
 
         assert mock_controller.calls["grid_charge"] == [True]
 
@@ -512,16 +525,22 @@ class TestFailedWriteLeavesRegisterStateUnknown:
     ) -> None:
         register: dict[str, object] = {}
         mock_controller.set_grid_charge = self._landed(register, "grid_charge")  # type: ignore[method-assign]
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=0)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=0)
+        )
 
         mock_controller.set_grid_charge = self._landed_then_errored(  # type: ignore[method-assign]
             register, "grid_charge"
         )
-        min_ctrl.apply_period(mock_controller, grid_charge=True, discharge_rate=0)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=True, discharge_rate=0)
+        )
         assert register["grid_charge"] is True
 
         mock_controller.set_grid_charge = self._landed(register, "grid_charge")  # type: ignore[method-assign]
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=0)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=0)
+        )
 
         assert register["grid_charge"] is False
 
@@ -534,18 +553,24 @@ class TestFailedWriteLeavesRegisterStateUnknown:
         mock_controller.set_discharging_power_rate = self._landed(  # type: ignore[method-assign]
             register, "rate"
         )
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=0)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=0)
+        )
 
         mock_controller.set_discharging_power_rate = self._landed_then_errored(  # type: ignore[method-assign]
             register, "rate"
         )
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=100)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=100)
+        )
         assert register["rate"] == 100
 
         mock_controller.set_discharging_power_rate = self._landed(  # type: ignore[method-assign]
             register, "rate"
         )
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=0)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=0)
+        )
 
         assert register["rate"] == 0
 
@@ -671,8 +696,12 @@ class TestDischargeRateMateriality:
         min_ctrl: GrowattMinController,
         mock_controller: MockHomeAssistantController,
     ) -> None:
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=11)
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=13)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=11)
+        )
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=13)
+        )
         # +2 is below the materiality threshold -> 13 not re-sent.
         assert mock_controller.calls["discharge_rate"] == [11]
 
@@ -681,8 +710,12 @@ class TestDischargeRateMateriality:
         min_ctrl: GrowattMinController,
         mock_controller: MockHomeAssistantController,
     ) -> None:
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=11)
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=20)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=11)
+        )
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=20)
+        )
         assert mock_controller.calls["discharge_rate"] == [11, 20]
 
     def test_stop_is_always_written_even_if_subthreshold(
@@ -690,8 +723,12 @@ class TestDischargeRateMateriality:
         min_ctrl: GrowattMinController,
         mock_controller: MockHomeAssistantController,
     ) -> None:
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=2)
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=0)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=2)
+        )
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=0)
+        )
         # 0 = stop discharging; a residual 2% would keep draining -> always write.
         assert mock_controller.calls["discharge_rate"] == [2, 0]
 
@@ -700,8 +737,12 @@ class TestDischargeRateMateriality:
         min_ctrl: GrowattMinController,
         mock_controller: MockHomeAssistantController,
     ) -> None:
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=98)
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=100)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=98)
+        )
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=100)
+        )
         assert mock_controller.calls["discharge_rate"] == [98, 100]
 
     def test_first_departure_from_zero_starts_small_discharge(
@@ -709,8 +750,12 @@ class TestDischargeRateMateriality:
         min_ctrl: GrowattMinController,
         mock_controller: MockHomeAssistantController,
     ) -> None:
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=0)
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=3)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=0)
+        )
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=3)
+        )
         # Starting a discharge from a stopped battery is material even if small.
         assert mock_controller.calls["discharge_rate"] == [0, 3]
 
@@ -719,9 +764,15 @@ class TestDischargeRateMateriality:
         min_ctrl: GrowattMinController,
         mock_controller: MockHomeAssistantController,
     ) -> None:
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=10)
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=13)
-        min_ctrl.apply_period(mock_controller, grid_charge=False, discharge_rate=16)
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=10)
+        )
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=13)
+        )
+        min_ctrl.apply_period(
+            mock_controller, make_target(grid_charge=False, discharge_rate=16)
+        )
         # 13 skipped (vs 10); 16 crosses the threshold vs the written baseline 10.
         assert mock_controller.calls["discharge_rate"] == [10, 16]
 

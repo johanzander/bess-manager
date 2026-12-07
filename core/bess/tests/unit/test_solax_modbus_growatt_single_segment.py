@@ -15,7 +15,7 @@ from core.bess.dp_schedule import DPSchedule
 from core.bess.settings import BatterySettings
 from core.bess.solax_modbus_growatt_controller import SolaxModbusGrowattController
 from core.bess.tests.conftest import MockHomeAssistantController
-from core.bess.tests.helpers import pinned_datetime_class
+from core.bess.tests.helpers import make_target, pinned_datetime_class
 from core.bess.time_utils import TIMEZONE
 
 
@@ -106,8 +106,32 @@ class TestApplyPeriod:
                 controller.compute_rates_for_period(period, 0.0)
             )
             controller.apply_period(
-                mock_ha, grid_charge, discharge_rate, block_passive_charging
+                mock_ha,
+                make_target(
+                    period_index=period,
+                    intent=intent,
+                    grid_charge=grid_charge,
+                    discharge_rate=discharge_rate,
+                    block_passive_charging=block_passive_charging,
+                ),
             )
+
+    def test_mode_follows_the_target_not_the_arrays(
+        self,
+        controller: SolaxModbusGrowattController,
+        mock_ha: MockHomeAssistantController,
+    ) -> None:
+        """#952: the TOU mode comes from the target the manager derived from
+        the time-keyed plan. At 23:55 the arrays hold tomorrow's plan, so a
+        lookup by quarter index would set the wrong day's mode."""
+        controller.apply_intents(make_schedule(["IDLE"] * 96), current_period=0)
+
+        controller.apply_period(
+            mock_ha,
+            make_target(period_index=95, intent="GRID_CHARGING", grid_charge=True),
+        )
+
+        assert mock_ha.calls["tou_segments"][-1]["batt_mode"] == "battery_first"
 
     def test_mode_changes_trigger_tou_write(self, controller, mock_ha):
         """TOU segment should be written when mode changes."""
@@ -314,7 +338,12 @@ class TestApplyPeriod:
             )
             assert discharge_rate > 0  # sanity: scenario must produce a rate
             controller.apply_period(
-                mock_ha, grid_charge, discharge_rate, block_passive_charging
+                mock_ha,
+                make_target(
+                    grid_charge=grid_charge,
+                    discharge_rate=discharge_rate,
+                    block_passive_charging=block_passive_charging,
+                ),
             )
 
         assert mock_ha.calls["discharge_rate"] == [discharge_rate]

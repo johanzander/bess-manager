@@ -26,6 +26,7 @@ from loguru import logger
 from core.bess import time_utils
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.ha_api_controller import HomeAssistantAPIController
+from core.bess.period_target import ApplyTrigger
 from core.bess.settings_store import SettingsStore
 
 # Get ingress prefix from environment variable
@@ -449,10 +450,12 @@ class BESSController:
             misfire_grace_time=30,  # Allow 30 seconds of misfire before warning
         )
 
-        # Discharge inhibit monitoring (every minute)
+        # Minute reconcile of the current period (#952): writes only when the
+        # wanted state changed -- e.g. the discharge inhibit flipped.
         self.scheduler.add_job(
-            self.system.apply_discharge_inhibit,
+            lambda: self.system.reconcile_current_period(ApplyTrigger.MINUTE_TICK),
             CronTrigger(minute="*"),
+            id="reconcile_minute_tick",
             misfire_grace_time=30,  # Allow 30 seconds of misfire before warning
         )
 

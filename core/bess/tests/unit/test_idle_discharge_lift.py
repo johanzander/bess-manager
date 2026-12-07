@@ -175,10 +175,12 @@ class TestIdleDischargeLiftWritePath:
 
         assert controller.calls["discharge_rate"][-1] == 0
 
-    def test_no_stored_schedule_keeps_idle_at_zero(self) -> None:
+    def test_no_stored_schedule_writes_nothing(self) -> None:
+        """No plan row for the period: nothing is written. The write path
+        reads the time-keyed plan, never the controller's arrays (#952)."""
         bsm, controller = _make_bsm()
         _seed_idle_intents(bsm)
 
         bsm._apply_period_schedule(PERIOD)
 
-        assert controller.calls["discharge_rate"][-1] == 0
+        assert controller.calls["discharge_rate"] == []

@@ -6,8 +6,10 @@ export default function ForceModeControl() {
   const { state, setMode, clear } = useForceMode();
   const [pendingMode, setPendingMode] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
 
   const apply = async (action: () => Promise<void>, failure: string) => {
+    setSending(true);
     try {
       await action();
       setError(null);
@@ -15,6 +17,7 @@ export default function ForceModeControl() {
       console.error(failure, err);
       setError(failure);
     } finally {
+      setSending(false);
       setPendingMode(null);
     }
   };
@@ -49,7 +52,8 @@ export default function ForceModeControl() {
           {state.active && (
             <button
               onClick={() => apply(clear, 'Failed to return to automatic')}
-              className="px-3 py-2 text-sm text-gray-600 dark:text-gray-400 bg-gray-200 dark:bg-gray-700 rounded-md hover:bg-gray-300 dark:hover:bg-gray-600"
+              disabled={sending}
+              className="disabled:opacity-50 px-3 py-2 text-sm text-gray-600 dark:text-gray-400 bg-gray-200 dark:bg-gray-700 rounded-md hover:bg-gray-300 dark:hover:bg-gray-600"
             >
               Return to automatic
             </button>
@@ -63,7 +67,7 @@ export default function ForceModeControl() {
           </p>
           <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">
             The optimizer plan is overridden until you return to automatic. Selling to Grid and
-            Charging from Grid run at maximum power until cleared.
+            Charging from Grid run at up to maximum power (within your fuse limit) until cleared.
           </p>
           <div className="flex gap-2 mt-3">
             <button
@@ -74,7 +78,8 @@ export default function ForceModeControl() {
             </button>
             <button
               onClick={() => apply(() => setMode(pendingMode), 'Failed to set force mode')}
-              className="px-3 py-1.5 text-xs text-white bg-amber-600 rounded hover:bg-amber-500"
+              disabled={sending}
+              className="disabled:opacity-50 px-3 py-1.5 text-xs text-white bg-amber-600 rounded hover:bg-amber-500"
             >
               Force {intentLabel(pendingMode)}
             </button>

@@ -474,6 +474,36 @@ class TestWritePathFollowsTheOverride:
 
         assert controller.calls["discharge_rate"][-1] == 0
 
+    def test_a_retry_of_a_failed_forced_write_does_not_outlive_a_clear(
+        self,
+    ) -> None:
+        """The clear's replan can return without writing (no prices, an
+        unreadable SoC), so the clear itself must supersede a retry queued
+        under the forced mode, not only a later write."""
+        bsm, controller = _make_bsm()
+        scheduler = BackgroundScheduler()  # never started: jobs are run by hand
+        bsm.set_scheduler(scheduler)
+        bsm.set_force_mode("BATTERY_EXPORT")
+        _command_forced(bsm, "IDLE", "BATTERY_EXPORT")
+        _store_plan_period(bsm, "IDLE", discharge_allowed=False)
+        write_rate = controller.set_discharging_power_rate
+
+        def unreachable(rate: int) -> None:
+            raise ConnectionError("inverter unreachable")
+
+        controller.set_discharging_power_rate = unreachable  # type: ignore[method-assign]
+        bsm._apply_period_schedule(PERIOD)
+        controller.set_discharging_power_rate = write_rate  # type: ignore[method-assign]
+        pending_retries = scheduler.get_jobs()
+        assert pending_retries
+        writes_before_clear = len(controller.calls["discharge_rate"])
+
+        bsm.set_force_mode(None)
+        for job in pending_retries:
+            job.func()
+
+        assert controller.calls["discharge_rate"][writes_before_clear:] == []
+
 
 class TestForceModeLifecycle:
     def test_unsupported_mode_is_rejected(self) -> None:

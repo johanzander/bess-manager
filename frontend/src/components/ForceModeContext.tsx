@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, ReactNode } from 'react';
 import { clearForceMode, getForceMode, setForceMode } from '../api/scheduleApi';
 import { ForceModeState } from '../types';
 
@@ -19,10 +19,16 @@ const ForceModeContext = createContext<ForceModeContextValue | null>(null);
 // automation) and retries a fetch that failed while the backend was starting.
 export function ForceModeProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<ForceModeState | null>(null);
+  // Bumped by every set and clear: a poll that started before one answers
+  // with the mode it replaced, so its answer is dropped.
+  const changeCount = useRef(0);
 
   const refresh = useCallback(() => {
+    const startedAt = changeCount.current;
     getForceMode()
-      .then(setState)
+      .then((polled) => {
+        if (changeCount.current === startedAt) setState(polled);
+      })
       .catch((err) => {
         // 503 is the API before setup completes or while the backend starts:
         // expected, and the next poll fetches again.
@@ -38,10 +44,12 @@ export function ForceModeProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   const setMode = useCallback(async (mode: string) => {
+    changeCount.current += 1;
     setState(await setForceMode(mode));
   }, []);
 
   const clear = useCallback(async () => {
+    changeCount.current += 1;
     setState(await clearForceMode());
   }, []);
 

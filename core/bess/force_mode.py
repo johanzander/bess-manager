@@ -14,6 +14,12 @@ from .dp_schedule import DPSchedule
 from .execution_model import LATTICE_EPS, PlatformCapabilities, lattice_grid_charge
 from .settings import BatterySettings, HomeSettings
 
+# Runtime-failure category for a replan after a force-mode change that did not
+# complete: the inverter kept the old command. A later successful write of the
+# current period supersedes it. Kept apart from "force_mode" so dismissing it never
+# takes a dropped-mode notice with it.
+FORCE_MODE_REBUILD_FAILURE = "force_mode_rebuild"
+
 FORCE_MODES: frozenset[str] = frozenset(
     {
         "SOLAR_STORAGE",

@@ -381,8 +381,8 @@ class APIForceMode:
 
     active: bool
     mode: str | None
-    activatedAt: str | None
-    supportedModes: list[str]
+    activated_at: str | None
+    supported_modes: list[str]
 
 
 class APIForceModeRequest(BaseModel):

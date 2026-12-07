@@ -39,6 +39,18 @@ Home Assistant API + Growatt Inverter
 5. `InverterController` subclass converts schedule to hardware-specific commands
 6. `HomeAssistantAPIController` sends commands to inverter
 
+## Hardware Control
+
+Normative for every change to how BESS writes to the inverter. The period-retry and discharge-inhibit
+paths don't comply yet (#952); the design is `docs/superpowers/specs/2026-12-07-hardware-control-reconcile-design.md`.
+
+1. **Derive, never replay.** Each apply works out the wanted state fresh from the current period, the current plan and live inputs — never from arguments captured earlier.
+2. **A retry is a reconcile.** It re-runs the same entry point with no arguments; a retry whose period has ended is dropped, and its failure still reported unless a later write for that period succeeded.
+3. **Plans are keyed by time.** Look up the plan by period start timestamp, never by a quarter index into an array replaced at the day boundary.
+4. **One read per input per apply.** The manager reads each live input (inhibit, SoC, force mode) once and passes it down; controllers never re-read the plan or live inputs.
+5. **One entry point, serialised.** Timers, restarts, sensor changes and user overrides all call the same locked reconcile; none builds its own arguments.
+6. **Controllers compare, then write.** Write only what differs from the hardware's reported state (or the last *confirmed* write where it can't report). Keep command history only for effects the hardware can't report — e.g. a timed-out command that may have landed.
+
 ## API Structure
 
 All endpoints return camelCase JSON via `convert_keys_to_camel_case()`.

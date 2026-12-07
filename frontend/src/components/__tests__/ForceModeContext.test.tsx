@@ -60,6 +60,42 @@ describe('ForceModeProvider', () => {
     expect(getForceMode).toHaveBeenCalledTimes(1);
   });
 
+  it('a poll that was in flight when the mode changed does not bring the old mode back', async () => {
+    vi.useFakeTimers();
+    vi.mocked(getForceMode).mockResolvedValueOnce(inactive);
+    vi.mocked(setForceMode).mockResolvedValue({
+      ...inactive,
+      active: true,
+      mode: 'IDLE',
+      activatedAt: '2026-11-13T10:00:00+00:00',
+    });
+    renderBannerAndControl();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    let answerPoll: (state: typeof inactive) => void = () => {};
+    vi.mocked(getForceMode).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerPoll = resolve;
+      }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Standby' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Force Standby' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      answerPoll(inactive);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(screen.getByText(/Force mode: Standby/)).toBeInTheDocument();
+  });
+
   it('a fetch that failed while the backend was starting is retried', async () => {
     vi.useFakeTimers();
     vi.mocked(getForceMode)

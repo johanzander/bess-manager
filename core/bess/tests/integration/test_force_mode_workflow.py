@@ -9,6 +9,7 @@ import threading
 from typing import Any
 
 from core.bess.battery_system_manager import BatterySystemManager
+from core.bess.force_mode import FORCE_MODE_REBUILD_FAILURE
 from core.bess.tests.conftest import MockHomeAssistantController
 
 CURRENT_PERIOD = 32  # 08:00
@@ -147,3 +148,65 @@ def test_a_health_recheck_does_not_wait_for_a_running_build(
     recheck.join(timeout=30)
 
     assert recheck_returned
+
+
+def test_a_successful_update_clears_an_earlier_force_mode_rebuild_failure(
+    quarterly_battery_system: BatterySystemManager,
+) -> None:
+    """A failed rebuild after a force-mode change means the inverter kept the
+    old command; once any later update commands the schedule, that is no longer
+    true, so the banner must go. A dropped-mode notice must stay."""
+    system = quarterly_battery_system
+    _record_rebuild_failure(system)
+    system._runtime_failure_tracker.record_failure(
+        category="force_mode",
+        operation="Force mode LOAD_SUPPORT cleared",
+        error=RuntimeError("not supported"),
+    )
+
+    assert system.update_battery_schedule(current_period=CURRENT_PERIOD)
+
+    assert {f.category for f in system.get_runtime_failures()} == {"force_mode"}
+
+
+def test_next_day_preparation_keeps_a_force_mode_rebuild_failure(
+    quarterly_battery_system: BatterySystemManager,
+) -> None:
+    """The 23:55 run commands nothing for the current period, so the old
+    command is still on the inverter until midnight."""
+    system = quarterly_battery_system
+    _record_rebuild_failure(system)
+
+    assert system.update_battery_schedule(current_period=0, prepare_next_day=True)
+
+    assert _rebuild_failure_shown(system)
+
+
+def test_a_failed_period_write_keeps_a_force_mode_rebuild_failure(
+    quarterly_battery_system: BatterySystemManager,
+    mock_controller: MockHomeAssistantController,
+) -> None:
+    system = quarterly_battery_system
+    _record_rebuild_failure(system)
+
+    def unreachable(rate: int) -> None:
+        raise ConnectionError("inverter unreachable")
+
+    mock_controller.set_discharging_power_rate = unreachable  # type: ignore[method-assign]
+    assert system.update_battery_schedule(current_period=CURRENT_PERIOD)
+
+    assert _rebuild_failure_shown(system)
+
+
+def _record_rebuild_failure(system: BatterySystemManager) -> None:
+    system._runtime_failure_tracker.record_failure(
+        category=FORCE_MODE_REBUILD_FAILURE,
+        operation="Rebuild schedule after force mode change",
+        error=RuntimeError("the schedule update did not complete"),
+    )
+
+
+def _rebuild_failure_shown(system: BatterySystemManager) -> bool:
+    return any(
+        f.category == FORCE_MODE_REBUILD_FAILURE for f in system.get_runtime_failures()
+    )

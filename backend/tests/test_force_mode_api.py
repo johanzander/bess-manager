@@ -16,6 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from core.bess.exceptions import SystemConfigurationError
+from core.bess.force_mode import FORCE_MODE_REBUILD_FAILURE
 
 _test_app = FastAPI()
 _test_app.include_router(router)
@@ -223,4 +224,7 @@ class TestReplanFailure:
         _client.delete("/api/force-mode")
 
         assert reported.wait(5)
-        assert tracker.record_failure.call_args.kwargs["category"] == "force_mode"
+        assert (
+            tracker.record_failure.call_args.kwargs["category"]
+            == FORCE_MODE_REBUILD_FAILURE
+        )

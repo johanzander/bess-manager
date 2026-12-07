@@ -44,7 +44,7 @@ from .exceptions import (
     SystemConfigurationError,
 )
 from .execution_model import PlatformCapabilities, intra_period_discharge_gate
-from .force_mode import apply_force_mode
+from .force_mode import FORCE_MODE_REBUILD_FAILURE, apply_force_mode
 from .growatt_min_controller import GrowattMinController
 from .growatt_sph_controller import GrowattSphController
 from .ha_api_controller import HomeAssistantAPIController
@@ -318,11 +318,12 @@ class BatterySystemManager:
         # run them on different threads, and a cycle that read a force mode
         # before it was cleared must not write its schedule after the replan's.
         self._schedule_update_lock = threading.Lock()
-        # Counts period writes. A retry captures the count when it is
-        # scheduled and stands down if a newer write has happened since:
-        # replaying its captured command would undo that write (a force-mode
-        # clear, a replan, the next period's write).
-        self._period_write_count = 0
+        # Bumped by every period write and every force-mode change. A retry
+        # captures it when scheduled and stands down if it has moved: replaying
+        # its captured command would undo a newer write (a replan, the next
+        # period's), or re-send a forced command after the mode changed even
+        # when the replan that follows the change wrote nothing.
+        self._period_command_generation = 0
 
         # Consumption forecast cache. Only used for the 'load_power_7d_avg'
         # and 'ha_statistics' strategies, whose value is a window of full
@@ -934,6 +935,7 @@ class BatterySystemManager:
                 mode,
             )
         self._force_mode = mode
+        self._period_command_generation += 1
 
     def _drop_unsupported_force_mode(self) -> None:
         """Clear a force mode the current inverter platform cannot execute.
@@ -947,6 +949,7 @@ class BatterySystemManager:
             return
         dropped = self._force_mode
         self._force_mode = None
+        self._period_command_generation += 1
         self._runtime_failure_tracker.record_failure(
             category="force_mode",
             operation=f"Force mode {dropped} cleared",
@@ -4176,7 +4179,7 @@ class BatterySystemManager:
             period,
         )
 
-        self._period_write_count += 1
+        self._period_command_generation += 1
         # Delegate hardware write to the inverter controller.
         # This is complementary to _hardware_write_pending (which retries the
         # full TOU schedule on the next hourly cycle).  This retry targets the
@@ -4212,9 +4215,19 @@ class BatterySystemManager:
             self._last_applied_discharge_rate = discharge_rate
             self._last_applied_discharge_authorized = discharge_authorized
             self._runtime_failure_tracker.dismiss_by_category("period_apply")
+            self._dismiss_superseded_rebuild_failure()
 
         # Apply charging power rate (BSM-level concern: uses power monitor)
         self.adjust_charging_power()
+
+    def _dismiss_superseded_rebuild_failure(self) -> None:
+        """Clear a failed force-mode rebuild once the current command is on the
+        inverter: the banner says the inverter kept the old command, which a
+        successful period write with no schedule write pending makes untrue."""
+        if not self._hardware_write_pending:
+            self._runtime_failure_tracker.dismiss_by_category(
+                FORCE_MODE_REBUILD_FAILURE
+            )
 
     def _report_period_apply_failure(self, operation: str, error_msg: str) -> None:
         """Show one banner for the most recent period that could not be applied."""
@@ -4349,8 +4362,9 @@ class BatterySystemManager:
         """Schedule a one-shot retry of period hardware write.
 
         Retries twice within the 15-min period window (at +3 min and +8 min),
-        unless a newer period write has happened by then: the retry replays
-        this write's command, so it must never land on top of a later one.
+        unless a newer period write or a force-mode change has happened by
+        then: the retry replays this write's command, so it must never land on
+        top of a later one or outlive the mode it was commanded under.
         It runs under the schedule-update lock, so it cannot interleave with
         an update that is writing at the same moment.
         Returns whether a retry was scheduled; it is not when the scheduler
@@ -4383,13 +4397,13 @@ class BatterySystemManager:
         delay_min = self._PERIOD_RETRY_DELAYS_MIN[attempt - 1]
         retry_time = time_utils.now() + timedelta(minutes=delay_min)
         pt = format_period(period)
-        write_count = self._period_write_count
+        generation = self._period_command_generation
 
         def retry_period_write():
             with self._schedule_update_lock:
-                if self._period_write_count != write_count:
+                if self._period_command_generation != generation:
                     logger.info(
-                        "Period %d (%s) retry %d dropped: a newer write superseded it",
+                        "Period %d (%s) retry %d dropped: a newer command superseded it",
                         period,
                         pt,
                         attempt,
@@ -4452,6 +4466,7 @@ class BatterySystemManager:
                 self._last_applied_discharge_rate = discharge_rate
                 self._last_applied_discharge_authorized = retry_authorized
                 self._runtime_failure_tracker.dismiss_by_category("period_apply")
+                self._dismiss_superseded_rebuild_failure()
 
         self._scheduler.add_job(
             retry_period_write,

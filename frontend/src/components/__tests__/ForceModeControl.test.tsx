@@ -38,6 +38,19 @@ describe('ForceModeControl', () => {
     expect(screen.queryByRole('button', { name: 'Selling to Grid' })).not.toBeInTheDocument();
   });
 
+  it('sends one PUT however often the confirm button is clicked', async () => {
+    vi.mocked(getForceMode).mockResolvedValue(inactive);
+    vi.mocked(setForceMode).mockReturnValue(new Promise(() => {}));
+    renderControl();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Standby' }));
+    const confirm = screen.getByRole('button', { name: 'Force Standby' });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+
+    expect(setForceMode).toHaveBeenCalledTimes(1);
+  });
+
   it('asks for confirmation before sending the PUT', async () => {
     vi.mocked(getForceMode).mockResolvedValue(inactive);
     vi.mocked(setForceMode).mockResolvedValue({ ...inactive, active: true, mode: 'IDLE' });
@@ -45,7 +58,7 @@ describe('ForceModeControl', () => {
     renderControl();
     fireEvent.click(await screen.findByRole('button', { name: 'Standby' }));
     expect(setForceMode).not.toHaveBeenCalled();
-    expect(screen.getByText(/maximum power until cleared/)).toBeInTheDocument();
+    expect(screen.getByText(/up to maximum power \(within your fuse limit\) until cleared/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Force Standby' }));
     await waitFor(() => expect(setForceMode).toHaveBeenCalledWith('IDLE'));
@@ -57,7 +70,7 @@ describe('ForceModeControl', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Standby' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(setForceMode).not.toHaveBeenCalled();
-    expect(screen.queryByText(/maximum power until cleared/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/up to maximum power \(within your fuse limit\) until cleared/)).not.toBeInTheDocument();
   });
 
   it('shows a clear button only when active', async () => {

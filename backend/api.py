@@ -41,6 +41,7 @@ from loguru import logger
 from core.bess import time_utils
 from core.bess.dp_battery_algorithm import has_value_cell_below
 from core.bess.exceptions import SystemConfigurationError
+from core.bess.force_mode import FORCE_MODE_REBUILD_FAILURE
 from core.bess.free_import_overlay import free_import_by_period_start
 from core.bess.health_check import (
     group_components_by_device,
@@ -357,7 +358,7 @@ def _rebuild_schedule_in_background(
     threading.Thread(target=_rebuild, daemon=True).start()
 
 
-def _force_mode_state(bess_controller: Any) -> APIForceMode:
+def _force_mode_state(bess_controller: Any) -> dict[str, Any]:
     system = bess_controller.system
     mode = system.force_mode
     activated_at = (
@@ -365,16 +366,19 @@ def _force_mode_state(bess_controller: Any) -> APIForceMode:
         if mode is not None
         else None
     )
-    return APIForceMode(
-        active=mode is not None,
-        mode=mode,
-        activatedAt=activated_at,
-        supportedModes=sorted(system.supported_force_modes),
+    state: dict[str, Any] = convert_keys_to_camel_case(
+        APIForceMode(
+            active=mode is not None,
+            mode=mode,
+            activated_at=activated_at,
+            supported_modes=sorted(system.supported_force_modes),
+        )
     )
+    return state
 
 
 @router.get("/api/force-mode")
-async def get_force_mode() -> APIForceMode:
+async def get_force_mode() -> dict[str, Any]:
     """Current force-mode override and the modes this platform supports."""
     from app import bess_controller
 
@@ -383,7 +387,7 @@ async def get_force_mode() -> APIForceMode:
 
 
 @router.put("/api/force-mode")
-async def set_force_mode(body: APIForceModeRequest) -> APIForceMode:
+async def set_force_mode(body: APIForceModeRequest) -> dict[str, Any]:
     """Force the inverter into one mode until cleared; the optimizer keeps planning."""
     from app import bess_controller
 
@@ -411,13 +415,13 @@ async def set_force_mode(body: APIForceModeRequest) -> APIForceMode:
         bess_controller,
         "force mode change",
         refresh_prices=False,
-        report_failure_as="force_mode",
+        report_failure_as=FORCE_MODE_REBUILD_FAILURE,
     )
     return _force_mode_state(bess_controller)
 
 
 @router.delete("/api/force-mode")
-async def clear_force_mode() -> APIForceMode:
+async def clear_force_mode() -> dict[str, Any]:
     """Clear the force-mode override and return to the optimizer plan."""
     from app import bess_controller
 
@@ -432,7 +436,7 @@ async def clear_force_mode() -> APIForceMode:
         bess_controller,
         "force mode change",
         refresh_prices=False,
-        report_failure_as="force_mode",
+        report_failure_as=FORCE_MODE_REBUILD_FAILURE,
     )
     return _force_mode_state(bess_controller)
 

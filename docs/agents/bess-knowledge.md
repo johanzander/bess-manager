@@ -849,10 +849,10 @@ doesn't match the schedule:
 - **Discharge inhibit sensor**: an external `binary_sensor` (auto-detected by
   entity ID suffix `_charging`/`_is_charging`, e.g. EV charging status) can
   force `discharge_rate` to 0 regardless of what the schedule says, checked
-  independently of the 15-min optimization cycle
-  (`core/bess/battery_system_manager.py:3089-3113`, polled every minute) and
-  applied at schedule-write time
-  (`core/bess/battery_system_manager.py:2578-2582`). If a period's
+  independently of the 15-min optimization cycle (read on every period write
+  and re-checked every minute by the minute reconcile,
+  `BatterySystemManager.reconcile_current_period`, which writes only when
+  the result changes; #952). If a period's
   `Observed` behavior shows no discharge despite `Intent: BATTERY_EXPORT` or
   `LOAD_SUPPORT`, check for an active discharge-inhibit sensor before
   suspecting the DP or the intent-to-hardware mapping.

@@ -307,7 +307,7 @@ The DP algorithm uses **backward induction** to find the globally optimal batter
 
 **`charging_power_rate` limitation**: this settings-page value only seeds the initial charge-power target before the first control cycle; every cycle after that, `adjust_charging_power()` (`core/bess/battery_system_manager.py:2037-2064`) derives the actual hardware rate from `INTENT_TO_CONTROL` (always 0% or 100%), never re-reading the configured percentage. Tracked as a known bug in `TODO.md`, not a documented feature.
 
-**Discharge inhibit**: an externally detected `binary_sensor` (entity ID suffix `_charging`/`_is_charging`) can force `discharge_rate` to 0 independent of the DP schedule, polled every minute (`core/bess/battery_system_manager.py:3089-3113`) and applied at schedule-write time (`core/bess/battery_system_manager.py:2578-2582`). This is the most common reason observed hardware behavior diverges from the planned schedule.
+**Discharge inhibit**: an externally detected `binary_sensor` (entity ID suffix `_charging`/`_is_charging`) can force `discharge_rate` to 0 independent of the DP schedule, read once on every period write and re-checked every minute by the minute reconcile (`BatterySystemManager.reconcile_current_period(ApplyTrigger.MINUTE_TICK)`), which writes only when the result changes (#952). This is the most common reason observed hardware behavior diverges from the planned schedule.
 
 **Transition**: Each action updates SOE accounting for charging/discharging efficiency losses, and updates the cost basis of stored energy. Cost basis is a **weighted average**, not FIFO — there is no queue of cost "layers". On charge: `new_cost_basis = (soe * cost_basis + new_energy_cost) / next_soe` (`core/bess/dp_battery_algorithm.py:496-498`). On discharge, `cost_basis` is left unchanged.
 
@@ -692,7 +692,9 @@ The system includes comprehensive health checking:
 banner waits until a check still finds the problem at least 3 minutes after it
 first appeared, so a bad check (typically integrations still loading after a
 restart) raises nothing and leaves no "Recovered" note. Write-failure banners appear only once a period's
-retries have run out, or once a single service call has used up its attempts,
+retries have run out (at +3 and +8 minutes after the first attempt, each
+re-deriving the current plan) or its quarter ended first (#952), or once a
+single service call has used up its attempts,
 and clear on the next successful write to the same entity. A write Home
 Assistant does not answer within its timeout is not retried (HA is still
 executing it), and further writes are refused locally for 1, 2, 4, then 8

@@ -13,7 +13,7 @@ import pytest
 
 from core.bess import time_utils
 from core.bess.models import PeriodData
-from core.bess.tests.helpers import pinned_datetime_class
+from core.bess.tests.helpers import pinned_datetime_class, store_plan_period
 
 
 class TestScheduleCreation:
@@ -490,7 +490,8 @@ class TestChargeRateHardwareWrite:
     """
 
     def _inject_intent(self, battery_system, intent: str, hour: int = 12) -> None:
-        """Inject a single known intent for the given hour into the schedule manager."""
+        """Inject a single known intent for the given hour: the plan rows the
+        write path reads (#952), and the arrays the display reads."""
         mgr = battery_system._inverter_controller
         # 96 quarter-hour periods; fill all with IDLE, override the target hour
         num_periods = 96
@@ -498,6 +499,14 @@ class TestChargeRateHardwareWrite:
         for p in range(hour * 4, (hour + 1) * 4):
             intents[p] = intent
         mgr.strategic_intents = intents
+        # A planned grid charge carries an action; full power gives 100%.
+        action_kwh = (
+            mgr.max_charge_power_kw * time_utils.PERIOD_HOURS
+            if intent == "GRID_CHARGING"
+            else 0.0
+        )
+        for p in range(hour * 4, (hour + 1) * 4):
+            store_plan_period(battery_system, p, intent, action_kwh)
 
     def test_solar_storage_writes_charge_rate_100_without_power_monitor(
         self, battery_system, mock_controller
@@ -645,6 +654,8 @@ class TestChargeRateHardwareWrite:
         # (#786) from it. Empty means no decision, i.e. the hold.
         mock_schedule.period_data = []
         mgr.current_schedule = mock_schedule
+        # The write path reads the time-keyed plan row (#952).
+        store_plan_period(battery_system, 8, "GRID_CHARGING", 0.17)
 
         mock_controller.calls["charge_rate"].clear()
 

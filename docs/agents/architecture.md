@@ -41,8 +41,8 @@ Home Assistant API + Growatt Inverter
 
 ## Hardware Control
 
-Normative for every change to how BESS writes to the inverter. The period-retry and discharge-inhibit
-paths don't comply yet (#952); the design is `docs/superpowers/specs/2026-12-07-hardware-control-reconcile-design.md`.
+Normative for every change to how BESS writes to the inverter (#952); the design is
+`docs/superpowers/specs/2026-12-07-hardware-control-reconcile-design.md`.
 
 1. **Derive, never replay.** Each apply works out the wanted state fresh from the current period, the current plan and live inputs — never from arguments captured earlier.
 2. **A retry is a reconcile.** It re-runs the same entry point with no arguments; a retry whose period has ended is dropped, and its failure still reported unless a later write for that period succeeded.

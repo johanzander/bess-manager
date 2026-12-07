@@ -547,7 +547,7 @@ class SolaxModbusGrowattController(GrowattMinController):
         through the same way discharge_rate already is, so the displayed
         vpp_power_pct matches what apply_period's write path commands.
 
-        discharge_authorized (#786) is the plan's own release decision, read from
+        discharge_authorized (#786) is the commanded release decision, read from
         the schedule by _planned_discharge_authorized(); the write path applies
         the same rule, so the displayed period equals the commanded one.
         """

@@ -84,10 +84,11 @@ class SolisModbusController(InverterController):
 
     CONTROL_MODEL: ClassVar[str] = "period_list"
 
-    # Export slots take their power and cut-off SoC, and an IDLE hold its
-    # battery-level check, from the plan's energy figures (_export_slots,
-    # _is_deliberate_hold) -- which a force mode leaves as the unforced plan.
-    # Its decisions are forced (apply_force_mode); its energy is not.
+    # Export slots take their power and cut-off SoC from the plan's energy
+    # figures (_export_slots), and an IDLE hold (_is_deliberate_hold) reads both
+    # its energy and its discharge verdict. A force mode forces the decisions
+    # (apply_force_mode) but leaves the energy as the unforced plan's, so these
+    # would act on a mix of forced and unforced inputs.
     SUPPORTED_FORCE_MODES: ClassVar[frozenset[str]] = FORCE_MODES - {
         "BATTERY_EXPORT",
         "IDLE",

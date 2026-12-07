@@ -790,7 +790,8 @@ class InverterController(ABC):
         return entering_soe <= self.battery_settings.min_soe_kwh
 
     def _planned_discharge_authorized(self, period: int) -> bool:
-        """The plan's discharge verdict for this period (#786), for display.
+        """The commanded discharge verdict for this period (#786), for display:
+        the forced command's on a forced period, otherwise the plan's.
 
         The display counterpart to the rule BatterySystemManager applies on the
         write path: both call `strategic_intent.idle_hold_releasable`,

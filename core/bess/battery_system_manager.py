@@ -4287,8 +4287,9 @@ class BatterySystemManager:
         """The decisions the inverter is commanded from for this period.
 
         A forced period's are the forced command's, written once onto the
-        commanded schedule by `apply_force_mode`, so no reader re-derives "is
-        this forced" for itself. Every other period's are the stored plan's,
+        commanded schedule by `apply_force_mode`, so the lift and release gates
+        that read decisions need no forced check of their own. Every other
+        period's are the stored plan's,
         resolved by exact timestamp (not positional index -
         optimization_period) so the standalone next-day schedule
         (period_data[0] anchored to tomorrow 00:00 despite

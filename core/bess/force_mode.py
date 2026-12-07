@@ -137,8 +137,11 @@ def _forced_period(planned: PeriodData, mode: str, action_kwh: float) -> PeriodD
 
     The forced mode is the whole command: its intent and action, no intra-period
     discharge lift or IDLE release (both are the plan's verdict on its own
-    action, and would add discharge to a forced SOLAR_STORAGE or IDLE), and no
-    curtailment (it would cap a forced BATTERY_EXPORT). A copy, because the
+    action, and would add discharge to a forced SOLAR_STORAGE or IDLE), and not
+    curtailed. Nothing on the write path reads ``curtailed``: the curtail gate
+    reads planned export energy, which this record keeps as the plan's, so it
+    keeps its own forced branch. The valuation fields (shadow price, future
+    value, cost basis) also stay the unforced plan's. A copy, because the
     stored plan the dashboard shows shares the planned record.
     """
     return replace(

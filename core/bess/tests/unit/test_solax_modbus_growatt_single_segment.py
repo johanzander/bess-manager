@@ -15,7 +15,7 @@ from core.bess.dp_schedule import DPSchedule
 from core.bess.settings import BatterySettings
 from core.bess.solax_modbus_growatt_controller import SolaxModbusGrowattController
 from core.bess.tests.conftest import MockHomeAssistantController
-from core.bess.tests.helpers import pinned_datetime_class
+from core.bess.tests.helpers import make_target, pinned_datetime_class
 from core.bess.time_utils import TIMEZONE
 
 
@@ -106,7 +106,12 @@ class TestApplyPeriod:
                 controller.compute_rates_for_period(period, 0.0)
             )
             controller.apply_period(
-                mock_ha, grid_charge, discharge_rate, block_passive_charging
+                mock_ha,
+                make_target(
+                    grid_charge=grid_charge,
+                    discharge_rate=discharge_rate,
+                    block_passive_charging=block_passive_charging,
+                ),
             )
 
     def test_mode_changes_trigger_tou_write(self, controller, mock_ha):
@@ -314,7 +319,12 @@ class TestApplyPeriod:
             )
             assert discharge_rate > 0  # sanity: scenario must produce a rate
             controller.apply_period(
-                mock_ha, grid_charge, discharge_rate, block_passive_charging
+                mock_ha,
+                make_target(
+                    grid_charge=grid_charge,
+                    discharge_rate=discharge_rate,
+                    block_passive_charging=block_passive_charging,
+                ),
             )
 
         assert mock_ha.calls["discharge_rate"] == [discharge_rate]

@@ -79,10 +79,8 @@ class TestSchedulePeriodRetry:
         callback = bsm._scheduler.add_job.call_args[0][0]
         callback()
 
-        # charge_rate is positional index 6: (controller, grid_charge,
-        # discharge_rate, block_passive_charging, strategic_intent,
-        # at_reserve_floor, charge_rate, discharge_authorized).
-        assert bsm._inverter_controller.apply_period.call_args[0][6] == 32
+        target = bsm._inverter_controller.apply_period.call_args[0][1]
+        assert target.charge_rate == 32
 
     def test_retry_callback_replays_frozen_discharge_authorized(self) -> None:
         """#786: the DP's verdict is captured at the original period and
@@ -97,7 +95,8 @@ class TestSchedulePeriodRetry:
         callback = bsm._scheduler.add_job.call_args[0][0]
         callback()
 
-        assert bsm._inverter_controller.apply_period.call_args[0][7] is True
+        target = bsm._inverter_controller.apply_period.call_args[0][1]
+        assert target.discharge_authorized is True
 
     def test_retry_callback_rereads_the_discharge_inhibit(self) -> None:
         """The captured value is the plan's; the inhibit is live state, so an
@@ -110,7 +109,8 @@ class TestSchedulePeriodRetry:
         callback = bsm._scheduler.add_job.call_args[0][0]
         callback()
 
-        assert bsm._inverter_controller.apply_period.call_args[0][7] is False
+        target = bsm._inverter_controller.apply_period.call_args[0][1]
+        assert target.discharge_authorized is False
 
     def test_retry_callback_failure_schedules_second_retry(self):
         bsm = _make_bsm_with_mocks()

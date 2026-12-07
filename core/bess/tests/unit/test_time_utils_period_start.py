@@ -4,14 +4,16 @@ A per-period hardware write identifies its period by start instant, never by
 a quarter index into an array that is replaced at the day boundary.
 """
 
+from contextlib import AbstractContextManager
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 from unittest.mock import patch
 
 from core.bess import time_utils
 from core.bess.tests.helpers import pinned_datetime_class
 
 
-def _pin(start: datetime):
+def _pin(start: datetime) -> AbstractContextManager[Any]:
     return patch.object(time_utils, "datetime", new=pinned_datetime_class(start))
 
 

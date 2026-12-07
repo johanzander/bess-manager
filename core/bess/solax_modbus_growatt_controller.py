@@ -76,6 +76,7 @@ from .dp_schedule import DPSchedule
 from .growatt_min_controller import GrowattMinController
 from .ha_api_controller import SOLAX_GROWATT_MIN_TOU_SUFFIXES
 from .health_check import perform_health_check
+from .period_target import PeriodTarget
 from .settings import BatterySettings
 from .vpp_load_tracking import VPP_HOLD_POWER_PCT
 
@@ -242,23 +243,12 @@ class SolaxModbusGrowattController(GrowattMinController):
 
     # ── Hardware interface ────────────────────────────────────────────────────
 
-    def apply_period(
-        self,
-        controller,
-        grid_charge: bool,
-        discharge_rate: int,
-        block_passive_charging: bool = False,
-        strategic_intent: str = "",
-        at_reserve_floor: bool = False,
-        charge_rate: int = 100,
-        discharge_authorized: bool = False,
-    ) -> tuple[bool, str]:
+    def apply_period(self, controller, target: PeriodTarget) -> tuple[bool, str]:
         """Write period control settings for the current control mode.
 
-        Args:
-            controller: HomeAssistantAPIController instance
-            grid_charge: Whether to enable grid charging
-            discharge_rate: Discharge power rate (0-100%), post-inhibit
+        Target fields, by mode:
+            grid_charge, discharge_rate: both modes; discharge_rate is
+                post-inhibit.
             block_passive_charging: Whether passive solar->battery charging
                 should be blocked this period (SOLAR_EXPORT). TOU mode
                 ignores this -- realized via the separate charge_rate
@@ -266,9 +256,9 @@ class SolaxModbusGrowattController(GrowattMinController):
                 has no charge_rate register, so this is its only channel for
                 distinguishing SOLAR_EXPORT (hold, block charging) from
                 SOLAR_STORAGE (self-use, allow charging) at discharge_rate=0.
-                IDLE is intercepted earlier via strategic_intent (#466) and
+                IDLE is intercepted earlier via the intent (#466) and
                 does not reach this flag.
-            strategic_intent: The period's strategic intent string. TOU mode
+            intent: The period's strategic intent string. TOU mode
                 ignores this (it derives mode from strategic_intents itself).
                 VPP mode acts on it directly: distinguishes LOAD_SUPPORT
                 (#413) and IDLE (#466) from other rate=0 intents --
@@ -295,15 +285,17 @@ class SolaxModbusGrowattController(GrowattMinController):
         if self.control_mode == "vpp":
             return self._apply_period_vpp(
                 controller,
-                grid_charge,
-                discharge_rate,
-                block_passive_charging,
-                strategic_intent,
-                at_reserve_floor,
-                charge_rate,
-                discharge_authorized,
+                target.grid_charge,
+                target.discharge_rate,
+                target.block_passive_charging,
+                target.intent,
+                target.at_reserve_floor,
+                target.charge_rate,
+                target.discharge_authorized,
             )
-        return self._apply_period_tou(controller, grid_charge, discharge_rate)
+        return self._apply_period_tou(
+            controller, target.grid_charge, target.discharge_rate
+        )
 
     def _apply_period_tou(
         self, controller, grid_charge: bool, discharge_rate: int

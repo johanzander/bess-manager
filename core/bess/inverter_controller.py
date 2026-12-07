@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, ClassVar
 from . import time_utils
 from .dp_schedule import DPSchedule
 from .execution_model import INTENT_TO_MODE, LOAD_SUPPORT_CEILING, command_index
+from .period_target import PeriodTarget
 from .settings import BatterySettings
 from .strategic_intent import idle_hold_releasable
 
@@ -500,7 +501,14 @@ class InverterController(ABC):
             forced-power/VPP-style platforms have no such register and must
             act on this flag directly at apply_period (see #355).
         """
-        intent = self.strategic_intents[period]
+        return self.compute_rates(self.strategic_intents[period], battery_action_kw)
+
+    def compute_rates(
+        self, intent: str, battery_action_kw: float
+    ) -> tuple[bool, int, bool]:
+        """`compute_rates_for_period` for an intent the caller already has --
+        the hardware write path takes the intent from the time-keyed plan, not
+        from `strategic_intents` (#952)."""
         grid_charge, discharge_rate = self._map_intent_to_rates(
             intent, battery_action_kw
         )
@@ -597,67 +605,40 @@ class InverterController(ABC):
         else:
             raise ValueError(f"Unknown strategic intent: {intent}")
 
-    def apply_period(
-        self,
-        controller,
-        grid_charge: bool,
-        discharge_rate: int,
-        block_passive_charging: bool = False,
-        strategic_intent: str = "",
-        at_reserve_floor: bool = False,
-        charge_rate: int = 100,
-        discharge_authorized: bool = False,
-    ) -> tuple[bool, str]:
-        """Write period control settings to hardware.
+    def apply_period(self, controller, target: PeriodTarget) -> tuple[bool, str]:
+        """Write one period's wanted state to hardware.
 
-        The caller (BatterySystemManager) is responsible for applying the
-        discharge inhibit check before calling this method.
+        The target is final (`docs/agents/architecture.md` → Hardware Control):
+        the manager has applied the gates and the discharge inhibit, and read
+        every live input once. A controller acts on the target only -- it never
+        reads the plan or a live input itself.
 
-        Args:
-            controller: HomeAssistantAPIController instance
-            grid_charge: Whether to enable grid charging
-            discharge_rate: Discharge power rate (0-100%), post-inhibit
-            block_passive_charging: Whether passive solar->battery charging
-                should be blocked this period (SOLAR_EXPORT). Register-based
-                platforms realize this via the separate charge_rate register
-                (adjust_charging_power()) and ignore this flag. Forced-power
-                platforms with no such register (VPP-style) act on it
-                directly -- see #355.
-            strategic_intent: The period's strategic intent string.
-                grid_charge/discharge_rate collapse LOAD_SUPPORT and
-                BATTERY_EXPORT to the same values, so platforms that need to
-                treat them differently (VPP-style -- see #413) require the
-                intent itself. Register-based platforms ignore this.
-            at_reserve_floor: Whether the battery is at (or below) its
-                configured minimum SoE right now. Register-based platforms
-                ignore this -- their min_soc register already stops discharge
-                at the floor. Forced-power platforms use it to stop holding a
-                battery that has nothing left to hold, releasing the inverter
-                so its BMS can sleep -- see #592.
-            discharge_authorized: The DP's verdict that the stored energy is
-                worth no more than the grid price this period
-                (`DecisionData.intra_period_discharge_allowed`, #526).
-                Register-based platforms ignore this. Forced-power platforms
-                use it to release the IDLE hold when the plan itself would
-                rather cover load than import -- see #786.
-            charge_rate: The plan's action-derived GRID_CHARGING rate
-                (0-100%, #754), computed by the caller (BatterySystemManager,
-                which knows the exact period and action) rather than
-                re-derived here from wall-clock time -- the DP's own plan
-                can charge at a different rate every period, so only the
-                caller that already picked *this* period's action can supply
-                it correctly, including on a retry replaying an earlier
-                period's command minutes later. Register-based platforms
-                ignore this -- they realize the rate via the separate
-                charge_rate register (adjust_charging_power()). Forced-power
-                platforms with no such register (VPP-style) act on it
-                directly.
+        Field use by platform:
+            grid_charge, discharge_rate: every platform. discharge_rate is
+                post-inhibit.
+            block_passive_charging: SOLAR_EXPORT's "no solar into the
+                battery". Register-based platforms realize it via the separate
+                charge_rate register (adjust_charging_power()) and ignore it;
+                forced-power (VPP-style) platforms act on it directly (#355).
+            intent: grid_charge/discharge_rate collapse LOAD_SUPPORT and
+                BATTERY_EXPORT to the same values, so platforms that must tell
+                them apart (VPP-style, #413) read the intent itself.
+            at_reserve_floor: from a live SoC read. Forced-power platforms
+                stop holding a battery with nothing left to hold (#592).
+            discharge_authorized: the plan's IDLE-hold release with the
+                inhibit applied (#786). Forced-power platforms only.
+            charge_rate: the plan's action-derived GRID_CHARGING rate (#754).
+                Register-based platforms realize it via the charge_rate
+                register; forced-power platforms act on it directly.
 
         Returns:
             Tuple of (success, error_message). error_message is empty on success.
         """
         return self._write_period_to_hardware(
-            controller, grid_charge, discharge_rate, block_passive_charging
+            controller,
+            target.grid_charge,
+            target.discharge_rate,
+            target.block_passive_charging,
         )
 
     def apply_export_limit(self, controller, curtail: bool) -> None:  # noqa: B027

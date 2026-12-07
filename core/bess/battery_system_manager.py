@@ -67,6 +67,7 @@ from .models import (
 )
 from .octopus_energy_source import OctopusEnergySource
 from .official_nordpool_source import OfficialNordpoolSource
+from .period_target import PeriodTarget
 from .power_down_outcome import PowerDownSessionOutcome, match_rewarded_octopoints
 from .power_monitor import HomePowerMonitor
 from .prediction_snapshot import PredictionSnapshotStore, _period_data_from_dict
@@ -4169,8 +4170,10 @@ class BatterySystemManager:
         discharge_authorized = self._inhibit_gated(self._desired_discharge_authorized)
 
         # Check discharge inhibit (e.g. EV actively charging during Tibber grid award)
+        inhibit_active = False
         if discharge_rate > 0:
-            if self.controller.get_discharge_inhibit_active():
+            inhibit_active = self.controller.get_discharge_inhibit_active()
+            if inhibit_active:
                 logger.info(
                     "Period %d: Discharge inhibited by external sensor — setting discharge rate to 0%%",
                     period,
@@ -4204,13 +4207,19 @@ class BatterySystemManager:
         # per-period write at finer granularity within the 15-min window.
         success, error_msg = self._inverter_controller.apply_period(
             self.controller,
-            grid_charge,
-            discharge_rate,
-            block_passive_charging,
-            strategic_intent,
-            at_reserve_floor,
-            charge_rate,
-            discharge_authorized,
+            PeriodTarget(
+                period_start=time_utils.period_index_to_timestamp(period),
+                period_index=period,
+                intent=strategic_intent,
+                battery_action_kw=battery_action_kw,
+                grid_charge=grid_charge,
+                discharge_rate=discharge_rate,
+                charge_rate=charge_rate,
+                block_passive_charging=block_passive_charging,
+                at_reserve_floor=at_reserve_floor,
+                discharge_authorized=discharge_authorized,
+                inhibit_active=inhibit_active,
+            ),
         )
 
         if not success:
@@ -4383,13 +4392,19 @@ class BatterySystemManager:
             retry_authorized = self._inhibit_gated(discharge_authorized)
             success, error_msg = self._inverter_controller.apply_period(
                 self.controller,
-                grid_charge,
-                discharge_rate,
-                block_passive_charging,
-                strategic_intent,
-                self._at_reserve_floor(),
-                charge_rate,
-                retry_authorized,
+                PeriodTarget(
+                    period_start=time_utils.period_index_to_timestamp(period),
+                    period_index=period,
+                    intent=strategic_intent,
+                    battery_action_kw=0.0,
+                    grid_charge=grid_charge,
+                    discharge_rate=discharge_rate,
+                    charge_rate=charge_rate,
+                    block_passive_charging=block_passive_charging,
+                    at_reserve_floor=self._at_reserve_floor(),
+                    discharge_authorized=retry_authorized,
+                    inhibit_active=discharge_authorized and not retry_authorized,
+                ),
             )
             if not success:
                 if attempt < max_attempts:
@@ -5179,18 +5194,25 @@ class BatterySystemManager:
         # discharge_rate entity directly -- on VPP-style platforms
         # (discharge_rate_is_load_following False) that entity is never
         # read by hardware, which made this a dead write there (#324).
+        current_period = time_utils.get_current_period_index()
         success, _ = self._inverter_controller.apply_period(
             self.controller,
-            self._desired_grid_charge,
-            target_rate,
-            self._desired_block_passive_charging,
-            self._desired_strategic_intent,
-            # Fresh, not the value from the scheduled write: this runs
-            # mid-period, and omitting it would default to False and
-            # re-assert the battery_first hold #592 released.
-            self._at_reserve_floor(),
-            self._desired_charge_rate,
-            authorized,
+            PeriodTarget(
+                period_start=time_utils.period_index_to_timestamp(current_period),
+                period_index=current_period,
+                intent=self._desired_strategic_intent,
+                battery_action_kw=0.0,
+                grid_charge=self._desired_grid_charge,
+                discharge_rate=target_rate,
+                charge_rate=self._desired_charge_rate,
+                block_passive_charging=self._desired_block_passive_charging,
+                # Fresh, not the value from the scheduled write: this runs
+                # mid-period, and omitting it would default to False and
+                # re-assert the battery_first hold #592 released.
+                at_reserve_floor=self._at_reserve_floor(),
+                discharge_authorized=authorized,
+                inhibit_active=inhibit_active,
+            ),
         )
         # A failed write is not applied: leave the old value so the next
         # minute's call sees the change again and retries it (#875).

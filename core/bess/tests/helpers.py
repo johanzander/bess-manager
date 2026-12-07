@@ -12,11 +12,13 @@ import time
 from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
+from core.bess import time_utils
 from core.bess.dp_battery_algorithm import (
     _period_flows,
     optimize_battery_schedule,
     period_import_caps_kwh,
 )
+from core.bess.period_target import PeriodTarget
 from core.bess.price_manager import MockSource, PriceManager
 from core.bess.settings import (
     ADDITIONAL_COSTS,
@@ -530,3 +532,24 @@ def empty_slot_table() -> list[dict]:
         }
         for slot_id in range(1, 10)
     ]
+
+
+def make_target(**overrides: Any) -> PeriodTarget:
+    """A `PeriodTarget` for controller tests: an IDLE period with no
+    discharge, grid charge or release, keyed to the current period. Override
+    only the fields the test is about."""
+    fields: dict[str, Any] = {
+        "period_start": time_utils.current_period_start(),
+        "period_index": 0,
+        "intent": "IDLE",
+        "battery_action_kw": 0.0,
+        "grid_charge": False,
+        "discharge_rate": 0,
+        "charge_rate": 100,
+        "block_passive_charging": False,
+        "at_reserve_floor": False,
+        "discharge_authorized": False,
+        "inhibit_active": False,
+    }
+    fields.update(overrides)
+    return PeriodTarget(**fields)

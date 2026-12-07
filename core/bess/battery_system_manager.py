@@ -74,6 +74,7 @@ from .period_target import (
     PendingFailure,
     PeriodTarget,
     derive_period_target,
+    planned_rates,
 )
 from .power_down_outcome import PowerDownSessionOutcome, match_rewarded_octopoints
 from .power_monitor import HomePowerMonitor
@@ -4010,7 +4011,10 @@ class BatterySystemManager:
     def reconcile_current_period(self, trigger: ApplyTrigger) -> bool:
         """Reconcile the period the clock is in now -- what retries and the
         minute tick call. Returns whether the inverter holds the wanted state
-        (True also when there was nothing to write)."""
+        (True also when there was nothing to write). A fresh install with no
+        inverter platform has nothing to reconcile."""
+        if not self.is_configured:
+            return True
         return self._reconcile(time_utils.current_period_start(), trigger)
 
     def _reconcile(self, period_start: datetime, trigger: ApplyTrigger) -> bool:
@@ -4995,15 +4999,22 @@ class BatterySystemManager:
         assert self._inverter_controller is not None
 
         try:
-            now = time_utils.now()
-            current_period = time_utils.timestamp_to_period_index(now)
-            settings = self._inverter_controller.get_period_settings(current_period)
-            charge_rate = settings["charge_rate"]
+            # Keyed by time, like the period write: after 23:55 the controller's
+            # arrays hold tomorrow's plan (#952).
+            period_data = self.schedule_store.get_period_data_at(
+                time_utils.current_period_start()
+            )
+            if period_data is None:
+                # The reconcile reports the missing plan; nothing to adjust to.
+                logger.warning("Charging power not adjusted: no plan for this period")
+                return
+            rates = planned_rates(period_data, self._inverter_controller)
+            charge_rate = rates.charge_rate
 
             if self._power_monitor:
                 self._power_monitor.update_target_charging_power(charge_rate)
                 self._power_monitor.adjust_battery_charging(
-                    grid_charging=settings["grid_charge"]
+                    grid_charging=rates.grid_charge
                 )
             else:
                 # Power monitor disabled — write charge rate directly so the
@@ -5027,13 +5038,6 @@ class BatterySystemManager:
             # exhausted. A transient HA failure skips this tick rather than escaping to
             # APScheduler; the inverter keeps its current rate (issue #643).
             logger.error("Failed to adjust charging power: %s", str(e))
-
-    def apply_discharge_inhibit(self) -> None:
-        """Every-minute check: reconcile the current period, which writes only
-        when the wanted state changed -- e.g. the discharge inhibit flipped."""
-        if not self.is_configured:
-            return
-        self.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
 
     def get_settings(self):
         """Get settings - return dataclasses directly for API layer conversion."""

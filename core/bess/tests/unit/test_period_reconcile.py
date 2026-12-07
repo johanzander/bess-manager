@@ -4,11 +4,16 @@
 inverter received, through MockHomeAssistantController, on a real manager.
 """
 
+import threading
+import time
+from typing import Any
+from unittest.mock import MagicMock
+
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.period_target import ApplyTrigger
 from core.bess.price_manager import MockSource
 from core.bess.tests.conftest import MockHomeAssistantController
-from core.bess.tests.helpers import store_plan_period
+from core.bess.tests.helpers import at_period, store_plan_period
 
 
 def _make_bsm() -> tuple[BatterySystemManager, MockHomeAssistantController]:
@@ -60,3 +65,146 @@ def test_empty_store_restart_does_not_spam() -> None:
 
     assert controller.calls["discharge_rate"] == []
     assert _period_apply_failures(bsm) == 1
+
+
+# ── The minute tick (replaces apply_discharge_inhibit) ───────────────────────
+
+PERIOD = 40  # 10:00
+
+
+def _spy_apply(bsm: BatterySystemManager, stub: Any = None) -> MagicMock:
+    assert bsm._inverter_controller is not None
+    spy = MagicMock(wraps=bsm._inverter_controller.apply_period)
+    if stub is not None:
+        spy = MagicMock(side_effect=stub)
+    bsm._inverter_controller.apply_period = spy  # type: ignore[method-assign]
+    return spy
+
+
+def test_steady_state_tick_writes_nothing() -> None:
+    """§3 anti-goal: an unchanged target is not re-sent every minute (#741)."""
+    bsm, _ = _make_bsm()
+    store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
+    spy = _spy_apply(bsm)
+    with at_period(PERIOD):
+        bsm._apply_period_schedule(PERIOD)
+        for _ in range(5):
+            bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+
+    assert spy.call_count == 1
+
+
+def test_tick_writes_once_per_inhibit_change() -> None:
+    bsm, controller = _make_bsm()
+    store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -3.75)
+    inhibit = [False]
+    controller.get_discharge_inhibit_active = lambda: inhibit[0]  # type: ignore[method-assign]
+    spy = _spy_apply(bsm)
+    with at_period(PERIOD):
+        bsm._apply_period_schedule(PERIOD)
+        for state in (True, True, False, False, True, True):
+            inhibit[0] = state
+            bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+
+    assert spy.call_count == 1 + 3
+
+
+def test_tick_does_not_retry_unchanged_failed_target() -> None:
+    """Only the timed jobs retry; a tick that sees the same target as the
+    failed attempt writes nothing."""
+    bsm, _ = _make_bsm()
+    bsm.set_scheduler(MagicMock())
+    store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
+    spy = _spy_apply(bsm, stub=lambda controller, target: (False, "500"))
+    with at_period(PERIOD):
+        bsm._apply_period_schedule(PERIOD)
+        for _ in range(4):
+            bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+
+    assert spy.call_count == 1
+
+
+def test_tick_skips_when_lock_held() -> None:
+    """A tick never queues behind a slow write: the writer holding the lock
+    is applying the current state anyway."""
+    bsm, _ = _make_bsm()
+    store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
+    spy = _spy_apply(bsm)
+    with at_period(PERIOD):
+        bsm._control_lock.acquire()
+        try:
+            assert bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK) is True
+        finally:
+            bsm._control_lock.release()
+
+    assert spy.call_count == 0
+
+
+def test_concurrent_triggers_serialise() -> None:
+    """APScheduler runs jobs on a 20-thread pool: a quarterly apply and a
+    retry can start together. Their writes must not interleave."""
+    bsm, _ = _make_bsm()
+    bsm.set_scheduler(MagicMock())
+    store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
+    active = [0]
+    overlap = [0]
+
+    def slow_failing_write(controller: Any, target: Any) -> tuple[bool, str]:
+        active[0] += 1
+        overlap[0] = max(overlap[0], active[0])
+        time.sleep(0.05)
+        active[0] -= 1
+        return False, "link down"  # keeps the retry pending, so both write
+
+    spy = _spy_apply(bsm, stub=slow_failing_write)
+    with at_period(PERIOD):
+        bsm._apply_period_schedule(PERIOD)  # the failure the retry is for
+        threads = [
+            threading.Thread(target=bsm._apply_period_schedule, args=(PERIOD,)),
+            threading.Thread(
+                target=bsm.reconcile_current_period, args=(ApplyTrigger.RETRY,)
+            ),
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+    assert spy.call_count == 3
+    assert overlap[0] == 1
+
+
+def test_charging_power_reads_todays_plan_at_boundary() -> None:
+    """23:50: the arrays already hold tomorrow's IDLE plan; the charge rate
+    still comes from today's GRID_CHARGING row."""
+    bsm, controller = _make_bsm()
+    store_plan_period(bsm, 95, "GRID_CHARGING", 1.0)  # 4 kW
+    inverter = bsm._inverter_controller
+    assert inverter is not None
+    inverter.strategic_intents = ["IDLE"] * 96  # tomorrow's
+    expected = inverter.compute_charge_rate(
+        "GRID_CHARGING", inverter.INTENT_TO_CONTROL["GRID_CHARGING"], 4.0
+    )
+    idle = inverter.compute_charge_rate("IDLE", inverter.INTENT_TO_CONTROL["IDLE"], 0.0)
+    assert expected != idle  # the test discriminates
+
+    with at_period(95, 5):
+        bsm.adjust_charging_power()
+
+    assert controller.calls["charge_rate"][-1] == expected
+
+
+def test_tick_on_unconfigured_install_is_a_noop() -> None:
+    """Fresh install, no inverter platform yet: the minute job still runs and
+    must neither write nor raise."""
+    controller = MockHomeAssistantController()
+    bsm = BatterySystemManager(
+        controller=controller,
+        price_source=MockSource([1.0] * 96),
+        addon_options={},
+    )
+    assert not bsm.is_configured
+
+    assert bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK) is True
+
+    assert controller.calls["discharge_rate"] == []

@@ -45,6 +45,7 @@ from core.bess.models import (
     OptimizationResult,
     PeriodData,
 )
+from core.bess.period_target import ApplyTrigger
 from core.bess.price_manager import MockSource
 from core.bess.strategic_intent import FLOW_NOISE_FLOOR_KWH, idle_hold_releasable
 from core.bess.tests.conftest import MockHomeAssistantController
@@ -215,11 +216,11 @@ class TestReleaseUnderDischargeInhibit:
             monkeypatch.setattr(
                 controller, "get_discharge_inhibit_active", lambda: True
             )
-            bsm.apply_discharge_inhibit()
+            bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
             assert _last_vpp_command(controller)["power_pct"] == 1
 
             monkeypatch.setattr(
                 controller, "get_discharge_inhibit_active", lambda: False
             )
-            bsm.apply_discharge_inhibit()
+            bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
             assert _last_vpp_command(controller)["power_pct"] == 0

@@ -2,7 +2,8 @@
 
 Covers two mechanisms:
 - _apply_period_schedule: checks inhibit at every 15-min period boundary
-- apply_discharge_inhibit: reacts to inhibit changes within ~1 minute
+- the minute tick (reconcile_current_period(MINUTE_TICK), formerly
+  apply_discharge_inhibit): reacts to inhibit changes within ~1 minute
 """
 
 from collections.abc import Iterator
@@ -11,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.bess.battery_system_manager import BatterySystemManager
+from core.bess.period_target import ApplyTrigger
 from core.bess.price_manager import MockSource
 from core.bess.tests.conftest import MockHomeAssistantController
 from core.bess.tests.helpers import at_period, store_plan_from_arrays
@@ -148,7 +150,7 @@ class TestApplyDischargeInhibit:
         assert controller.calls["discharge_rate"][-1] == 100
 
         controller.inhibit_active = True
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
 
         assert controller.calls["discharge_rate"][-1] == 0
 
@@ -160,7 +162,7 @@ class TestApplyDischargeInhibit:
         bsm._apply_period_schedule(PERIOD)  # Sets desired=100, applied=0 (inhibited)
 
         controller.inhibit_active = False
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
 
         assert controller.calls["discharge_rate"][-1] == 100
 
@@ -181,11 +183,11 @@ class TestApplyDischargeInhibit:
 
         controller.set_discharging_power_rate = rejected  # type: ignore[method-assign]
         controller.inhibit_active = True
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
         assert rejected_writes == [0]
 
         controller.set_discharging_power_rate = working  # type: ignore[method-assign]
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
 
         assert controller.calls["discharge_rate"][-1] == 100  # not re-sent
 
@@ -196,8 +198,10 @@ class TestApplyDischargeInhibit:
         bsm._apply_period_schedule(PERIOD)
         writes_after_schedule = len(controller.calls["discharge_rate"])
 
-        bsm.apply_discharge_inhibit()  # State unchanged — no new write
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(
+            ApplyTrigger.MINUTE_TICK
+        )  # State unchanged — no new write
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
 
         assert len(controller.calls["discharge_rate"]) == writes_after_schedule
 
@@ -209,7 +213,9 @@ class TestApplyDischargeInhibit:
         writes_after_schedule = len(controller.calls["discharge_rate"])
 
         controller.inhibit_active = True
-        bsm.apply_discharge_inhibit()  # target=0 == last applied=0 → no write
+        bsm.reconcile_current_period(
+            ApplyTrigger.MINUTE_TICK
+        )  # target=0 == last applied=0 → no write
 
         assert len(controller.calls["discharge_rate"]) == writes_after_schedule
 
@@ -231,7 +237,7 @@ class TestApplyDischargeInhibit:
 
         # Now inhibit clears — must restore the new period's rate, not the old 100%
         controller.inhibit_active = False
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
 
         # Derived from the re-planned row, not the 100% the first plan asked for.
         assert 0 < controller.calls["discharge_rate"][-1] < 100

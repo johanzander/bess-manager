@@ -1,5 +1,6 @@
-"""apply_discharge_inhibit() must route through the inverter controller's
-per-period write path, not write directly to the EMS discharge_rate entity.
+"""The minute tick (formerly apply_discharge_inhibit()) must route through
+the inverter controller's per-period write path, not write directly to the
+EMS discharge_rate entity.
 
 Found during #324 code review: apply_discharge_inhibit() called
 self.controller.set_discharging_power_rate() directly, bypassing
@@ -18,6 +19,7 @@ from collections.abc import Iterator
 import pytest
 
 from core.bess.battery_system_manager import BatterySystemManager
+from core.bess.period_target import ApplyTrigger
 from core.bess.price_manager import MockSource
 from core.bess.simulation.vpp_simulator import VppCommand, vpp_command_to_power
 from core.bess.tests.conftest import MockHomeAssistantController
@@ -71,7 +73,7 @@ class TestApplyDischargeInhibitRoutesThroughVppPath:
         assert controller.calls["growatt_vpp_periods"][-1]["power_pct"] == -100
 
         controller.inhibit_active = True
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
 
         vpp_call = controller.calls["growatt_vpp_periods"][-1]
         assert vpp_call["power_pct"] == 0
@@ -89,7 +91,7 @@ class TestApplyDischargeInhibitRoutesThroughVppPath:
         bsm._apply_period_schedule(PERIOD)  # inhibited: desired=100, applied=0
 
         controller.inhibit_active = False
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
 
         vpp_call = controller.calls["growatt_vpp_periods"][-1]
         assert vpp_call["power_pct"] == -100
@@ -155,10 +157,10 @@ class TestInhibitHoldsLoadSupport:
         bsm._apply_period_schedule(PERIOD)
 
         controller.inhibit_active = True
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
         assert not _discharging(_battery_power_under_last_command(bsm, controller))
 
         controller.inhibit_active = False
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
         power = _battery_power_under_last_command(bsm, controller)
         assert power is not None and power < -1.0

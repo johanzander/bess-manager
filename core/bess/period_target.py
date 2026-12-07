@@ -75,6 +75,40 @@ class PeriodTarget:
     forced: bool = False
 
 
+@dataclass(frozen=True)
+class PlannedRates:
+    """What a period's plan row asks of the inverter, before any live input."""
+
+    battery_action_kw: float
+    grid_charge: bool
+    discharge_rate: int
+    block_passive_charging: bool
+    charge_rate: int
+
+
+def planned_rates(
+    period_data: PeriodData, inverter: "InverterController"
+) -> PlannedRates:
+    """The rate mapping of a plan row -- shared by the period write and the
+    minute charge-power adjustment, so both read the same row the same way."""
+    intent = period_data.decision.strategic_intent
+    # A quarter is 0.25 h on every day, DST included (time_utils.PERIOD_HOURS).
+    battery_action_kw = (period_data.decision.battery_action or 0.0) / PERIOD_HOURS
+    grid_charge, discharge_rate, block_passive_charging = inverter.compute_rates(
+        intent, battery_action_kw
+    )
+    charge_rate = inverter.compute_charge_rate(
+        intent, inverter.INTENT_TO_CONTROL[intent], battery_action_kw
+    )
+    return PlannedRates(
+        battery_action_kw,
+        grid_charge,
+        discharge_rate,
+        block_passive_charging,
+        charge_rate,
+    )
+
+
 def derive_period_target(
     period_start: datetime,
     period_index: int,
@@ -94,14 +128,12 @@ def derive_period_target(
     """
     decision = period_data.decision
     intent = decision.strategic_intent
-    # A quarter is 0.25 h on every day, DST included (time_utils.PERIOD_HOURS).
-    battery_action_kw = (decision.battery_action or 0.0) / PERIOD_HOURS
-
-    grid_charge, discharge_rate, block_passive_charging = inverter.compute_rates(
-        intent, battery_action_kw
-    )
-    charge_rate = inverter.compute_charge_rate(
-        intent, inverter.INTENT_TO_CONTROL[intent], battery_action_kw
+    rates = planned_rates(period_data, inverter)
+    battery_action_kw = rates.battery_action_kw
+    grid_charge, discharge_rate = rates.grid_charge, rates.discharge_rate
+    block_passive_charging, charge_rate = (
+        rates.block_passive_charging,
+        rates.charge_rate,
     )
 
     verdict_open = decision.intra_period_discharge_allowed

@@ -198,6 +198,13 @@ def _stop_retrying(view: DailyView) -> DailyView | None:
     return replace(view, finalization_pending=False)
 
 
+def _same_instant(a: datetime, b: datetime) -> bool:
+    """Equal as instants. Zoned datetimes sharing a ZoneInfo compare by wall
+    time and ignore `fold`, so the two passes of the repeated autumn hour
+    would otherwise compare equal."""
+    return a.astimezone(UTC) == b.astimezone(UTC)
+
+
 class BatterySystemManager:
     """
     Complete replacement for the original BatterySystemManager.
@@ -4097,7 +4104,9 @@ class BatterySystemManager:
         if success:
             self._last_applied = target
             pending = self._pending_failure
-            if pending is not None and pending.period_start == target.period_start:
+            if pending is not None and _same_instant(
+                pending.period_start, target.period_start
+            ):
                 self._end_pending_failure(report=False)
             self._runtime_failure_tracker.dismiss_by_category("period_apply")
             return True
@@ -4222,7 +4231,7 @@ class BatterySystemManager:
         pending = self._pending_failure
         if pending is None:
             return False
-        if pending.period_start == period_start:
+        if _same_instant(pending.period_start, period_start):
             self._pending_failure = replace(pending, attempts=pending.attempts + 1)
             return True
         logger.warning(
@@ -4243,7 +4252,9 @@ class BatterySystemManager:
         period = target.period_index
         pt = format_period(period)
         pending = self._pending_failure
-        if pending is not None and pending.period_start == target.period_start:
+        if pending is not None and _same_instant(
+            pending.period_start, target.period_start
+        ):
             self._pending_failure = replace(pending, error=error)
             if trigger is ApplyTrigger.RETRY and pending.attempts > len(
                 self._PERIOD_RETRY_DELAYS_MIN
@@ -4271,7 +4282,9 @@ class BatterySystemManager:
 
         from apscheduler.triggers.date import DateTrigger
 
-        first_attempt_at = time_utils.now()
+        # In UTC: minutes added to a zoned time are wall-clock minutes, which
+        # on the fall-back night land an hour off (#952 review).
+        first_attempt_at = time_utils.now().astimezone(UTC)
         job_ids = []
         for n, delay_min in enumerate(self._PERIOD_RETRY_DELAYS_MIN, start=1):
             job_id = f"period_retry_{target.period_start:%Y%m%d%H%M}_{n}"
@@ -4284,6 +4297,7 @@ class BatterySystemManager:
             job_ids.append(job_id)
         self._pending_failure = PendingFailure(
             period_start=target.period_start,
+            period_index=target.period_index,
             first_attempt_at=first_attempt_at,
             attempts=1,
             error=error,
@@ -4308,7 +4322,7 @@ class BatterySystemManager:
         from apscheduler.jobstores.base import JobLookupError
 
         assert self._scheduler is not None  # a pending failure has jobs
-        now = time_utils.now()
+        now = time_utils.now().astimezone(UTC)
         for job_id, delay_min in zip(
             pending.job_ids, self._PERIOD_RETRY_DELAYS_MIN, strict=True
         ):
@@ -4321,9 +4335,10 @@ class BatterySystemManager:
 
         applied = self._last_applied
         if report and not (
-            applied is not None and applied.period_start == pending.period_start
+            applied is not None
+            and _same_instant(applied.period_start, pending.period_start)
         ):
-            period = time_utils.timestamp_to_period_index(pending.period_start)
+            period = pending.period_index
             self._report_period_apply_failure(
                 f"Period {period} ({format_period(period)}): Could not apply "
                 "optimization to inverter before the period ended",

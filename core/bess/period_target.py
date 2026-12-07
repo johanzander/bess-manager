@@ -37,6 +37,9 @@ class PendingFailure:
     (#952)."""
 
     period_start: datetime
+    # Kept, not recomputed from period_start: after midnight yesterday's
+    # timestamp no longer maps to an index of today's (#952 review).
+    period_index: int
     first_attempt_at: datetime
     attempts: int
     error: str

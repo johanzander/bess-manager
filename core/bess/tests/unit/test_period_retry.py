@@ -11,7 +11,7 @@ records the jobs it is given; a test runs a job by calling it.
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -22,7 +22,7 @@ from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.period_target import ApplyTrigger, PeriodTarget
 from core.bess.price_manager import MockSource
 from core.bess.tests.conftest import MockHomeAssistantController
-from core.bess.tests.helpers import store_plan_period
+from core.bess.tests.helpers import make_target, store_plan_period
 
 PERIOD = 40  # 10:00
 
@@ -57,8 +57,16 @@ class Clock:
 
 @pytest.fixture
 def clock() -> Iterator[Clock]:
+    """Pins the whole clock -- `time_utils.datetime`, not just `now()` -- so
+    the period-index helpers see the day change at midnight too."""
     c = Clock(time_utils.period_index_to_timestamp(PERIOD) + timedelta(minutes=1))
-    with patch.object(time_utils, "now", side_effect=lambda: c.t):
+
+    class _ClockDatetime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:  # type: ignore[override]
+            return c.t.astimezone(tz) if tz else c.t.replace(tzinfo=None)
+
+    with patch.object(time_utils, "datetime", _ClockDatetime):
         yield c
 
 
@@ -239,6 +247,27 @@ class TestRetryEndsWithItsPeriod:
         assert len(failures) == 1
         assert failures[0].startswith("Period 95 (23:45")
 
+    def test_midnight_failure_still_retries_and_reports_yesterday(
+        self, clock: Clock
+    ) -> None:
+        """23:45 is still pending when the 00:00 write fails too: 23:45 is
+        reported, and 00:00 gets its own retries."""
+        bsm, controller, _ = _make_bsm()
+        clock.at(95, 7)
+        store_plan_period(bsm, 95, "LOAD_SUPPORT", -1.0)
+        _fail_quarterly(bsm, controller, period=95)
+
+        clock.t = time_utils.period_index_to_timestamp(95) + timedelta(minutes=15)
+        store_plan_period(bsm, 0, "LOAD_SUPPORT", -1.0)
+        _fail_quarterly(bsm, controller, period=0)
+
+        failures = _period_apply_failures(bsm)
+        assert len(failures) == 1
+        assert failures[0].startswith("Period 95 (23:45")
+        assert len(_jobs(bsm)) == 4
+        assert bsm._pending_failure is not None
+        assert bsm._pending_failure.period_start == clock.t
+
     def test_new_period_failure_reports_the_unfinished_one(self, clock: Clock) -> None:
         """The next quarter fails before the old retries ran: the old period
         is over with no successful write, so it is reported, and its leftover
@@ -331,3 +360,23 @@ class TestRetryOutcome:
         failures = _period_apply_failures(bsm)
         assert len(failures) == 1
         assert "after 3 attempts" in failures[0]
+
+
+def test_retry_times_are_real_minutes_on_the_fall_back_night(clock: Clock) -> None:
+    """Autumn DST, second pass of 02:xx: wall-clock arithmetic on a zoned
+    datetime would land +3 an hour in the past (skipped as a misfire) and leave
+    the failure orphaned. The retries are 3 and 8 real minutes later."""
+    second_pass = datetime(2026, 10, 25, 2, 52, tzinfo=time_utils.TIMEZONE, fold=1)
+    clock.t = second_pass
+    bsm, _, _ = _make_bsm()
+    target = make_target(
+        period_start=datetime(2026, 10, 25, 2, 45, tzinfo=time_utils.TIMEZONE, fold=1)
+    )
+
+    bsm._on_apply_failure(target, ApplyTrigger.QUARTERLY, "500")
+
+    elapsed = [
+        (run.astimezone(UTC) - second_pass.astimezone(UTC)).total_seconds()
+        for _, run, _ in _jobs(bsm)
+    ]
+    assert elapsed == [180.0, 480.0]

@@ -268,6 +268,26 @@ class TestRetryEndsWithItsPeriod:
         assert bsm._pending_failure is not None
         assert bsm._pending_failure.period_start == clock.t
 
+    def test_later_period_success_ends_an_orphaned_failure(self, clock: Clock) -> None:
+        """Both retry jobs were skipped (e.g. a suspended host). The next
+        quarter's successful write ends the old failure, as a successful
+        period clears the banner, instead of it surfacing hours later when
+        some unrelated quarter fails."""
+        bsm, controller, _ = _make_bsm()
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
+        store_plan_period(bsm, PERIOD + 1, "LOAD_SUPPORT", -1.0)
+        _fail_quarterly(bsm, controller)
+        old_ids = [job_id for _, _, job_id in _jobs(bsm)]
+
+        controller.reject = False
+        clock.at(PERIOD + 1, 0)
+        bsm._apply_period_schedule(PERIOD + 1)
+
+        assert bsm._pending_failure is None
+        scheduler: Any = bsm._scheduler
+        assert [c.args[0] for c in scheduler.remove_job.call_args_list] == old_ids
+        assert _period_apply_failures(bsm) == []
+
     def test_new_period_failure_reports_the_unfinished_one(self, clock: Clock) -> None:
         """The next quarter fails before the old retries ran: the old period
         is over with no successful write, so it is reported, and its leftover

@@ -1028,11 +1028,9 @@ class BatterySystemManager:
                 # Applied TOU/VPP state on self._inverter_controller is left
                 # untouched — there's only ever one instance now (#369), so
                 # there's nothing to carry forward or swap in. current_schedule
-                # IS refreshed here (unlike TOU/VPP state) because
-                # _apply_period_schedule reads current_schedule.actions for
-                # every per-period hardware write, even on a not-apply cycle
-                # where the DP re-optimized battery-action magnitudes without
-                # changing which TOU/VPP mode is active.
+                # IS refreshed here (unlike TOU/VPP state) for the display
+                # paths that read it. The per-period hardware write reads the
+                # schedule store by period start, not these arrays (#952).
                 # Nothing in the plan changed, but the inverter may still have
                 # lost a segment we programmed or restored one we did not
                 # (issue #551). Since #554 the write path is skipped on cycles
@@ -4047,6 +4045,16 @@ class BatterySystemManager:
         assert self._inverter_controller is not None
         if trigger is ApplyTrigger.RETRY and not self._retry_still_due(period_start):
             return True
+        # The tick re-checks a quarter already attempted; writing a new one is
+        # the quarterly cycle's job. At :00 the tick would otherwise write the
+        # new quarter from the plan in force before the re-plan -- a second
+        # write every quarter, racing the cycle's TOU/VPP writes -- and before
+        # the first optimization it would report a missing plan (#952 review).
+        last = self._last_attempted
+        if trigger is ApplyTrigger.MINUTE_TICK and not (
+            last is not None and _same_instant(last.period_start, period_start)
+        ):
+            return True
         period = time_utils.timestamp_to_period_index(period_start)
         pt = format_period(period)
 
@@ -4054,7 +4062,8 @@ class BatterySystemManager:
         # quarter index into arrays the 23:55 next-day run replaces (#952).
         period_data = self.schedule_store.get_period_data_at(period_start)
         if period_data is None:
-            if self._no_plan_reported_for != period_start:
+            reported = self._no_plan_reported_for
+            if reported is None or not _same_instant(reported, period_start):
                 self._no_plan_reported_for = period_start
                 self._report_period_apply_failure(
                     f"Period {period} ({pt}): no plan for this period, "
@@ -4103,11 +4112,10 @@ class BatterySystemManager:
         )
         if success:
             self._last_applied = target
-            pending = self._pending_failure
-            if pending is not None and _same_instant(
-                pending.period_start, target.period_start
-            ):
-                self._end_pending_failure(report=False)
+            # Ends this period's retries, or an earlier period's whose jobs
+            # never ran (a misfire): a successful period clears the banner, so
+            # an old failure must not surface later when another one fails.
+            self._end_pending_failure(report=False)
             self._runtime_failure_tracker.dismiss_by_category("period_apply")
             return True
 

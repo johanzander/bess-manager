@@ -58,13 +58,29 @@ def test_no_plan_writes_nothing_and_reports() -> None:
 
 
 def test_empty_store_restart_does_not_spam() -> None:
+    """Startup applies the period with no plan stored: one banner, and the
+    ticks that follow add none."""
     bsm, controller = _make_bsm()
 
-    for _ in range(3):
-        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+    with at_period(20):
+        bsm._apply_period_schedule(20)
+        for _ in range(3):
+            bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
 
     assert controller.calls["discharge_rate"] == []
     assert _period_apply_failures(bsm) == 1
+
+
+def test_tick_before_the_first_write_reports_nothing() -> None:
+    """A slow startup optimization: the tick runs before any plan or write
+    exists. Writing a period first is the quarterly cycle's job, so the tick
+    raises no banner."""
+    bsm, _ = _make_bsm()
+
+    with at_period(20):
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+
+    assert _period_apply_failures(bsm) == 0
 
 
 # ── The minute tick (replaces apply_discharge_inhibit) ───────────────────────
@@ -208,3 +224,19 @@ def test_tick_on_unconfigured_install_is_a_noop() -> None:
     assert bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK) is True
 
     assert controller.calls["discharge_rate"] == []
+
+
+def test_tick_leaves_a_new_quarter_to_the_quarterly_cycle() -> None:
+    """At :00 the tick would otherwise write the new quarter from the plan in
+    force before the re-plan, alongside the quarterly cycle's own write -- a
+    second write every quarter, racing the TOU/VPP writes."""
+    bsm, _ = _make_bsm()
+    store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
+    store_plan_period(bsm, PERIOD + 1, "LOAD_SUPPORT", -2.0)
+    spy = _spy_apply(bsm)
+    with at_period(PERIOD):
+        bsm._apply_period_schedule(PERIOD)
+    with at_period(PERIOD + 1, minute=0):
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+
+    assert spy.call_count == 1

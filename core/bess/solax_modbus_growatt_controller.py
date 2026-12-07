@@ -611,9 +611,9 @@ class SolaxModbusGrowattController(GrowattMinController):
         supplied by the caller (BatterySystemManager, via apply_period) --
         not re-derived here from wall-clock time. A local re-derivation
         cannot tell "the period this write is about" apart from "whatever
-        period it happens to be right now": a retry
-        (BatterySystemManager._schedule_period_retry, +3/+8 min later) can
-        fire after the wall clock has rolled into a period the DP planned at
+        period it happens to be right now": a write
+        (a retry runs +3/+8 min after the first attempt) can
+        land after the wall clock has rolled into a period the DP planned at
         a *different* rate, including one with the same strategic_intent --
         an intent-equality guard cannot catch that. The caller already knows
         the exact period and its action, so it is the only correct source.

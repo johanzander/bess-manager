@@ -71,6 +71,7 @@ from .official_nordpool_source import OfficialNordpoolSource
 from .period_target import (
     ApplyTrigger,
     LiveInputs,
+    PendingFailure,
     PeriodTarget,
     derive_period_target,
 )
@@ -308,6 +309,7 @@ class BatterySystemManager:
         self._control_lock = threading.Lock()
         self._last_attempted: PeriodTarget | None = None
         self._last_applied: PeriodTarget | None = None
+        self._pending_failure: PendingFailure | None = None
         # A missing plan is reported once per period, not once per minute.
         self._no_plan_reported_for: datetime | None = None
 
@@ -4032,6 +4034,8 @@ class BatterySystemManager:
 
     def _reconcile_locked(self, period_start: datetime, trigger: ApplyTrigger) -> bool:
         assert self._inverter_controller is not None
+        if trigger is ApplyTrigger.RETRY and not self._retry_still_due(period_start):
+            return True
         period = time_utils.timestamp_to_period_index(period_start)
         pt = format_period(period)
 
@@ -4088,24 +4092,13 @@ class BatterySystemManager:
         )
         if success:
             self._last_applied = target
+            pending = self._pending_failure
+            if pending is not None and pending.period_start == target.period_start:
+                self._end_pending_failure(report=False)
             self._runtime_failure_tracker.dismiss_by_category("period_apply")
             return True
 
-        retry_scheduled = self._schedule_period_retry(
-            period,
-            target.grid_charge,
-            target.discharge_rate,
-            target.block_passive_charging,
-            target.intent,
-            charge_rate=target.charge_rate,
-            discharge_authorized=target.discharge_authorized,
-        )
-        if not retry_scheduled:
-            self._report_period_apply_failure(
-                f"Period {period} ({pt}): Could not apply "
-                f"optimization to inverter, no retry available",
-                error_msg,
-            )
+        self._on_apply_failure(target, trigger, error_msg)
         return False
 
     def _apply_export_curtailment(self, period: int, period_data: PeriodData) -> None:
@@ -4207,141 +4200,131 @@ class BatterySystemManager:
         current_soe = self.battery_settings.total_capacity * soc / 100.0
         return current_soe <= self.battery_settings.min_soe_kwh
 
-    def _inhibit_gated(self, discharge_authorized: bool) -> bool:
-        """A released IDLE hold lets the battery serve the house, which is
-        exactly what the discharge inhibit (e.g. an EV charging) forbids. The
-        inhibit only zeroes a *nonzero* discharge rate, and IDLE's is already
-        0, so the hold was what kept the battery out of the load: with the
-        inhibit active the release is withdrawn (#786)."""
-        return (
-            discharge_authorized and not self.controller.get_discharge_inhibit_active()
-        )
+    # Timed retries of a failed period write, minutes after the FIRST attempt
+    # (the old chain measured the second from the first retry: +3, +11).
+    _PERIOD_RETRY_DELAYS_MIN: ClassVar[list[int]] = [3, 8]
 
-    _PERIOD_RETRY_DELAYS_MIN: ClassVar[list[int]] = [
-        3,
-        8,
-    ]  # retry at +3 min and +8 min within a 15-min period
+    def _run_period_retry(self) -> None:
+        """A retry job. It carries no command: it reconciles the period the
+        clock is in now, so a re-plan or an inhibit change since the failure
+        is what gets written (#952)."""
+        self._reconcile(time_utils.current_period_start(), ApplyTrigger.RETRY)
 
-    def _schedule_period_retry(
-        self,
-        period: int,
-        grid_charge: bool,
-        discharge_rate: int,
-        block_passive_charging: bool = False,
-        strategic_intent: str = "",
-        attempt: int = 1,
-        charge_rate: int = 100,
-        discharge_authorized: bool = False,
-    ) -> bool:
-        """Schedule a one-shot retry of period hardware write.
-
-        Retries twice within the 15-min period window (at +3 min and +8 min).
-        Returns whether a retry was scheduled; it is not when the scheduler
-        does not exist yet (startup applies a period before it is created), and
-        the caller must then report the failure itself. No period_apply banner
-        is raised while a retry is pending, only once they run out (#875); a
-        service call that used up its own attempts raises its own banner.
-
-        charge_rate (#754) is captured here at the *original* period, same as
-        every other argument -- it must replay this period's actual planned
-        rate on retry, not whatever period the wall clock has moved to by
-        the time the retry fires.
-
-        discharge_authorized (#786) is captured the same way, for the same
-        reason: it is the plan's decision for *this* period, and the wall clock
-        may have moved into one whose decision differs by the time the retry
-        fires. It is the plan's value, not the inhibit-gated one: the inhibit is
-        re-read when the retry fires.
-        """
-        max_attempts = len(self._PERIOD_RETRY_DELAYS_MIN)
-        if attempt > max_attempts:
+    def _retry_still_due(self, period_start: datetime) -> bool:
+        """Under the lock, before a retry writes: is there still a pending
+        failure, and is it for the period the clock is in? A retry whose
+        period has ended is dropped -- its period is over, and writing the
+        current period is the quarterly cycle's job."""
+        pending = self._pending_failure
+        if pending is None:
             return False
+        if pending.period_start == period_start:
+            self._pending_failure = replace(pending, attempts=pending.attempts + 1)
+            return True
+        logger.warning(
+            "Retry for period %s dropped: that period has ended",
+            pending.period_start.strftime("%H:%M"),
+        )
+        self._end_pending_failure(report=True)
+        return False
+
+    def _on_apply_failure(
+        self, target: PeriodTarget, trigger: ApplyTrigger, error: str
+    ) -> None:
+        """Record a failed write and arrange its retries (#952, #875).
+
+        No period_apply banner while a retry is pending, only once they run
+        out; a service call that used up its own attempts raises its own.
+        """
+        period = target.period_index
+        pt = format_period(period)
+        pending = self._pending_failure
+        if pending is not None and pending.period_start == target.period_start:
+            self._pending_failure = replace(pending, error=error)
+            if trigger is ApplyTrigger.RETRY and pending.attempts > len(
+                self._PERIOD_RETRY_DELAYS_MIN
+            ):
+                self._pending_failure = None
+                self._report_period_apply_failure(
+                    f"Period {period} ({pt}): Failed to apply optimization "
+                    f"after {pending.attempts} attempts",
+                    error,
+                )
+            return
+
+        # A pending failure for another period: that period is over and no
+        # write for it succeeded.
+        self._end_pending_failure(report=True)
 
         if not self._scheduler:
             logger.warning("Cannot schedule period retry — no scheduler available")
-            return False
+            self._report_period_apply_failure(
+                f"Period {period} ({pt}): Could not apply "
+                f"optimization to inverter, no retry available",
+                error,
+            )
+            return
 
         from apscheduler.triggers.date import DateTrigger
 
-        delay_min = self._PERIOD_RETRY_DELAYS_MIN[attempt - 1]
-        retry_time = time_utils.now() + timedelta(minutes=delay_min)
-        pt = format_period(period)
-
-        def retry_period_write():
-            logger.info(
-                "Retrying period %d (%s) hardware write (attempt %d/%d)",
-                period,
-                pt,
-                attempt + 1,
-                max_attempts + 1,
+        first_attempt_at = time_utils.now()
+        job_ids = []
+        for n, delay_min in enumerate(self._PERIOD_RETRY_DELAYS_MIN, start=1):
+            job_id = f"period_retry_{target.period_start:%Y%m%d%H%M}_{n}"
+            self._scheduler.add_job(
+                self._run_period_retry,
+                DateTrigger(run_date=first_attempt_at + timedelta(minutes=delay_min)),
+                id=job_id,
+                misfire_grace_time=60,
             )
-            retry_authorized = self._inhibit_gated(discharge_authorized)
-            success, error_msg = self._inverter_controller.apply_period(
-                self.controller,
-                PeriodTarget(
-                    period_start=time_utils.period_index_to_timestamp(period),
-                    period_index=period,
-                    intent=strategic_intent,
-                    battery_action_kw=0.0,
-                    grid_charge=grid_charge,
-                    discharge_rate=discharge_rate,
-                    charge_rate=charge_rate,
-                    block_passive_charging=block_passive_charging,
-                    at_reserve_floor=self._at_reserve_floor(),
-                    discharge_authorized=retry_authorized,
-                    inhibit_active=discharge_authorized and not retry_authorized,
-                ),
-            )
-            if not success:
-                if attempt < max_attempts:
-                    logger.warning(
-                        "Period %d (%s): retry %d failed, retrying in %d min: %s",
-                        period,
-                        pt,
-                        attempt,
-                        self._PERIOD_RETRY_DELAYS_MIN[attempt] - delay_min,
-                        error_msg,
-                    )
-                    self._schedule_period_retry(
-                        period,
-                        grid_charge,
-                        discharge_rate,
-                        block_passive_charging,
-                        strategic_intent,
-                        attempt + 1,
-                        charge_rate,
-                        discharge_authorized,
-                    )
-                else:
-                    self._report_period_apply_failure(
-                        f"Period {period} ({pt}): Failed to apply "
-                        f"optimization after {max_attempts + 1} attempts",
-                        error_msg,
-                    )
-            else:
-                logger.info(
-                    "Period %d (%s) hardware write succeeded on retry %d",
-                    period,
-                    pt,
-                    attempt,
-                )
-                self._last_applied_discharge_rate = discharge_rate
-                self._last_applied_discharge_authorized = retry_authorized
-                self._runtime_failure_tracker.dismiss_by_category("period_apply")
-
-        self._scheduler.add_job(
-            retry_period_write,
-            DateTrigger(run_date=retry_time),
-            misfire_grace_time=60,
+            job_ids.append(job_id)
+        self._pending_failure = PendingFailure(
+            period_start=target.period_start,
+            first_attempt_at=first_attempt_at,
+            attempts=1,
+            error=error,
+            job_ids=tuple(job_ids),
         )
         logger.info(
-            "Scheduled period %d (%s) retry %d at %s",
+            "Period %d (%s) write failed; retries at +%s min",
             period,
             pt,
-            attempt,
-            retry_time.strftime("%H:%M:%S"),
+            "/+".join(str(d) for d in self._PERIOD_RETRY_DELAYS_MIN),
         )
-        return True
+
+    def _end_pending_failure(self, report: bool) -> None:
+        """Clear the pending failure and remove its retry jobs that have not
+        run. With `report`, show its banner -- unless a write for that period
+        succeeded after all."""
+        pending = self._pending_failure
+        if pending is None:
+            return
+        self._pending_failure = None
+
+        from apscheduler.jobstores.base import JobLookupError
+
+        assert self._scheduler is not None  # a pending failure has jobs
+        now = time_utils.now()
+        for job_id, delay_min in zip(
+            pending.job_ids, self._PERIOD_RETRY_DELAYS_MIN, strict=True
+        ):
+            try:
+                self._scheduler.remove_job(job_id)
+            except JobLookupError:
+                # A date job is removed once it has run; any other miss is a bug.
+                if pending.first_attempt_at + timedelta(minutes=delay_min) > now:
+                    raise
+
+        applied = self._last_applied
+        if report and not (
+            applied is not None and applied.period_start == pending.period_start
+        ):
+            period = time_utils.timestamp_to_period_index(pending.period_start)
+            self._report_period_apply_failure(
+                f"Period {period} ({format_period(period)}): Could not apply "
+                "optimization to inverter before the period ended",
+                pending.error,
+            )
 
     def _calculate_initial_cost_basis(self, current_period: int) -> float:
         """Calculate marginal cost of battery energy using historical data.

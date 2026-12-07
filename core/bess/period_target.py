@@ -29,6 +29,21 @@ class ApplyTrigger(Enum):
 
 
 @dataclass(frozen=True)
+class PendingFailure:
+    """A period whose write failed and whose timed retries are still to run.
+
+    Retries carry no command: each one reconciles the current period afresh,
+    and this record is only what is needed to time, cancel and report them
+    (#952)."""
+
+    period_start: datetime
+    first_attempt_at: datetime
+    attempts: int
+    error: str
+    job_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class LiveInputs:
     """The live readings one reconcile is based on, each read exactly once."""
 

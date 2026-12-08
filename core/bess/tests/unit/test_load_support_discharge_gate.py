@@ -27,19 +27,10 @@ SOLAR_EXPORT/SOLAR_STORAGE are unaffected and predate all of this -- see
 test_solar_export_discharge_gate.py / test_solar_storage_discharge_gate.py.
 """
 
-from types import SimpleNamespace
-
-from core.bess import time_utils
 from core.bess.battery_system_manager import BatterySystemManager
-from core.bess.models import (
-    DecisionData,
-    EconomicData,
-    EnergyData,
-    OptimizationResult,
-    PeriodData,
-)
 from core.bess.price_manager import MockSource
 from core.bess.tests.conftest import MockHomeAssistantController
+from core.bess.tests.helpers import store_plan_period
 
 PERIOD = 20  # Arbitrary test period (quarter-hour slot)
 
@@ -62,45 +53,14 @@ def _make_bsm(
     return bsm, controller
 
 
-def _set_intent_with_action(
-    bsm: BatterySystemManager, period: int, intent: str, action_kwh: float
-) -> None:
-    intents = ["IDLE"] * 96
-    intents[period] = intent
-    bsm._inverter_controller.strategic_intents = intents
-    actions = [0.0] * 96
-    actions[period] = action_kwh
-    bsm._inverter_controller.current_schedule = SimpleNamespace(
-        forced_from_period=None, actions=actions
+def _store_plan(bsm: BatterySystemManager, intent: str, *, allowed: bool) -> None:
+    """Store PERIOD's plan row: the intent, the baseline discharge action and
+    the DP's sub-period discharge authorization (#526 -- the BSM reads the
+    decision, not the shadow price it was derived from). The write path reads
+    this time-keyed row, not the controller's arrays (#952)."""
+    store_plan_period(
+        bsm, PERIOD, intent, BASELINE_ACTION_KWH, discharge_allowed=allowed
     )
-
-
-def _store_authorization(bsm: BatterySystemManager, period: int, allowed: bool) -> None:
-    """Populate the schedule store with a LOAD_SUPPORT period carrying the DP's
-    sub-period discharge authorization (#526 -- the BSM reads the decision, not
-    the shadow price it was derived from)."""
-    energy = EnergyData(
-        solar_production=0.0,
-        home_consumption=0.0,
-        battery_charged=0.0,
-        battery_discharged=0.0,
-        grid_imported=0.0,
-        grid_exported=0.0,
-        battery_soe_start=10.0,
-        battery_soe_end=10.0,
-    )
-    decision = DecisionData(
-        strategic_intent="LOAD_SUPPORT", intra_period_discharge_allowed=allowed
-    )
-    period_data = PeriodData(
-        period=period,
-        energy=energy,
-        timestamp=time_utils.period_index_to_timestamp(period),
-        economic=EconomicData(),
-        decision=decision,
-    )
-    result = OptimizationResult(input_data={}, period_data=[period_data])
-    bsm.schedule_store.store_schedule(result, optimization_period=period)
 
 
 class TestLoadSupportDischargeCap:
@@ -108,7 +68,8 @@ class TestLoadSupportDischargeCap:
     real hardware-write path (_apply_period_schedule) -- raising the ceiling
     when the DP authorized sub-period discharge, leaving the plan-scaled
     baseline alone when it did not. Mirrors TestSolarExportDischargeGate's
-    structure."""
+    structure. (A period with no plan at all is not written: see
+    test_period_reconcile.py.)"""
 
     def test_ceiling_raised_when_dp_authorizes(self):
         """DP authorized sub-period discharge -> gate open: the stored energy
@@ -116,8 +77,7 @@ class TestLoadSupportDischargeCap:
         ceiling opens above the plan-scaled baseline to cover the deficit from
         the battery (#520)."""
         bsm, controller = _make_bsm(buy_prices=[2.0] * 96)
-        _set_intent_with_action(bsm, PERIOD, "LOAD_SUPPORT", BASELINE_ACTION_KWH)
-        _store_authorization(bsm, PERIOD, allowed=True)
+        _store_plan(bsm, "LOAD_SUPPORT", allowed=True)
 
         bsm._apply_period_schedule(PERIOD)
 
@@ -129,18 +89,7 @@ class TestLoadSupportDischargeCap:
         planned discharge (the baseline) is left exactly as planned -- neither
         raised nor lowered (lowering would regress #147)."""
         bsm, controller = _make_bsm(buy_prices=[0.2] * 96)
-        _set_intent_with_action(bsm, PERIOD, "LOAD_SUPPORT", BASELINE_ACTION_KWH)
-        _store_authorization(bsm, PERIOD, allowed=False)
-
-        bsm._apply_period_schedule(PERIOD)
-
-        assert controller.calls["discharge_rate"][-1] == BASELINE_DISCHARGE_RATE
-
-    def test_no_stored_schedule_keeps_baseline(self):
-        """No schedule stored yet -> no DP decision to read, so the gate cannot
-        evaluate: baseline (plan-scaled rate) is used as-is (safe default)."""
-        bsm, controller = _make_bsm(buy_prices=[2.0] * 96)
-        _set_intent_with_action(bsm, PERIOD, "LOAD_SUPPORT", BASELINE_ACTION_KWH)
+        _store_plan(bsm, "LOAD_SUPPORT", allowed=False)
 
         bsm._apply_period_schedule(PERIOD)
 
@@ -151,29 +100,7 @@ class TestLoadSupportDischargeCap:
         part of this gate and still isn't, even when the DP authorized
         sub-period discharge."""
         bsm, controller = _make_bsm(buy_prices=[2.0] * 96)
-        _set_intent_with_action(bsm, PERIOD, "BATTERY_EXPORT", BASELINE_ACTION_KWH)
-        energy = EnergyData(
-            solar_production=0.0,
-            home_consumption=0.0,
-            battery_charged=0.0,
-            battery_discharged=0.0,
-            grid_imported=0.0,
-            grid_exported=0.0,
-            battery_soe_start=10.0,
-            battery_soe_end=10.0,
-        )
-        decision = DecisionData(
-            strategic_intent="BATTERY_EXPORT", intra_period_discharge_allowed=True
-        )
-        period_data = PeriodData(
-            period=PERIOD,
-            energy=energy,
-            timestamp=time_utils.period_index_to_timestamp(PERIOD),
-            economic=EconomicData(),
-            decision=decision,
-        )
-        result = OptimizationResult(input_data={}, period_data=[period_data])
-        bsm.schedule_store.store_schedule(result, optimization_period=PERIOD)
+        _store_plan(bsm, "BATTERY_EXPORT", allowed=True)
 
         bsm._apply_period_schedule(PERIOD)
 

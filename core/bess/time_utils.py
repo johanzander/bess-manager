@@ -25,6 +25,9 @@ TIMEZONE = ZoneInfo("Europe/Stockholm")
 INTERVAL_MINUTES = 15  # Quarterly resolution
 PERIODS_PER_HOUR = 4
 PERIODS_PER_DAY_NORMAL = 96
+# Periods are counted in elapsed time, so every period is a quarter of a real
+# hour -- also on a 92- or 100-period DST day. `24 / period_count` is not.
+PERIOD_HOURS = INTERVAL_MINUTES / 60
 
 
 def now() -> datetime:
@@ -98,13 +101,20 @@ def expand_wall_clock_profile(profile: list[float], target_date: date) -> list[f
             f"A wall-clock day profile must have {PERIODS_PER_DAY_NORMAL} "
             f"entries, got {len(profile)}"
         )
-    expanded: list[float] = []
-    for period in range(get_period_count(target_date)):
-        start = period_start(target_date, period)
-        expanded.append(
-            profile[start.hour * PERIODS_PER_HOUR + start.minute // INTERVAL_MINUTES]
-        )
-    return expanded
+    return [
+        profile[wall_clock_quarter(target_date, period)]
+        for period in range(get_period_count(target_date))
+    ]
+
+
+def wall_clock_quarter(target_date: date, period_within_day: int) -> int:
+    """The wall-clock quarter-hour (0..95) a real period of ``target_date`` starts in.
+
+    On the fall-back day the repeated hour's periods share their quarters; on
+    the spring-forward day no period falls in the skipped hour's quarters.
+    """
+    start = period_start(target_date, period_within_day)
+    return start.hour * PERIODS_PER_HOUR + start.minute // INTERVAL_MINUTES
 
 
 def timestamp_to_period_index(dt: datetime) -> int:
@@ -225,6 +235,12 @@ def get_current_period_index() -> int:
     """
     now = datetime.now(tz=TIMEZONE)
     return timestamp_to_period_index(now)
+
+
+def current_period_start() -> datetime:
+    """Start instant of the period containing now -- the key a per-period
+    hardware write looks its plan up by (#952)."""
+    return period_index_to_timestamp(timestamp_to_period_index(now()))
 
 
 def period_wall_clock(period_index: int) -> tuple[int, int]:

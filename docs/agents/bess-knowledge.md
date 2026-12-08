@@ -849,32 +849,38 @@ doesn't match the schedule:
 - **Discharge inhibit sensor**: an external `binary_sensor` (auto-detected by
   entity ID suffix `_charging`/`_is_charging`, e.g. EV charging status) can
   force `discharge_rate` to 0 regardless of what the schedule says, checked
-  independently of the 15-min optimization cycle
-  (`core/bess/battery_system_manager.py:3089-3113`, polled every minute) and
-  applied at schedule-write time
-  (`core/bess/battery_system_manager.py:2578-2582`). If a period's
+  independently of the 15-min optimization cycle (read on every period write
+  and re-checked every minute by the minute reconcile,
+  `BatterySystemManager.reconcile_current_period`, which writes only when
+  the result changes; #952). If a period's
   `Observed` behavior shows no discharge despite `Intent: BATTERY_EXPORT` or
   `LOAD_SUPPORT`, check for an active discharge-inhibit sensor before
   suspecting the DP or the intent-to-hardware mapping.
-- **Force mode** (user override, `core/bess/force_mode.py`): while set, the
-  schedule handed to the inverter controller is replaced from the current
-  period onward by the forced intent at full power (`apply_force_mode`, called
-  in `update_battery_schedule` right after `_create_updated_schedule`). Forced
-  GRID_CHARGING and BATTERY_EXPORT are held under the DP's fuse caps
+- **Force mode** (user override, `core/bess/force_mode.py`): an input to the
+  period reconcile (#952 spec §6.7). `_forced_command` reads the mode once per
+  reconcile and supplies the forced intent and power to
+  `derive_period_target`, which skips the plan-derived gates (intra-period
+  ceiling lift, IDLE hold release) for it; `_apply_export_curtailment` skips
+  the plan's curtail verdict and only releases a curtailment left on. The
+  inhibit still applies, and `adjust_charging_power` follows the forced rates
+  too. The forced power is full power held under the DP's fuse caps
   (`period_import_caps_kwh` / `period_export_caps_kwh`, fuse only: no
-  peak-shaving or Power Down session caps) against the forecast load and
-  solar, floored to the command lattice (`forced_actions_kwh`). The forced
-  periods' commanded intents persist in `bess_strategic_intents.json`
-  (`ScheduleStore.set_forced_intent`), so history after a restart still
-  records them. The
-  optimizer still plans, and `schedule_store`/the daily view keep the
-  *unforced* plan, so a bundle's plan and the hardware disagree by design.
-  The plan-derived gates in `_apply_period_schedule` (intra-period ceiling
-  lift, export curtailment, IDLE hold release) are bypassed for forced
-  periods, and history records the commanded intent
-  (`_commanded_intent_for_period`). A bundle header says **Force Mode** when
-  one was active at export. Check for `FORCE MODE ACTIVE` in the log before
-  diagnosing a plan/actual mismatch. Per-platform support:
+  peak-shaving or Power Down session caps) against the period's own forecast
+  load and solar from its plan row, floored to the command lattice
+  (`forced_period_action_kwh`). A set or clear reconciles the current period
+  at once (`ApplyTrigger.FORCE_MODE`, from the API), then replans; a retry
+  re-derives the period, so it never replays a cleared mode. The TOU /
+  period-list sync still runs from a substituted schedule (`apply_force_mode`,
+  called in `update_battery_schedule` right after `_create_updated_schedule`).
+  Each reconcile records the commanded intent
+  (`ScheduleStore.set_forced_intent`, persisted in
+  `bess_strategic_intents.json`), so history after a restart still records
+  forced periods (`_commanded_intent_for_period`). The optimizer still plans,
+  and `schedule_store`/the daily view keep the *unforced* plan, so a bundle's
+  plan and the hardware disagree by design. A bundle header says **Force
+  Mode** when one was active at export. Check for `FORCE MODE ACTIVE` and
+  `FORCE MODE <intent> (planned: ...)` in the log before diagnosing a
+  plan/actual mismatch. Per-platform support:
   `InverterController.SUPPORTED_FORCE_MODES`.
 - **Temperature derating**: charge power can be capped below the configured
   max on cold days via a weather-forecast-driven derating curve
@@ -1049,7 +1055,7 @@ degraded one, which is why the feature has no cold-start step.
 The user points BESS at a template sensor (`consumption_overlay`) whose
 `blocks` attribute is a sparse list of timestamped spans:
 
-    {start, end, energy_kwh, mode}
+    {start, end, energy_kwh, mode, grid_only}
 
 `energy_kwh` is the total for the whole span, apportioned across the periods
 the span overlaps — so 15-minute, hourly and arbitrary block boundaries all
@@ -1057,6 +1063,19 @@ work, and a horizon longer than 96 periods needs no special case.  `mode` is
 `add` (the default; negative values subtract) or `set` (replace the base
 across the span).  A `set` block covering part of a period replaces only that
 fraction, so a block ending at 07:10 does not erase 07:00–07:15 wholesale.
+
+`grid_only: true` (#936, default false) says the grid carries the block's load
+and the battery must not — an EV charging under a discharge inhibit.  The load
+still enters the forecast (so the fuse cap sees it), and every period the block
+touches, even partly, is **discharge-blocked**: the optimizer offers no
+discharge candidate there, in the selector and both backward passes alike,
+and the period's intra-period discharge verdict stays closed so the write path
+never lifts the discharge ceiling (or releases the VPP IDLE hold) inside it.
+Charging stays allowed — the inhibit does not stop it, and the fuse cap
+already limits it against the declared load.  Without the flag the optimizer
+planned discharge (or pre-charged) for hours the inhibit then refused, and
+re-planned the same mistake every period.  A non-boolean `grid_only`, or one
+on a negative-energy block, is rejected like any other malformed block.
 
 **Where it applies, and why that matters**
 (`battery_system_manager.py::_apply_consumption_overlay`): in

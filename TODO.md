@@ -1,17 +1,17 @@
 # Energy Management System Improvements - Prioritized Implementation Plan
 
 
+### **Backlog rhythm: draft-side verdict checks ignore the reviewed commit**
+
+**Impact**: Low | **Effort**: Small | **Dependencies**: `scripts/backlog-rhythm.sh`
+
+**Description**: Found reviewing #956. `$is_approved` (draft `mark_ready`) and the deferred-count mirror still accept an APPROVED given on an older commit, so a draft approved and then pushed to reads as ready; #956 fixed this for non-drafts only (advance-pr's push-after-approval re-check is the current guard). Separately, `$rounds` counts every CHANGES_REQUESTED ever posted, so CR, APPROVED, CR, APPROVED, CR escalates as "3 rounds without an approval" — count only those after the last APPROVED.
+
 ### **Growatt cloud: device selection still assumes one inverter on one config entry**
 
 **Impact**: Low | **Effort**: Small | **Dependencies**: `core/bess/ha_api_controller.py`
 
 **Description**: Found reviewing #948. Discovery only searches the first loaded `growatt_server` config entry, uses the first inverter device when a plant has several (logged as a warning, no user choice), and still pre-selects SPH when no `-tlx_`/`-mix_`/`-sph_` sensor matches. The MIN/SPH scan also ignores which config entry an entity belongs to. Each needs a real multi-inverter or multi-account install to confirm before changing.
-
-### **Health check stays green when every TOU schedule write is rejected**
-
-**Impact**: Medium | **Effort**: Small | **Dependencies**: `core/bess/growatt_min_controller.py`
-
-**Description**: Found in #948. MIN `check_health` only reads number/switch entities, never the TOU read path, so Battery Control reported OK through 603 rejected schedule writes. Exercise `read_time_segments` in the check, or let an active `inverter_control` failure degrade it.
 
 ### **Settings saves can still persist part of a rejected request**
 
@@ -32,13 +32,6 @@
 **Impact**: Low | **Effort**: Small | **Dependencies**: `core/bess/battery_system_manager.py`
 
 **Description**: Since #875 a banner needs the problem to persist for 3 minutes, and a passing check resets that. A required sensor that alternates fail/pass every 5 minutes shows on the Health page but never on the dashboard. A windowed count (N failures in the last M checks) would cover it.
-
-
-### **A failed period write that landed can still mislead the discharge inhibit**
-
-**Impact**: Low | **Effort**: Small | **Dependencies**: `core/bess/battery_system_manager.py`
-
-**Description**: #875 made the inhibit retry its own failed writes, but a failed period write leaves `_last_applied_discharge_rate` at its old value. If that write landed and the inhibit then activates with a target equal to the old value, the inhibit write is skipped. Needs an "unknown" state that does not trigger a write every minute during an outage.
 
 
 ### **Period retry that never runs leaves only the service-call banner**
@@ -983,3 +976,12 @@ anything in planned_tou") is now inaccurate for the deferred case. Fix by
 making slot preservation `same_segment`-aware directly, before anything
 relaxes the single-partition assumption (a multi-window-per-period or VPP
 mode would).
+
+## From #962 (escalated_new_commits) review — pre-existing, not addressed
+
+`backlog-rhythm.sh` counts `$rounds` as every CHANGES_REQUESTED ever posted,
+ignoring a later APPROVED. So a PR with three rounds followed by an approval
+covering its head stays `escalated` every tick ("another round will not
+settle it") instead of reaching `mark_ready` / `awaiting_maintainer`, and its
+why-text claims "without an approval". Fix by counting rounds since the last
+APPROVED, or checking for a current approval before the rounds escalation.

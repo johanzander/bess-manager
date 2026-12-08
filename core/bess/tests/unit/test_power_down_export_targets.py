@@ -166,6 +166,7 @@ class TestDisabledByDefault:
             "full_solar": [0.0] * 4,
             "power_down_export_targets": None,
             "power_down_session_import_caps": None,
+            "discharge_blocked": None,
         }
         prices = [1.0] * 4
         price_entries = [

@@ -76,6 +76,7 @@ def _authorize(cell_slope: float, buy_price: float, eff_d: float):
         soe=soe,
         battery_settings=settings,
         buy_price_t=buy_price,
+        discharge_blocked=False,
     )
     return decision
 
@@ -125,6 +126,7 @@ def test_no_computable_shadow_price_does_not_authorize():
         soe=settings.min_soe_kwh,  # grid index 0 -- no cell below it
         battery_settings=settings,
         buy_price_t=99.0,
+        discharge_blocked=False,
     )
 
     assert decision.shadow_price == 0.0  # never computed, still the default
@@ -354,14 +356,15 @@ class TestSolarExportDischargeGate:
 
         assert controller.calls["discharge_rate"][-1] == 0
 
-    def test_no_stored_schedule_holds_discharge(self):
-        """No schedule stored yet -> gate cannot evaluate, discharge stays 0 (safe default)."""
+    def test_no_stored_schedule_writes_nothing(self):
+        """No plan stored for the period -> nothing is written: the write path
+        reads the time-keyed plan, never the controller's arrays (#952)."""
         bsm, controller = _make_bsm(buy_prices=[2.0] * 96)
         _set_intent(bsm, PERIOD, "SOLAR_EXPORT")
 
         bsm._apply_period_schedule(PERIOD)
 
-        assert controller.calls["discharge_rate"][-1] == 0
+        assert controller.calls["discharge_rate"] == []
 
 
 def _solar_export_periods(result):

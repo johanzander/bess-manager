@@ -53,6 +53,8 @@ _service_log: list[dict] = []
 # Seconds a state-changing service call waits before answering — models an
 # integration stuck on an unresponsive cloud (#937). 0 = answer at once.
 _write_hang_s: float = 0.0
+# Answer state-changing service calls with 500 (see /mock/reject_writes).
+_reject_writes: bool = False
 # Nordpool prices keyed by date string "YYYY-MM-DD" → list of quarterly prices (SEK/kWh)
 _nordpool_prices: dict[str, list[float]] = {}
 # IANA timezone name for this scenario (e.g. "Europe/Stockholm")
@@ -602,6 +604,10 @@ async def call_service(domain: str, service: str, request: Request) -> JSONRespo
         logger.info("Hanging write %s.%s for %.0f s", domain, service, _write_hang_s)
         await asyncio.sleep(_write_hang_s)
 
+    if _reject_writes:
+        logger.info("Rejecting write %s.%s", domain, service)
+        return JSONResponse({"message": "Service call rejected"}, status_code=500)
+
     # State-mutating service calls — update _sensors so subsequent reads
     # reflect the change (needed for entity-based TOU and EMS control).
     if domain == "select" and service == "select_option":
@@ -797,6 +803,19 @@ async def hang_writes(request: Request) -> dict:
     _write_hang_s = float((await request.json())["seconds"])
     logger.info("Write hang set to %.0f s", _write_hang_s)
     return {"status": "ok", "seconds": _write_hang_s}
+
+
+@app.post("/mock/reject_writes")
+async def reject_writes(request: Request) -> dict:
+    """Answer state-changing service calls with HTTP 500 while {"enabled": true}.
+
+    Models HA rejecting every inverter write while reads still work (#948,
+    #953); {"enabled": false} restores normal behaviour.
+    """
+    global _reject_writes
+    _reject_writes = bool((await request.json())["enabled"])
+    logger.info("Write rejection %s", "on" if _reject_writes else "off")
+    return {"status": "ok", "enabled": _reject_writes}
 
 
 @app.get("/")

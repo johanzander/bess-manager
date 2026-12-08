@@ -2,16 +2,20 @@
 
 Covers two mechanisms:
 - _apply_period_schedule: checks inhibit at every 15-min period boundary
-- apply_discharge_inhibit: reacts to inhibit changes within ~1 minute
+- the minute tick (reconcile_current_period(MINUTE_TICK), formerly
+  apply_discharge_inhibit): reacts to inhibit changes within ~1 minute
 """
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
 
 from core.bess.battery_system_manager import BatterySystemManager
+from core.bess.period_target import ApplyTrigger
 from core.bess.price_manager import MockSource
 from core.bess.tests.conftest import MockHomeAssistantController
+from core.bess.tests.helpers import at_period, store_plan_from_arrays
 
 pytestmark = pytest.mark.slow
 
@@ -46,15 +50,23 @@ def _set_intent(bsm: BatterySystemManager, period: int, intent: str) -> None:
     intents = ["IDLE"] * 96
     intents[period] = intent
     bsm._inverter_controller.strategic_intents = intents
+    store_plan_from_arrays(bsm, period)
 
 
 def _set_discharge_action(bsm: BatterySystemManager, period: int, kwh: float) -> None:
     """Set a battery action for BATTERY_EXPORT discharge calculation."""
     actions = [0.0] * 96
     actions[period] = kwh
-    bsm._inverter_controller.current_schedule = SimpleNamespace(
-        forced_from_period=None, actions=actions
-    )
+    bsm._inverter_controller.current_schedule = SimpleNamespace(actions=actions)
+    store_plan_from_arrays(bsm, period)
+
+
+@pytest.fixture(autouse=True)
+def _clock_in_test_period() -> Iterator[None]:
+    """The minute tick reconciles the period the clock is in (#952), so the
+    clock sits inside PERIOD, where these tests' plan rows are."""
+    with at_period(PERIOD):
+        yield
 
 
 PERIOD = 20  # Arbitrary test period
@@ -107,14 +119,16 @@ class TestDischargeInhibitDoesNotAffectNonDischarge:
 
         assert controller.calls["discharge_rate"][-1] == 0
 
-    def test_inhibit_sensor_not_queried_when_discharge_rate_is_zero(self):
-        """Inhibit sensor must not be called when there is nothing to suppress."""
+    def test_inhibit_sensor_read_once_per_apply(self):
+        """#952: one read per live input per apply -- the inhibit is read
+        exactly once, whatever the period's rate, so every write in the apply
+        sees the same value."""
         bsm, controller = _make_bsm(inhibit_active=True)
         _set_intent(bsm, PERIOD, "IDLE")
 
         bsm._apply_period_schedule(PERIOD)
 
-        assert controller.inhibit_query_count == 0
+        assert controller.inhibit_query_count == 1
 
     def test_grid_charge_not_modified_when_discharge_inhibited(self):
         """Inhibiting discharge must not start grid charging."""
@@ -136,7 +150,7 @@ class TestApplyDischargeInhibit:
         assert controller.calls["discharge_rate"][-1] == 100
 
         controller.inhibit_active = True
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
 
         assert controller.calls["discharge_rate"][-1] == 0
 
@@ -148,30 +162,34 @@ class TestApplyDischargeInhibit:
         bsm._apply_period_schedule(PERIOD)  # Sets desired=100, applied=0 (inhibited)
 
         controller.inhibit_active = False
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
 
         assert controller.calls["discharge_rate"][-1] == 100
 
-    def test_failed_inhibit_write_is_retried_next_minute(self) -> None:
-        """#875: a failed write used to be recorded as applied, so later calls
-        saw no change and the battery kept discharging into the EV."""
+    def test_failed_inhibit_write_is_not_resent_every_minute(self) -> None:
+        """#952: the tick compares with the last *attempted* target, so a
+        rejected write is not re-sent every minute (the #741 burst risk); the
+        timed retry jobs resend it (see test_period_retry.py)."""
         bsm, controller = _make_bsm(inhibit_active=False)
         _set_intent(bsm, PERIOD, "LOAD_SUPPORT")
         _set_discharge_action(bsm, PERIOD, -3.75)  # -15 kW -> 100%
         bsm._apply_period_schedule(PERIOD)
         working = controller.set_discharging_power_rate
+        rejected_writes: list[int] = []
 
         def rejected(rate: int) -> None:
+            rejected_writes.append(rate)
             raise RuntimeError("500 Server Error")
 
         controller.set_discharging_power_rate = rejected  # type: ignore[method-assign]
         controller.inhibit_active = True
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+        assert rejected_writes == [0]
 
         controller.set_discharging_power_rate = working  # type: ignore[method-assign]
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
 
-        assert controller.calls["discharge_rate"][-1] == 0
+        assert controller.calls["discharge_rate"][-1] == 100  # not re-sent
 
     def test_no_inverter_write_when_inhibit_state_unchanged(self):
         """Must not write to the inverter on every tick — only on state changes."""
@@ -180,8 +198,10 @@ class TestApplyDischargeInhibit:
         bsm._apply_period_schedule(PERIOD)
         writes_after_schedule = len(controller.calls["discharge_rate"])
 
-        bsm.apply_discharge_inhibit()  # State unchanged — no new write
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(
+            ApplyTrigger.MINUTE_TICK
+        )  # State unchanged — no new write
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
 
         assert len(controller.calls["discharge_rate"]) == writes_after_schedule
 
@@ -193,7 +213,9 @@ class TestApplyDischargeInhibit:
         writes_after_schedule = len(controller.calls["discharge_rate"])
 
         controller.inhibit_active = True
-        bsm.apply_discharge_inhibit()  # target=0 == last applied=0 → no write
+        bsm.reconcile_current_period(
+            ApplyTrigger.MINUTE_TICK
+        )  # target=0 == last applied=0 → no write
 
         assert len(controller.calls["discharge_rate"]) == writes_after_schedule
 
@@ -205,18 +227,17 @@ class TestApplyDischargeInhibit:
         _set_intent(bsm, PERIOD, "LOAD_SUPPORT")
         _set_discharge_action(bsm, PERIOD, -3.75)  # -3.75 kWh / 0.25h = -15 kW → 100%
         bsm._apply_period_schedule(PERIOD)
-        assert bsm._desired_discharge_rate == 100
+        assert controller.calls["discharge_rate"][-1] == 0  # inhibited
 
         # Period boundary fires while inhibit still active: new period has lower rate
         _set_intent(bsm, PERIOD, "BATTERY_EXPORT")
         _set_discharge_action(bsm, PERIOD, -2.0)  # → ~53%
         bsm._apply_period_schedule(PERIOD)
-        desired_after_boundary = bsm._desired_discharge_rate
-        assert desired_after_boundary > 0
         assert controller.calls["discharge_rate"][-1] == 0  # Still inhibited
 
         # Now inhibit clears — must restore the new period's rate, not the old 100%
         controller.inhibit_active = False
-        bsm.apply_discharge_inhibit()
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
 
-        assert controller.calls["discharge_rate"][-1] == desired_after_boundary
+        # Derived from the re-planned row, not the 100% the first plan asked for.
+        assert 0 < controller.calls["discharge_rate"][-1] < 100

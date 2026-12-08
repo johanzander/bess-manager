@@ -33,6 +33,7 @@ from .dp_schedule import DPSchedule
 from .execution_model import LOAD_SUPPORT_UNMODELLED
 from .force_mode import FORCE_MODES
 from .inverter_controller import InverterController
+from .period_target import PeriodTarget
 from .settings import BatterySettings
 
 if TYPE_CHECKING:
@@ -120,15 +121,7 @@ class SolaxController(InverterController):
     # ── Hardware interface ────────────────────────────────────────────────────
 
     def apply_period(
-        self,
-        controller: "HomeAssistantAPIController",
-        grid_charge: bool,
-        discharge_rate: int,
-        block_passive_charging: bool = False,
-        strategic_intent: str = "",
-        at_reserve_floor: bool = False,
-        charge_rate: int = 100,
-        discharge_authorized: bool = False,
+        self, controller: "HomeAssistantAPIController", target: PeriodTarget
     ) -> tuple[bool, str]:
         """Write period control settings to hardware.
 
@@ -138,7 +131,11 @@ class SolaxController(InverterController):
         separate register instead (see `apply_period`'s own docstring).
         """
         return self._write_period_to_hardware(
-            controller, grid_charge, discharge_rate, block_passive_charging, charge_rate
+            controller,
+            target.grid_charge,
+            target.discharge_rate,
+            target.block_passive_charging,
+            target.charge_rate,
         )
 
     def _write_period_to_hardware(

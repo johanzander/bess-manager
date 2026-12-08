@@ -40,26 +40,17 @@ which does not model this sub-period behaviour.
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
-from core.bess import time_utils
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.dp_battery_algorithm import optimize_battery_schedule
 from core.bess.execution_model import (
     command_index,
     intra_period_discharge_gate,
 )
-from core.bess.models import (
-    DecisionData,
-    EconomicData,
-    EnergyData,
-    OptimizationResult,
-    PeriodData,
-)
 from core.bess.price_manager import MockSource
 from core.bess.settings import BatterySettings
 from core.bess.tests.conftest import MockHomeAssistantController
-from core.bess.tests.helpers import _scenario_inputs
+from core.bess.tests.helpers import _scenario_inputs, store_plan_period
 
 FIXTURE_PATH = Path(__file__).parent / "data" / "regression_2026_07_26_203726.json"
 
@@ -107,36 +98,9 @@ def _make_bsm(
 def _apply_load_support_period(
     bsm: BatterySystemManager, action_kwh: float, allowed: bool
 ) -> None:
-    intents = ["IDLE"] * 96
-    intents[TEST_PERIOD] = "LOAD_SUPPORT"
-    bsm._inverter_controller.strategic_intents = intents
-    actions = [0.0] * 96
-    actions[TEST_PERIOD] = action_kwh
-    bsm._inverter_controller.current_schedule = SimpleNamespace(
-        forced_from_period=None, actions=actions
-    )
-
-    period_data = PeriodData(
-        period=TEST_PERIOD,
-        energy=EnergyData(
-            solar_production=0.0,
-            home_consumption=0.0,
-            battery_charged=0.0,
-            battery_discharged=0.0,
-            grid_imported=0.0,
-            grid_exported=0.0,
-            battery_soe_start=10.0,
-            battery_soe_end=10.0,
-        ),
-        timestamp=time_utils.period_index_to_timestamp(TEST_PERIOD),
-        economic=EconomicData(),
-        decision=DecisionData(
-            strategic_intent="LOAD_SUPPORT", intra_period_discharge_allowed=allowed
-        ),
-    )
-    bsm.schedule_store.store_schedule(
-        OptimizationResult(input_data={}, period_data=[period_data]),
-        optimization_period=TEST_PERIOD,
+    # The write path reads this time-keyed plan row (#952).
+    store_plan_period(
+        bsm, TEST_PERIOD, "LOAD_SUPPORT", action_kwh, discharge_allowed=allowed
     )
 
     bsm._apply_period_schedule(TEST_PERIOD)

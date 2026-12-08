@@ -17,6 +17,7 @@ from core.bess.dp_schedule import DPSchedule
 from core.bess.settings import BatterySettings
 from core.bess.solax_modbus_growatt_controller import SolaxModbusGrowattController
 from core.bess.tests.conftest import MockHomeAssistantController
+from core.bess.tests.helpers import make_target
 
 
 def hourly_to_quarterly(
@@ -77,11 +78,13 @@ def _apply_at_period(
             mock_time.now.return_value = datetime(2026, 5, 20, hour, minute, 0)
             controller.apply_period(
                 mock_ha,
-                grid_charge,
-                discharge_rate,
-                block_passive_charging,
-                strategic_intent,
-                charge_rate=charge_rate,
+                make_target(
+                    grid_charge=grid_charge,
+                    discharge_rate=discharge_rate,
+                    block_passive_charging=block_passive_charging,
+                    intent=strategic_intent,
+                    charge_rate=charge_rate,
+                ),
             )
 
 

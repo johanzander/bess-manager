@@ -23,8 +23,7 @@ proved separately in
 `test_vpp_simulator_branches.py::TestIdleAtReserveFloor`.
 """
 
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.dp_schedule import DPSchedule
@@ -32,6 +31,7 @@ from core.bess.price_manager import MockSource
 from core.bess.settings import BatterySettings
 from core.bess.solax_modbus_growatt_controller import SolaxModbusGrowattController
 from core.bess.tests.conftest import MockHomeAssistantController
+from core.bess.tests.helpers import store_plan_period
 
 PERIOD = 12  # 03:00 -- the overnight idle stretch from the report
 
@@ -51,14 +51,10 @@ def _make_vpp_bsm(
             }
         },
     )
-    intents = ["IDLE"] * 96
-    inverter_controller = bsm._inverter_controller
-    assert inverter_controller is not None
-    inverter_controller.strategic_intents = intents
-    # A duck-typed stand-in: only `.actions` is read on this path.
-    inverter_controller.current_schedule = cast(
-        DPSchedule, SimpleNamespace(forced_from_period=None, actions=[0.0] * 96)
-    )
+    # The write path reads the time-keyed plan (#952): an IDLE row for each
+    # period these tests apply.
+    for period in range(PERIOD, PERIOD + 4):
+        store_plan_period(bsm, period, "IDLE", 0.0)
     return bsm, controller
 
 

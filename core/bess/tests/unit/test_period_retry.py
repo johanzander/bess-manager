@@ -1,266 +1,402 @@
-"""Tests for period-level hardware write retry logic."""
+"""A retry is a reconcile (#952).
 
-import threading
+A failed period write is retried at +3 and +8 minutes after the first attempt,
+and each retry derives the current period's target afresh -- it never replays
+the command that failed. A retry whose period has ended is dropped. See
+`docs/agents/architecture.md` → Hardware Control.
+
+These run on a real manager with a pinned clock and a scheduler that only
+records the jobs it is given; a test runs a job by calling it.
+"""
+
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+import pytest
+
+from core.bess import time_utils
 from core.bess.battery_system_manager import BatterySystemManager
-from core.bess.execution_model import LOAD_SUPPORT_CEILING
-from core.bess.runtime_failure_tracker import RuntimeFailureTracker
-from core.bess.settings import BatterySettings
+from core.bess.period_target import ApplyTrigger, PeriodTarget
+from core.bess.price_manager import MockSource
+from core.bess.tests.conftest import MockHomeAssistantController
+from core.bess.tests.helpers import make_target, store_plan_period
+
+PERIOD = 40  # 10:00
 
 
-def _make_bsm_with_mocks():
-    """Create a minimal BSM with mocked dependencies for retry testing."""
-    bsm = BatterySystemManager.__new__(BatterySystemManager)
-    bsm._inverter_controller = MagicMock()
-    # PlatformCapabilities validates this declaration; a bare MagicMock is not one.
-    bsm._inverter_controller.load_support_delivery = LOAD_SUPPORT_CEILING
-    bsm._controller = MagicMock()
-    # A real SoC, not a bare MagicMock: the write path reads it to decide
-    # whether the battery is on its reserve floor (#592). Well above the
-    # default min_soc, so these retry tests keep exercising the ordinary
-    # (not-at-floor) case they were written for.
-    bsm._controller.get_battery_soc.return_value = 50.0
-    bsm._runtime_failure_tracker = MagicMock()
-    bsm._scheduler = MagicMock()
-    bsm._last_applied_discharge_rate = 0
-    bsm.battery_settings = BatterySettings()
-    # The write path reads the DP's discharge verdict for the period (#786).
-    # No stored period means no verdict, which is the hold -- the case these
-    # retry tests were written for.
-    bsm.schedule_store = MagicMock()
-    bsm.schedule_store.get_period_data_at.return_value = None
-    bsm._schedule_update_lock = threading.Lock()
-    bsm._period_command_generation = 0
-    bsm._hardware_write_pending = False
-    return bsm
+class FlakyController(MockHomeAssistantController):
+    """A link that rejects writes while `reject` is set, with a settable
+    discharge inhibit."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reject = False
+        self.inhibit = False
+
+    def set_discharging_power_rate(self, rate: int) -> None:
+        if self.reject:
+            raise RuntimeError("500 Server Error")
+        super().set_discharging_power_rate(rate)
+
+    def get_discharge_inhibit_active(self) -> bool:
+        return self.inhibit
 
 
-class TestSchedulePeriodRetry:
-    """Test _schedule_period_retry scheduling and callback behaviour."""
+@dataclass
+class Clock:
+    t: datetime
 
-    def test_schedules_job_on_first_attempt(self):
-        bsm = _make_bsm_with_mocks()
-        bsm._schedule_period_retry(68, True, 50)
-
-        bsm._scheduler.add_job.assert_called_once()
-        _args, kwargs = bsm._scheduler.add_job.call_args
-        assert kwargs["misfire_grace_time"] == 60
-
-    def test_skipped_when_no_scheduler(self):
-        bsm = _make_bsm_with_mocks()
-        bsm._scheduler = None
-        # Should not raise
-        bsm._schedule_period_retry(68, True, 50)
-
-    def test_retry_callback_success_dismisses_banner(self):
-        bsm = _make_bsm_with_mocks()
-        bsm._inverter_controller.apply_period.return_value = (True, "")
-
-        bsm._schedule_period_retry(68, True, 50)
-        # Extract and call the retry callback
-        callback = bsm._scheduler.add_job.call_args[0][0]
-        callback()
-
-        bsm._runtime_failure_tracker.dismiss_by_category.assert_any_call("period_apply")
-        # No new failure recorded on success
-        bsm._runtime_failure_tracker.record_failure.assert_not_called()
-        assert bsm._last_applied_discharge_rate == 50
-
-    def test_retry_callback_replays_frozen_charge_rate(self) -> None:
-        """#754: charge_rate must be captured at the original period, same
-        as grid_charge/discharge_rate, and replayed unchanged on retry --
-        never re-derived from wall-clock time when the retry actually
-        fires (which could be a different period, planned at a different
-        rate)."""
-        bsm = _make_bsm_with_mocks()
-        bsm._inverter_controller.apply_period.return_value = (True, "")
-
-        bsm._schedule_period_retry(68, True, 50, charge_rate=32)
-        callback = bsm._scheduler.add_job.call_args[0][0]
-        callback()
-
-        # charge_rate is positional index 6: (controller, grid_charge,
-        # discharge_rate, block_passive_charging, strategic_intent,
-        # at_reserve_floor, charge_rate, discharge_authorized).
-        assert bsm._inverter_controller.apply_period.call_args[0][6] == 32
-
-    def test_retry_callback_replays_frozen_discharge_authorized(self) -> None:
-        """#786: the DP's verdict is captured at the original period and
-        replayed unchanged on retry, for the same reason as charge_rate -- by
-        the time the retry fires the wall clock may be in a period whose
-        verdict differs."""
-        bsm = _make_bsm_with_mocks()
-        bsm._inverter_controller.apply_period.return_value = (True, "")
-        bsm._controller.get_discharge_inhibit_active.return_value = False
-
-        bsm._schedule_period_retry(68, True, 50, discharge_authorized=True)
-        callback = bsm._scheduler.add_job.call_args[0][0]
-        callback()
-
-        assert bsm._inverter_controller.apply_period.call_args[0][7] is True
-
-    def test_retry_callback_rereads_the_discharge_inhibit(self) -> None:
-        """The captured value is the plan's; the inhibit is live state, so an
-        inhibit that started after the first attempt withdraws the release."""
-        bsm = _make_bsm_with_mocks()
-        bsm._inverter_controller.apply_period.return_value = (True, "")
-        bsm._controller.get_discharge_inhibit_active.return_value = True
-
-        bsm._schedule_period_retry(68, True, 50, discharge_authorized=True)
-        callback = bsm._scheduler.add_job.call_args[0][0]
-        callback()
-
-        assert bsm._inverter_controller.apply_period.call_args[0][7] is False
-
-    def test_retry_callback_failure_schedules_second_retry(self):
-        bsm = _make_bsm_with_mocks()
-        bsm._inverter_controller.apply_period.return_value = (
-            False,
-            "timeout",
+    def at(self, period: int, minute: int = 1) -> None:
+        self.t = time_utils.period_index_to_timestamp(period) + timedelta(
+            minutes=minute
         )
 
-        bsm._schedule_period_retry(68, True, 50, attempt=1)
-        # First retry callback
-        callback_1 = bsm._scheduler.add_job.call_args_list[0][0][0]
-        callback_1()
 
-        # Should have scheduled a second job (attempt=2)
-        assert bsm._scheduler.add_job.call_count == 2
-        # #875: a retry is still pending, so nothing is reported yet
-        bsm._runtime_failure_tracker.record_failure.assert_not_called()
+@pytest.fixture
+def clock() -> Iterator[Clock]:
+    """Pins the whole clock -- `time_utils.datetime`, not just `now()` -- so
+    the period-index helpers see the day change at midnight too."""
+    c = Clock(time_utils.period_index_to_timestamp(PERIOD) + timedelta(minutes=1))
 
-    def test_final_retry_failure_records_permanent_banner(self):
-        bsm = _make_bsm_with_mocks()
-        bsm._inverter_controller.apply_period.return_value = (
-            False,
-            "timeout",
-        )
+    class _ClockDatetime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:  # type: ignore[override]
+            return c.t.astimezone(tz) if tz else c.t.replace(tzinfo=None)
 
-        bsm._schedule_period_retry(68, True, 50, attempt=2)
-        callback = bsm._scheduler.add_job.call_args[0][0]
-        callback()
-
-        # No further retry scheduled
-        assert bsm._scheduler.add_job.call_count == 1
-        failure_call = bsm._runtime_failure_tracker.record_failure.call_args
-        assert "after 3 attempts" in failure_call[1]["operation"]
-
-    def test_does_not_set_discharge_rate_on_failure(self):
-        bsm = _make_bsm_with_mocks()
-        bsm._inverter_controller.apply_period.return_value = (
-            False,
-            "timeout",
-        )
-        bsm._last_applied_discharge_rate = 0
-
-        bsm._schedule_period_retry(68, True, 50, attempt=2)
-        callback = bsm._scheduler.add_job.call_args[0][0]
-        callback()
-
-        assert bsm._last_applied_discharge_rate == 0
-
-    def test_attempt_beyond_max_is_noop(self):
-        bsm = _make_bsm_with_mocks()
-        bsm._schedule_period_retry(68, True, 50, attempt=3)
-        bsm._scheduler.add_job.assert_not_called()
+    with patch.object(time_utils, "datetime", _ClockDatetime):
+        yield c
 
 
-class TestApplyPeriodScheduleRetry:
-    """Test _apply_period_schedule failure → retry integration."""
+def _make_bsm(
+    scheduler: bool = True,
+) -> tuple[BatterySystemManager, FlakyController, MagicMock]:
+    controller = FlakyController()
+    bsm = BatterySystemManager(
+        controller=controller,
+        price_source=MockSource([1.0] * 96),
+        addon_options={"inverter": {"platform": "growatt_server_min"}},
+    )
+    if scheduler:
+        bsm.set_scheduler(MagicMock())
+    assert bsm._inverter_controller is not None
+    spy = MagicMock(wraps=bsm._inverter_controller.apply_period)
+    bsm._inverter_controller.apply_period = spy  # type: ignore[method-assign]
+    return bsm, controller, spy
 
-    def _prepare_period(self, bsm: Any, result: tuple[bool, str]) -> None:
-        bsm._inverter_controller.apply_period.return_value = result
-        bsm._inverter_controller.strategic_intents = ["DISCHARGE"] * 96
-        bsm._inverter_controller.current_schedule = None
-        bsm._inverter_controller.compute_rates_for_period.return_value = (
-            False,
-            80,
-            False,
-        )
-        bsm._desired_discharge_rate = 0
-        bsm.adjust_charging_power = MagicMock()
-        bsm._controller.get_discharge_inhibit_active.return_value = False
 
-    def test_failure_triggers_retry_without_a_banner(self) -> None:
+def _jobs(bsm: BatterySystemManager) -> list[tuple[Callable[[], Any], datetime, str]]:
+    scheduler: Any = bsm._scheduler
+    return [
+        (c.args[0], c.args[1].run_date, c.kwargs["id"])
+        for c in scheduler.add_job.call_args_list
+    ]
+
+
+def _run_job(bsm: BatterySystemManager, n: int) -> None:
+    _jobs(bsm)[n][0]()
+
+
+def _period_apply_failures(bsm: BatterySystemManager) -> list[str]:
+    return [
+        f.operation
+        for f in bsm._runtime_failure_tracker.get_active_failures()
+        if f.category == "period_apply"
+    ]
+
+
+def _last_target(spy: MagicMock) -> PeriodTarget:
+    target: PeriodTarget = spy.call_args[0][1]
+    return target
+
+
+def _fail_quarterly(
+    bsm: BatterySystemManager, controller: FlakyController, period: int = PERIOD
+) -> None:
+    controller.reject = True
+    bsm._apply_period_schedule(period)
+
+
+class TestRetryTiming:
+    def test_retries_timed_from_first_attempt(self, clock: Clock) -> None:
+        """+3 and +8 minutes after the first attempt -- not +3 and then +8
+        after the first retry, which put the second at +11 (#952)."""
+        bsm, controller, _ = _make_bsm()
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
+
+        _fail_quarterly(bsm, controller)
+
+        start = time_utils.period_index_to_timestamp(PERIOD)
+        assert [(run, job_id) for _, run, job_id in _jobs(bsm)] == [
+            (start + timedelta(minutes=4), f"period_retry_{start:%Y%m%d%H%M}_1"),
+            (start + timedelta(minutes=9), f"period_retry_{start:%Y%m%d%H%M}_2"),
+        ]
+
+    def test_failure_schedules_retries_without_a_banner(self, clock: Clock) -> None:
         """#875: a banner while retries are pending reports a problem that
         usually resolves itself minutes later."""
-        bsm = _make_bsm_with_mocks()
-        self._prepare_period(bsm, (False, "HA supervisor timeout"))
+        bsm, controller, _ = _make_bsm()
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
 
-        bsm._apply_period_schedule(68)
+        _fail_quarterly(bsm, controller)
 
-        bsm._runtime_failure_tracker.record_failure.assert_not_called()
+        assert len(_jobs(bsm)) == 2
+        assert _period_apply_failures(bsm) == []
 
-        # Retry job scheduled
-        bsm._scheduler.add_job.assert_called_once()
+    def test_success_schedules_no_retry(self, clock: Clock) -> None:
+        bsm, _, _ = _make_bsm()
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
 
-        # Discharge rate NOT updated on failure
-        assert bsm._last_applied_discharge_rate == 0
+        bsm._apply_period_schedule(PERIOD)
 
-    def test_success_sets_discharge_rate(self):
-        bsm = _make_bsm_with_mocks()
-        bsm._inverter_controller.apply_period.return_value = (True, "")
-        bsm._inverter_controller.strategic_intents = ["DISCHARGE"] * 96
-        bsm._inverter_controller.current_schedule = None
-        bsm._inverter_controller.compute_rates_for_period.return_value = (
-            False,
-            80,
-            False,
-        )
-        bsm._desired_discharge_rate = 0
-        bsm.adjust_charging_power = MagicMock()
-        bsm._controller.get_discharge_inhibit_active.return_value = False
+        assert _jobs(bsm) == []
 
-        bsm._apply_period_schedule(68)
-
-        assert bsm._last_applied_discharge_rate == 80
-        bsm._scheduler.add_job.assert_not_called()
-
-    def test_failure_with_no_scheduler_is_reported(self) -> None:
+    def test_failure_with_no_scheduler_is_reported(self, clock: Clock) -> None:
         """Startup can apply a period before the scheduler exists. With no
         retry coming, this attempt was the last one and must be visible."""
-        bsm = _make_bsm_with_mocks()
-        bsm._runtime_failure_tracker = RuntimeFailureTracker()
-        bsm._scheduler = None
-        self._prepare_period(bsm, (False, "HA supervisor timeout"))
+        bsm, controller, _ = _make_bsm(scheduler=False)
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
 
-        bsm._apply_period_schedule(68)
+        _fail_quarterly(bsm, controller)
 
-        failures = bsm._runtime_failure_tracker.get_active_failures()
+        assert len(_period_apply_failures(bsm)) == 1
+
+
+class TestRetryDerivesTheCurrentTarget:
+    def test_retry_applies_replanned_target(self, clock: Clock) -> None:
+        """A re-plan between the failure and the retry: the retry writes the
+        new plan, not the command that failed."""
+        bsm, controller, spy = _make_bsm()
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
+        _fail_quarterly(bsm, controller)
+
+        store_plan_period(bsm, PERIOD, "IDLE", 0.0)
+        controller.reject = False
+        clock.at(PERIOD, 4)
+        _run_job(bsm, 0)
+
+        assert _last_target(spy).intent == "IDLE"
+
+    def test_retry_rereads_inhibit_from_planned_rate(self, clock: Clock) -> None:
+        """Failed while the inhibit held the rate at 0; the inhibit cleared
+        before the retry, so the retry writes the plan's rate."""
+        bsm, controller, spy = _make_bsm()
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -3.75)  # -15 kW -> 100%
+        controller.inhibit = True
+        _fail_quarterly(bsm, controller)
+        assert _last_target(spy).discharge_rate == 0
+
+        controller.inhibit = False
+        controller.reject = False
+        clock.at(PERIOD, 4)
+        _run_job(bsm, 0)
+
+        assert _last_target(spy).discharge_rate == 100
+        assert controller.calls["discharge_rate"][-1] == 100
+
+
+class TestRetryEndsWithItsPeriod:
+    def test_retry_after_period_end_is_dropped_and_reported(self, clock: Clock) -> None:
+        bsm, controller, spy = _make_bsm()
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
+        _fail_quarterly(bsm, controller)
+        calls_before = spy.call_count
+
+        clock.at(PERIOD + 1, 1)
+        _run_job(bsm, 0)
+
+        assert spy.call_count == calls_before
+        failures = _period_apply_failures(bsm)
         assert len(failures) == 1
-        assert failures[0].error_message == "HA supervisor timeout"
+        assert failures[0].startswith(f"Period {PERIOD} ")
+        assert bsm._pending_failure is None
 
-    def _exhaust_retries(self, bsm: Any) -> None:
-        bsm._inverter_controller.apply_period.return_value = (False, "timeout")
-        bsm._schedule_period_retry(68, True, 50, attempt=2)
-        bsm._scheduler.add_job.call_args[0][0]()
+    def test_dropped_retry_not_reported_if_later_write_succeeded(
+        self, clock: Clock
+    ) -> None:
+        bsm, controller, spy = _make_bsm()
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
+        _fail_quarterly(bsm, controller)
+        controller.reject = False
+        clock.at(PERIOD, 2)
+        bsm._apply_period_schedule(PERIOD)
+        calls_before = spy.call_count
 
-    def test_exhausted_failure_clears_on_next_successful_period(self) -> None:
-        bsm = _make_bsm_with_mocks()
-        bsm._runtime_failure_tracker = RuntimeFailureTracker()
-        self._exhaust_retries(bsm)
-        assert len(bsm._runtime_failure_tracker.get_active_failures()) == 1
+        clock.at(PERIOD + 1, 1)
+        _run_job(bsm, 0)
 
-        self._prepare_period(bsm, (True, ""))
-        bsm._apply_period_schedule(69)
+        assert spy.call_count == calls_before
+        assert _period_apply_failures(bsm) == []
 
-        assert bsm._runtime_failure_tracker.get_active_failures() == []
+    def test_retry_across_midnight_dropped(self, clock: Clock) -> None:
+        """23:52's failure in today's last quarter; the retry fires at 00:00
+        into tomorrow's first. It is dropped, and 23:45 is reported."""
+        bsm, controller, spy = _make_bsm()
+        clock.at(95, 7)
+        store_plan_period(bsm, 95, "LOAD_SUPPORT", -1.0)
+        _fail_quarterly(bsm, controller, period=95)
+        calls_before = spy.call_count
 
-    def test_exhausted_failure_survives_a_new_failure_that_is_still_retrying(
-        self,
+        clock.t = time_utils.period_index_to_timestamp(95) + timedelta(minutes=15)
+        _run_job(bsm, 0)
+
+        assert spy.call_count == calls_before
+        failures = _period_apply_failures(bsm)
+        assert len(failures) == 1
+        assert failures[0].startswith("Period 95 (23:45")
+
+    def test_midnight_failure_still_retries_and_reports_yesterday(
+        self, clock: Clock
+    ) -> None:
+        """23:45 is still pending when the 00:00 write fails too: 23:45 is
+        reported, and 00:00 gets its own retries."""
+        bsm, controller, _ = _make_bsm()
+        clock.at(95, 7)
+        store_plan_period(bsm, 95, "LOAD_SUPPORT", -1.0)
+        _fail_quarterly(bsm, controller, period=95)
+
+        clock.t = time_utils.period_index_to_timestamp(95) + timedelta(minutes=15)
+        store_plan_period(bsm, 0, "LOAD_SUPPORT", -1.0)
+        _fail_quarterly(bsm, controller, period=0)
+
+        failures = _period_apply_failures(bsm)
+        assert len(failures) == 1
+        assert failures[0].startswith("Period 95 (23:45")
+        assert len(_jobs(bsm)) == 4
+        assert bsm._pending_failure is not None
+        assert bsm._pending_failure.period_start == clock.t
+
+    def test_later_period_success_ends_an_orphaned_failure(self, clock: Clock) -> None:
+        """Both retry jobs were skipped (e.g. a suspended host). The next
+        quarter's successful write ends the old failure, as a successful
+        period clears the banner, instead of it surfacing hours later when
+        some unrelated quarter fails."""
+        bsm, controller, _ = _make_bsm()
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
+        store_plan_period(bsm, PERIOD + 1, "LOAD_SUPPORT", -1.0)
+        _fail_quarterly(bsm, controller)
+        old_ids = [job_id for _, _, job_id in _jobs(bsm)]
+
+        controller.reject = False
+        clock.at(PERIOD + 1, 0)
+        bsm._apply_period_schedule(PERIOD + 1)
+
+        assert bsm._pending_failure is None
+        scheduler: Any = bsm._scheduler
+        assert [c.args[0] for c in scheduler.remove_job.call_args_list] == old_ids
+        assert _period_apply_failures(bsm) == []
+
+    def test_new_period_failure_reports_the_unfinished_one(self, clock: Clock) -> None:
+        """The next quarter fails before the old retries ran: the old period
+        is over with no successful write, so it is reported, and its leftover
+        jobs are removed so they cannot act on the new failure."""
+        bsm, controller, _ = _make_bsm()
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
+        store_plan_period(bsm, PERIOD + 1, "LOAD_SUPPORT", -1.0)
+        _fail_quarterly(bsm, controller)
+        old_ids = [job_id for _, _, job_id in _jobs(bsm)]
+
+        clock.at(PERIOD + 1, 0)
+        _fail_quarterly(bsm, controller, period=PERIOD + 1)
+
+        failures = _period_apply_failures(bsm)
+        assert len(failures) == 1
+        assert failures[0].startswith(f"Period {PERIOD} ")
+        scheduler: Any = bsm._scheduler
+        removed = [c.args[0] for c in scheduler.remove_job.call_args_list]
+        assert removed == old_ids
+        assert bsm._pending_failure is not None
+        assert (
+            bsm._pending_failure.period_start
+            == time_utils.period_index_to_timestamp(PERIOD + 1)
+        )
+
+
+class TestRetryOutcome:
+    def test_same_period_success_cancels_retries(self, clock: Clock) -> None:
+        bsm, controller, _ = _make_bsm()
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
+        _fail_quarterly(bsm, controller)
+        ids = [job_id for _, _, job_id in _jobs(bsm)]
+
+        store_plan_period(bsm, PERIOD, "IDLE", 0.0)  # the target changes
+        controller.reject = False
+        clock.at(PERIOD, 2)
+        assert bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+
+        scheduler: Any = bsm._scheduler
+        assert [c.args[0] for c in scheduler.remove_job.call_args_list] == ids
+        assert bsm._pending_failure is None
+
+    def test_last_retry_failure_is_reported(self, clock: Clock) -> None:
+        bsm, controller, _ = _make_bsm()
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
+        _fail_quarterly(bsm, controller)
+
+        clock.at(PERIOD, 4)
+        _run_job(bsm, 0)
+        assert _period_apply_failures(bsm) == []  # one retry still to come
+        clock.at(PERIOD, 9)
+        _run_job(bsm, 1)
+
+        failures = _period_apply_failures(bsm)
+        assert len(failures) == 1
+        assert "Failed to apply optimization after 3 attempts" in failures[0]
+        assert bsm._pending_failure is None
+
+    def _exhaust(self, bsm: BatterySystemManager, controller: FlakyController) -> None:
+        store_plan_period(bsm, PERIOD, "LOAD_SUPPORT", -1.0)
+        store_plan_period(bsm, PERIOD + 1, "LOAD_SUPPORT", -1.0)
+        _fail_quarterly(bsm, controller)
+        _run_job(bsm, 0)
+        _run_job(bsm, 1)
+
+    def test_exhausted_failure_cleared_by_next_successful_period(
+        self, clock: Clock
+    ) -> None:
+        bsm, controller, _ = _make_bsm()
+        self._exhaust(bsm, controller)
+        assert len(_period_apply_failures(bsm)) == 1
+
+        controller.reject = False
+        clock.at(PERIOD + 1, 0)
+        bsm._apply_period_schedule(PERIOD + 1)
+
+        assert _period_apply_failures(bsm) == []
+
+    def test_exhausted_failure_survives_a_newer_failure_still_retrying(
+        self, clock: Clock
     ) -> None:
         """#875: a later period starting to fail used to wipe the record of a
         period that had really failed."""
-        bsm = _make_bsm_with_mocks()
-        bsm._runtime_failure_tracker = RuntimeFailureTracker()
-        self._exhaust_retries(bsm)
+        bsm, controller, _ = _make_bsm()
+        self._exhaust(bsm, controller)
 
-        self._prepare_period(bsm, (False, "timeout"))
-        bsm._apply_period_schedule(69)
-        bsm._scheduler.add_job.call_args[0][0]()
+        clock.at(PERIOD + 1, 0)
+        _fail_quarterly(bsm, controller, period=PERIOD + 1)
 
-        failures = bsm._runtime_failure_tracker.get_active_failures()
+        failures = _period_apply_failures(bsm)
         assert len(failures) == 1
-        assert "after 3 attempts" in failures[0].operation
+        assert "after 3 attempts" in failures[0]
+
+
+def test_retry_times_are_real_minutes_on_the_fall_back_night(clock: Clock) -> None:
+    """Autumn DST, second pass of 02:xx: wall-clock arithmetic on a zoned
+    datetime would land +3 an hour in the past (skipped as a misfire) and leave
+    the failure orphaned. The retries are 3 and 8 real minutes later."""
+    second_pass = datetime(2026, 10, 25, 2, 52, tzinfo=time_utils.TIMEZONE, fold=1)
+    clock.t = second_pass
+    bsm, _, _ = _make_bsm()
+    target = make_target(
+        period_start=datetime(2026, 10, 25, 2, 45, tzinfo=time_utils.TIMEZONE, fold=1)
+    )
+
+    bsm._on_apply_failure(target, ApplyTrigger.QUARTERLY, "500")
+
+    elapsed = [
+        (run.astimezone(UTC) - second_pass.astimezone(UTC)).total_seconds()
+        for _, run, _ in _jobs(bsm)
+    ]
+    assert elapsed == [180.0, 480.0]

@@ -422,8 +422,11 @@ Each entry is a time span plus the energy for that whole span:
 | `start`, `end` | ISO-8601 timestamps. **Must include a UTC offset** — `isoformat()` on a HA template time gives you one. |
 | `energy_kwh` | Total kWh across the span, spread over the periods it covers. Not a per-period value. |
 | `mode` | `add` (default) adds to your normal forecast; a **negative** value subtracts. `set` replaces it across the span. |
+| `grid_only` | Optional, `true` or `false` (default). `true` means the grid carries this load and the battery must not — see below. |
 
 Use `add` for things that are happening on top of normal (the EV tonight), a negative `add` for a regular load that *isn't* happening (the EV is away, so subtract the usual evening session), and `set` for the blunt cases where you don't know what the baseline holds — away for a week, or forcing a window near zero.
+
+**Using it together with discharge inhibit:** if the battery is held by a discharge-inhibit sensor while the car charges, add `'grid_only': true` to that entry. BESS then plans no battery discharge for the periods the entry covers, so it saves that energy for later peaks instead of counting on a discharge the inhibit will block. The load still counts toward fuse protection, and the battery may still charge if the fuse has room. Keep the inhibit sensor configured as the safety net for charging you didn't announce.
 
 Entries can be timestamped for tomorrow; BESS places them on the real horizon, so an entry that starts at 22:00 and runs to 06:00 is correctly split across midnight.
 

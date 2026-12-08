@@ -34,6 +34,10 @@ class OverlayBlock:
         mode: ``"add"`` to add to the base forecast (a load that will happen
             on top of normal usage, or negative for one that will not), or
             ``"set"`` to replace the base forecast across the span.
+        grid_only: The grid carries this load and the battery must not
+            (#936) -- e.g. an EV charging under a discharge inhibit. The load
+            still counts toward the forecast and the fuse cap; the battery is
+            simply not planned to discharge in any period the block touches.
 
     """
 
@@ -41,6 +45,7 @@ class OverlayBlock:
     end: datetime
     energy_kwh: float
     mode: str
+    grid_only: bool = False
 
 
 @dataclass
@@ -49,6 +54,9 @@ class OverlayResult:
 
     values: list[float]
     clamped_periods: int
+    # Per period: does a grid_only block touch it (#936)? The optimizer plans
+    # no battery discharge there.
+    discharge_blocked: list[bool]
 
 
 def parse_overlay_blocks(raw: object) -> list[OverlayBlock]:
@@ -106,8 +114,28 @@ def parse_overlay_blocks(raw: object) -> list[OverlayBlock]:
                 f"expected one of {VALID_MODES}"
             )
 
+        grid_only = entry.get("grid_only", False)
+        if not isinstance(grid_only, bool):
+            # Not coerced: a template rendering "false" as a string is truthy,
+            # so guessing would block the battery the user meant to free.
+            raise ConsumptionOverlayError(
+                f"overlay block {position}: 'grid_only' must be true or false, "
+                f"got {grid_only!r}"
+            )
+        if grid_only and energy_kwh < 0:
+            raise ConsumptionOverlayError(
+                f"overlay block {position}: 'grid_only' needs a load to carry, "
+                f"but 'energy_kwh' is negative ({energy_kwh})"
+            )
+
         blocks.append(
-            OverlayBlock(start=start, end=end, energy_kwh=energy_kwh, mode=mode)
+            OverlayBlock(
+                start=start,
+                end=end,
+                energy_kwh=energy_kwh,
+                mode=mode,
+                grid_only=grid_only,
+            )
         )
 
     return blocks
@@ -176,11 +204,14 @@ def apply_overlay(
             nothing.
 
     Returns:
-        The composed forecast and the number of periods whose value had to be
-        clamped to zero.
+        The composed forecast, the number of periods whose value had to be
+        clamped to zero, and which periods a ``grid_only`` block touches --
+        any overlap counts, since a discharge inhibit acts the moment the
+        load starts, not at the next period boundary.
 
     """
     values = list(base)
+    discharge_blocked = [False] * len(values)
 
     for block in blocks:
         span = (block.end - block.start).total_seconds()
@@ -194,6 +225,8 @@ def apply_overlay(
         for index, overlap in enumerate(overlaps):
             if overlap <= 0:
                 continue
+            if block.grid_only:
+                discharge_blocked[index] = True
             share = block.energy_kwh * (overlap / span)
             if block.mode == "set":
                 # Replace only the covered fraction of the period, so a block
@@ -213,7 +246,11 @@ def apply_overlay(
     )
     values = [max(0.0, value) for value in values]
 
-    return OverlayResult(values=values, clamped_periods=clamped_periods)
+    return OverlayResult(
+        values=values,
+        clamped_periods=clamped_periods,
+        discharge_blocked=discharge_blocked,
+    )
 
 
 def _overlap_seconds(period_start: datetime, block: OverlayBlock) -> float:

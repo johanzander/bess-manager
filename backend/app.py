@@ -27,6 +27,7 @@ from core.bess import time_utils
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.exceptions import SystemConfigurationError
 from core.bess.ha_api_controller import HomeAssistantAPIController
+from core.bess.period_target import ApplyTrigger
 from core.bess.settings_store import SettingsStore
 
 # Get ingress prefix from environment variable
@@ -456,6 +457,18 @@ class BESSController:
             misfire_grace_time=30,
         )
 
+        # Closing-quarter finalization (every 15 minutes, offset from the
+        # quarterly schedule update and the price refresh). Kept out of
+        # update_battery_schedule so a recorder problem here can never cost
+        # a quarter of battery control. Its first run, at 00:07, is after the
+        # recorder has committed the previous day's last readings.
+        self.scheduler.add_job(
+            self.system.finalize_previous_days,
+            CronTrigger(minute="7,22,37,52"),
+            id="finalize_previous_days",
+            misfire_grace_time=30,
+        )
+
         # Next day preparation (daily at 23:55)
         def prepare_next_day():
             now = time_utils.now()
@@ -478,10 +491,12 @@ class BESSController:
             misfire_grace_time=30,  # Allow 30 seconds of misfire before warning
         )
 
-        # Discharge inhibit monitoring (every minute)
+        # Minute reconcile of the current period (#952): writes only when the
+        # wanted state changed -- e.g. the discharge inhibit flipped.
         self.scheduler.add_job(
-            self.system.apply_discharge_inhibit,
+            lambda: self.system.reconcile_current_period(ApplyTrigger.MINUTE_TICK),
             CronTrigger(minute="*"),
+            id="reconcile_minute_tick",
             misfire_grace_time=30,  # Allow 30 seconds of misfire before warning
         )
 

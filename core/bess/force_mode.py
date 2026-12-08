@@ -69,56 +69,82 @@ def forced_actions_kwh(
             f"home_consumption {period_count}"
         )
     # Same duration convention as every reader of DPSchedule.actions
-    # (BatterySystemManager._apply_period_schedule, get_period_settings), so
-    # an uncapped forced action converts back to exactly the maximum rate --
-    # including on DST days, whose period count is not 96.
+    # (get_period_settings and the TOU / period-list sync), so an uncapped
+    # forced action converts back to exactly the maximum rate -- including on
+    # DST days, whose period count is not 96.
     dt = 24.0 / period_count
+    return [
+        forced_period_action_kwh(
+            mode,
+            battery_settings,
+            home_settings,
+            capabilities,
+            home_kwh=home_consumption[t],
+            solar_kwh=solar_production[t],
+            dt=dt,
+        )
+        for t in range(period_count)
+    ]
+
+
+def forced_period_action_kwh(
+    mode: str,
+    battery_settings: BatterySettings,
+    home_settings: HomeSettings,
+    capabilities: PlatformCapabilities,
+    home_kwh: float,
+    solar_kwh: float,
+    dt: float,
+) -> float:
+    """The battery action (kWh, + charge / - discharge) ``mode`` commands for
+    one period of ``dt`` hours with this forecast load and solar -- the rule
+    `forced_actions_kwh` documents. The fuse caps are the same for every
+    period, so one period's action needs only that period's forecast: the
+    period write derives it from the period's own plan row (#952)."""
+    if mode not in FORCE_MODES:
+        raise ValueError(f"Unknown force mode: {mode}")
     if mode == "GRID_CHARGING":
-        import_caps = period_import_caps_kwh(home_settings, None, period_count, dt)
+        import_caps = period_import_caps_kwh(home_settings, None, 1, dt)
         full_charge = battery_settings.max_charge_power_kw * dt
         if import_caps is None:
-            return [full_charge] * period_count
+            return full_charge
         charge_step = battery_settings.max_charge_power_kw / 100 * dt
-        return [
-            float(
-                lattice_grid_charge(
-                    0.0,
-                    _capped(
-                        full_charge,
-                        import_caps[t],
-                        # Import = load + charge - solar: the cap leaves the
-                        # charge whatever the net load does not use.
-                        solar_production[t] - home_consumption[t],
-                    ),
-                    charge_step,
-                )
+        return float(
+            lattice_grid_charge(
+                0.0,
+                _capped(
+                    full_charge,
+                    import_caps[0],
+                    # Import = load + charge - solar: the cap leaves the
+                    # charge whatever the net load does not use.
+                    solar_kwh - home_kwh,
+                ),
+                charge_step,
             )
-            for t in range(period_count)
-        ]
+        )
     if mode == "BATTERY_EXPORT":
-        export_caps = period_export_caps_kwh(home_settings, period_count, dt)
+        export_caps = period_export_caps_kwh(home_settings, 1, dt)
         full_discharge = battery_settings.max_discharge_power_kw * dt
         if export_caps is None:
-            return [-full_discharge] * period_count
+            return -full_discharge
         discharge_step = capabilities.discharge_rate_step_kw(battery_settings) * dt
-        return [
+        return (
             -math.floor(
                 _capped(
                     full_discharge,
-                    export_caps[t],
-                    # Export = discharge + solar - load: the load absorbs
-                    # part of the discharge, solar adds to it.
-                    home_consumption[t] - solar_production[t],
+                    export_caps[0],
+                    # Export = discharge + solar - load: the load absorbs part of
+                    # the discharge, solar adds to it.
+                    home_kwh - solar_kwh,
                 )
                 / discharge_step
                 + LATTICE_EPS
             )
             * discharge_step
-            for t in range(period_count)
-        ]
+        )
     if mode == "LOAD_SUPPORT":
-        return [-battery_settings.max_discharge_power_kw * dt] * period_count
-    return [0.0] * period_count
+        return -battery_settings.max_discharge_power_kw * dt
+    return 0.0
 
 
 def _capped(full_kwh: float, cap_kwh: float | None, room_kwh: float) -> float:

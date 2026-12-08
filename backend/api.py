@@ -49,6 +49,7 @@ from core.bess.health_check import (
 )
 from core.bess.influxdb_helper import is_influxdb_configured
 from core.bess.models import PeriodData
+from core.bess.period_target import ApplyTrigger
 from core.bess.savings_aggregator import DEFAULT_COUNTS, build_buckets
 from core.bess.settings import (
     BatterySettings,
@@ -331,31 +332,69 @@ def _rebuild_schedule_in_background(
     """
 
     def _rebuild() -> None:
-        try:
-            if refresh_prices:
-                bess_controller.system.refresh_prices()
-            now = time_utils.now()
-            applied = bess_controller.system.update_battery_schedule(
-                current_period=time_utils.timestamp_to_period_index(now)
-            )
-        except Exception as e:
-            error: Exception = e
-        else:
-            if applied:
-                logger.info("Schedule rebuilt after {}", reason)
-                return
-            error = RuntimeError("the schedule update did not complete")
-        if report_failure_as is None:
-            logger.warning("Could not rebuild schedule after {}: {}", reason, error)
-            return
-        logger.error("Could not rebuild schedule after {}: {}", reason, error)
-        bess_controller.ha_controller.failure_tracker.record_failure(
-            category=report_failure_as,
-            operation=f"Rebuild schedule after {reason}",
-            error=error,
+        _rebuild_schedule(
+            bess_controller,
+            reason,
+            refresh_prices=refresh_prices,
+            report_failure_as=report_failure_as,
         )
 
     threading.Thread(target=_rebuild, daemon=True).start()
+
+
+def _apply_force_mode_change_in_background(bess_controller: Any) -> None:
+    """Put a force-mode set or clear on the inverter off the request thread.
+
+    The current period is reconciled first, so the change takes effect at once
+    and does not wait on -- or depend on -- an optimization (#952 spec §6.7).
+    The rebuild after it carries the change into the TOU / period-list sync,
+    and runs even if the reconcile raised.
+    """
+
+    def _apply() -> None:
+        try:
+            bess_controller.system.reconcile_current_period(ApplyTrigger.FORCE_MODE)
+        finally:
+            _rebuild_schedule(
+                bess_controller,
+                "force mode change",
+                refresh_prices=False,
+                report_failure_as=FORCE_MODE_REBUILD_FAILURE,
+            )
+
+    threading.Thread(target=_apply, daemon=True).start()
+
+
+def _rebuild_schedule(
+    bess_controller: Any,
+    reason: str,
+    *,
+    refresh_prices: bool,
+    report_failure_as: str | None,
+) -> None:
+    try:
+        if refresh_prices:
+            bess_controller.system.refresh_prices()
+        now = time_utils.now()
+        applied = bess_controller.system.update_battery_schedule(
+            current_period=time_utils.timestamp_to_period_index(now)
+        )
+    except Exception as e:
+        error: Exception = e
+    else:
+        if applied:
+            logger.info("Schedule rebuilt after {}", reason)
+            return
+        error = RuntimeError("the schedule update did not complete")
+    if report_failure_as is None:
+        logger.warning("Could not rebuild schedule after {}: {}", reason, error)
+        return
+    logger.error("Could not rebuild schedule after {}: {}", reason, error)
+    bess_controller.ha_controller.failure_tracker.record_failure(
+        category=report_failure_as,
+        operation=f"Rebuild schedule after {reason}",
+        error=error,
+    )
 
 
 def _force_mode_state(bess_controller: Any) -> dict[str, Any]:
@@ -411,12 +450,7 @@ async def set_force_mode(body: APIForceModeRequest) -> dict[str, Any]:
         {"mode": body.mode, "activated_at": time_utils.now().isoformat()},
     )
     system.set_force_mode(body.mode)
-    _rebuild_schedule_in_background(
-        bess_controller,
-        "force mode change",
-        refresh_prices=False,
-        report_failure_as=FORCE_MODE_REBUILD_FAILURE,
-    )
+    _apply_force_mode_change_in_background(bess_controller)
     return _force_mode_state(bess_controller)
 
 
@@ -432,12 +466,7 @@ async def clear_force_mode() -> dict[str, Any]:
         "force_mode", {"mode": None, "activated_at": None}
     )
     bess_controller.system.set_force_mode(None)
-    _rebuild_schedule_in_background(
-        bess_controller,
-        "force mode change",
-        refresh_prices=False,
-        report_failure_as=FORCE_MODE_REBUILD_FAILURE,
-    )
+    _apply_force_mode_change_in_background(bess_controller)
     return _force_mode_state(bess_controller)
 
 

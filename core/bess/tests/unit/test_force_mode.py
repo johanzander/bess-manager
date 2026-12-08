@@ -29,6 +29,7 @@ from core.bess.models import (
     OptimizationResult,
     PeriodData,
 )
+from core.bess.period_target import ApplyTrigger
 from core.bess.price_manager import MockSource
 from core.bess.schedule_store import ScheduleStore
 from core.bess.settings import BatterySettings, HomeSettings
@@ -40,7 +41,7 @@ from core.bess.simulation.inverter_simulator import (
 )
 from core.bess.solax_modbus_growatt_controller import SolaxModbusGrowattController
 from core.bess.tests.conftest import MockHomeAssistantController
-from core.bess.tests.helpers import make_battery_settings
+from core.bess.tests.helpers import at_period, make_battery_settings
 
 PERIODS = 96
 DT = 24.0 / PERIODS
@@ -267,20 +268,6 @@ def _make_bsm(
     return bsm, controller
 
 
-def _command_forced(bsm: BatterySystemManager, plan_intent: str, mode: str) -> None:
-    inverter_controller = bsm._inverter_controller
-    assert inverter_controller is not None
-    forced = _force(
-        _plan(plan_intent, 0.0),
-        mode,
-        bsm.battery_settings,
-        bsm.home_settings,
-        from_period=PERIOD,
-    )
-    inverter_controller.strategic_intents = forced.strategic_intents
-    inverter_controller.current_schedule = forced
-
-
 def _command_plan(bsm: BatterySystemManager, intent: str) -> None:
     inverter_controller = bsm._inverter_controller
     assert inverter_controller is not None
@@ -322,6 +309,9 @@ def _store_plan_period(
 
 
 class TestWritePathFollowsTheOverride:
+    """Force mode is an input to the period reconcile (#952 spec §6.7): it
+    supplies the intent and power, and the plan-derived gates are skipped."""
+
     def test_forced_solar_storage_ignores_the_plans_open_discharge_verdict(
         self,
     ) -> None:
@@ -329,7 +319,7 @@ class TestWritePathFollowsTheOverride:
         in test_solar_storage_discharge_gate.py); a forced SOLAR_STORAGE must
         not discharge."""
         bsm, controller = _make_bsm()
-        _command_forced(bsm, "SOLAR_STORAGE", "SOLAR_STORAGE")
+        bsm.set_force_mode("SOLAR_STORAGE")
         _store_plan_period(bsm, "SOLAR_STORAGE", discharge_allowed=True)
 
         bsm._apply_period_schedule(PERIOD)
@@ -338,12 +328,41 @@ class TestWritePathFollowsTheOverride:
 
     def test_forced_export_writes_the_full_rate(self) -> None:
         bsm, controller = _make_bsm()
-        _command_forced(bsm, "IDLE", "BATTERY_EXPORT")
+        bsm.set_force_mode("BATTERY_EXPORT")
         _store_plan_period(bsm, "IDLE", discharge_allowed=False)
 
         bsm._apply_period_schedule(PERIOD)
 
         assert controller.calls["discharge_rate"][-1] == 100
+
+    def test_forced_export_is_held_under_the_fuse_when_opted_in(self) -> None:
+        """The write path derives the forced power from the period's own plan
+        row, under the same fuse cap as the forced schedule."""
+        bsm, controller = _make_bsm()
+        bsm.home_settings = _fused_home(fuse_limits_export=True)
+        bsm.set_force_mode("BATTERY_EXPORT")
+        _store_plan_period(bsm, "IDLE", discharge_allowed=False)
+
+        bsm._apply_period_schedule(PERIOD)
+
+        max_kw = bsm.battery_settings.max_discharge_power_kw
+        commanded_kw = controller.calls["discharge_rate"][-1] / 100 * max_kw
+        fuse_kw = FUSE_KWH / DT
+        assert fuse_kw - max_kw / 100 < commanded_kw <= fuse_kw
+
+    def test_forced_grid_charge_sets_the_charge_rate(self) -> None:
+        """The minute charge-power adjustment follows the forced command too,
+        not the plan row's charge rate."""
+        bsm, controller = _make_bsm()
+        bsm.set_force_mode("GRID_CHARGING")
+        # A planned export writes a 0% charge rate.
+        _store_plan_period(bsm, "BATTERY_EXPORT", discharge_allowed=False)
+
+        with at_period(PERIOD):
+            bsm._apply_period_schedule(PERIOD)
+
+        assert controller.calls["grid_charge"][-1] is True
+        assert controller.calls["charge_rate"][-1] == 100
 
     def test_forced_export_is_not_curtailed_by_the_plans_export_verdict(self) -> None:
         bsm, controller = _make_bsm()
@@ -352,7 +371,7 @@ class TestWritePathFollowsTheOverride:
         )
         bsm.battery_settings.export_curtailment_enabled = True
         bsm.battery_settings.export_curtailment_price_floor = 0.0
-        _command_forced(bsm, "SOLAR_STORAGE", "BATTERY_EXPORT")
+        bsm.set_force_mode("BATTERY_EXPORT")
         # The unforced plan exports at a negative price -> it would curtail.
         _store_plan_period(
             bsm, "SOLAR_STORAGE", False, grid_exported=0.5, sell_price=-0.01
@@ -369,7 +388,8 @@ class TestWritePathFollowsTheOverride:
         )
         bsm.battery_settings.export_curtailment_enabled = True
         bsm._export_limit_curtailed = True
-        _command_forced(bsm, "SOLAR_STORAGE", "BATTERY_EXPORT")
+        bsm.set_force_mode("BATTERY_EXPORT")
+        _store_plan_period(bsm, "SOLAR_STORAGE", discharge_allowed=False)
 
         bsm._apply_period_schedule(PERIOD)
 
@@ -390,7 +410,7 @@ class TestWritePathFollowsTheOverride:
                 }
             },
         )
-        _command_forced(bsm, "IDLE", "IDLE")
+        bsm.set_force_mode("IDLE")
         _store_plan_period(bsm, "IDLE", discharge_allowed=True)
 
         bsm._apply_period_schedule(PERIOD)
@@ -399,9 +419,36 @@ class TestWritePathFollowsTheOverride:
         assert command["remote_control_enabled"] is True
         assert command["power_pct"] == 1
 
+    def test_the_discharge_inhibit_still_applies_to_a_forced_export(self) -> None:
+        bsm, controller = _make_bsm()
+        controller.get_discharge_inhibit_active = lambda: True  # type: ignore[method-assign]
+        bsm.set_force_mode("BATTERY_EXPORT")
+        _store_plan_period(bsm, "IDLE", discharge_allowed=False)
+
+        bsm._apply_period_schedule(PERIOD)
+
+        assert controller.calls["discharge_rate"][-1] == 0
+
+    def test_setting_and_clearing_take_effect_without_a_replan(self) -> None:
+        """A set or clear reconciles the current period itself, so it reaches
+        the inverter even when the replan behind it writes nothing."""
+        bsm, controller = _make_bsm()
+        _store_plan_period(bsm, "IDLE", discharge_allowed=False)
+        with at_period(PERIOD):
+            bsm._apply_period_schedule(PERIOD)
+
+            bsm.set_force_mode("BATTERY_EXPORT")
+            bsm.reconcile_current_period(ApplyTrigger.FORCE_MODE)
+            forced_rate = controller.calls["discharge_rate"][-1]
+            bsm.set_force_mode(None)
+            bsm.reconcile_current_period(ApplyTrigger.FORCE_MODE)
+
+        assert forced_rate == 100
+        assert controller.calls["discharge_rate"][-1] == 0
+
     def test_history_records_the_forced_intent(self) -> None:
         bsm, _ = _make_bsm()
-        _command_forced(bsm, "GRID_CHARGING", "SOLAR_STORAGE")
+        bsm.set_force_mode("SOLAR_STORAGE")
         _store_plan_period(bsm, "GRID_CHARGING", discharge_allowed=False)
 
         bsm._apply_period_schedule(PERIOD)
@@ -422,11 +469,12 @@ class TestWritePathFollowsTheOverride:
         GRID_CHARGING cost-basis split must follow that, not the earlier
         forced command."""
         bsm, _ = _make_bsm()
-        _command_forced(bsm, "GRID_CHARGING", "SOLAR_STORAGE")
+        _command_plan(bsm, "GRID_CHARGING")
+        bsm.set_force_mode("SOLAR_STORAGE")
         _store_plan_period(bsm, "GRID_CHARGING", discharge_allowed=False)
         bsm._apply_period_schedule(PERIOD)
 
-        _command_plan(bsm, "GRID_CHARGING")
+        bsm.set_force_mode(None)
         bsm._apply_period_schedule(PERIOD)
 
         assert bsm._commanded_intent_for_period(PERIOD) == "GRID_CHARGING"
@@ -439,7 +487,7 @@ class TestWritePathFollowsTheOverride:
         intents_file = tmp_path / "strategic_intents.json"
         bsm, _ = _make_bsm()
         bsm.schedule_store = ScheduleStore(persist_path=intents_file)
-        _command_forced(bsm, "IDLE", "GRID_CHARGING")
+        bsm.set_force_mode("GRID_CHARGING")
         _store_plan_period(bsm, "IDLE", discharge_allowed=False)
         bsm._apply_period_schedule(PERIOD)
 
@@ -448,61 +496,38 @@ class TestWritePathFollowsTheOverride:
 
         assert restarted._commanded_intent_for_period(PERIOD) == "GRID_CHARGING"
 
-    def test_a_retry_of_a_failed_forced_write_does_not_undo_a_clear(self) -> None:
-        """A forced export whose write failed leaves a retry pending. The clear's
-        replan writes the plan; the retry must not then re-send the export."""
-        bsm, controller = _make_bsm()
-        scheduler = BackgroundScheduler()  # never started: jobs are run by hand
-        bsm.set_scheduler(scheduler)
-        _command_forced(bsm, "IDLE", "BATTERY_EXPORT")
-        _store_plan_period(bsm, "IDLE", discharge_allowed=False)
-        write_rate = controller.set_discharging_power_rate
-
-        def unreachable(rate: int) -> None:
-            raise ConnectionError("inverter unreachable")
-
-        controller.set_discharging_power_rate = unreachable  # type: ignore[method-assign]
-        bsm._apply_period_schedule(PERIOD)
-        controller.set_discharging_power_rate = write_rate  # type: ignore[method-assign]
-        pending_retries = scheduler.get_jobs()
-        assert pending_retries
-
-        _command_plan(bsm, "IDLE")
-        bsm._apply_period_schedule(PERIOD)
-        for job in pending_retries:
-            job.func()
-
-        assert controller.calls["discharge_rate"][-1] == 0
-
-    def test_a_retry_of_a_failed_forced_write_does_not_outlive_a_clear(
+    def test_a_retry_after_a_clear_writes_the_plan_not_the_forced_command(
         self,
     ) -> None:
-        """The clear's replan can return without writing (no prices, an
-        unreadable SoC), so the clear itself must supersede a retry queued
-        under the forced mode, not only a later write."""
+        """A forced export whose write failed leaves retries pending. The
+        clear's replan may write nothing (no prices, an unreadable SoC); a
+        retry then re-derives the period, so it sends the plan, never the
+        export it was queued under."""
         bsm, controller = _make_bsm()
         scheduler = BackgroundScheduler()  # never started: jobs are run by hand
         bsm.set_scheduler(scheduler)
-        bsm.set_force_mode("BATTERY_EXPORT")
-        _command_forced(bsm, "IDLE", "BATTERY_EXPORT")
         _store_plan_period(bsm, "IDLE", discharge_allowed=False)
         write_rate = controller.set_discharging_power_rate
 
         def unreachable(rate: int) -> None:
             raise ConnectionError("inverter unreachable")
 
-        controller.set_discharging_power_rate = unreachable  # type: ignore[method-assign]
-        bsm._apply_period_schedule(PERIOD)
-        controller.set_discharging_power_rate = write_rate  # type: ignore[method-assign]
-        pending_retries = scheduler.get_jobs()
-        assert pending_retries
-        writes_before_clear = len(controller.calls["discharge_rate"])
+        with at_period(PERIOD):
+            bsm.set_force_mode("BATTERY_EXPORT")
+            controller.set_discharging_power_rate = unreachable  # type: ignore[method-assign]
+            bsm._apply_period_schedule(PERIOD)
+            controller.set_discharging_power_rate = write_rate  # type: ignore[method-assign]
+            pending_retries = scheduler.get_jobs()
+            assert pending_retries
+            writes_before_clear = len(controller.calls["discharge_rate"])
 
-        bsm.set_force_mode(None)
-        for job in pending_retries:
-            job.func()
+            bsm.set_force_mode(None)
+            for job in pending_retries:
+                job.func()
 
-        assert controller.calls["discharge_rate"][writes_before_clear:] == []
+        after_clear = controller.calls["discharge_rate"][writes_before_clear:]
+        assert after_clear
+        assert 100 not in after_clear
 
 
 class TestForceModeLifecycle:

@@ -19,6 +19,7 @@ import pytest  # type: ignore
 
 from core.bess.settings import BatterySettings
 from core.bess.solis_modbus_controller import SolisModbusController
+from core.bess.tests.helpers import make_target
 
 
 def make_intents(hourly: dict[int, str], default: str = "IDLE") -> list[str]:
@@ -396,7 +397,16 @@ class TestApplyPeriod:
         # BatterySystemManager passes every argument positionally, including
         # block_passive_charging; the Solis override once rejected it (#850).
         success, error_msg = manager.apply_period(
-            MagicMock(), False, 20, False, "LOAD_SUPPORT", False, 100, False
+            MagicMock(),
+            make_target(
+                grid_charge=False,
+                discharge_rate=20,
+                block_passive_charging=False,
+                intent="LOAD_SUPPORT",
+                at_reserve_floor=False,
+                charge_rate=100,
+                discharge_authorized=False,
+            ),
         )
 
         assert success is True

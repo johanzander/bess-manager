@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from core.bess.exceptions import SystemConfigurationError
 from core.bess.force_mode import FORCE_MODE_REBUILD_FAILURE
+from core.bess.period_target import ApplyTrigger
 
 _test_app = FastAPI()
 _test_app.include_router(router)
@@ -39,9 +40,17 @@ class _FakeSystem:
         self.set_force_mode = MagicMock(side_effect=self._set)
         self.refresh_prices = MagicMock()
         self.replanned = threading.Event()
+        # Each call is logged in order, so a test can see which came first.
+        self.steps: list[str] = []
+        self.reconcile_current_period = MagicMock(side_effect=self._reconcile)
         self.update_battery_schedule = MagicMock(side_effect=self._replan)
 
+    def _reconcile(self, trigger: object) -> bool:
+        self.steps.append(f"reconcile:{trigger}")
+        return True
+
     def _replan(self, **_kwargs: object) -> bool:
+        self.steps.append("replan")
         self.replanned.set()
         return True
 
@@ -155,6 +164,39 @@ class TestPutForceMode:
         controller.system.is_configured = False
         resp = _client.put("/api/force-mode", json={"mode": "IDLE"})
         assert resp.status_code == 503
+
+
+class TestChangeReachesTheInverterFirst:
+    """A set or clear reconciles the current period before the replan, so it
+    takes effect even when the replan cannot complete (#952 spec §6.7)."""
+
+    @pytest.mark.parametrize("method", ["put", "delete"])
+    def test_the_current_period_is_reconciled_before_the_replan(
+        self, controller: MagicMock, method: str
+    ) -> None:
+        if method == "delete":
+            controller.system.force_mode = "IDLE"
+            controller.store["force_mode"] = {"mode": "IDLE", "activated_at": "t"}
+            _client.delete("/api/force-mode")
+        else:
+            _client.put("/api/force-mode", json={"mode": "IDLE"})
+
+        assert controller.system.replanned.wait(5)
+        assert controller.system.steps == [
+            f"reconcile:{ApplyTrigger.FORCE_MODE}",
+            "replan",
+        ]
+
+    def test_the_replan_runs_even_if_the_reconcile_raises(
+        self, controller: MagicMock
+    ) -> None:
+        controller.system.reconcile_current_period.side_effect = ConnectionError(
+            "inverter unreachable"
+        )
+
+        _client.put("/api/force-mode", json={"mode": "IDLE"})
+
+        assert controller.system.replanned.wait(5)
 
 
 class TestDeleteForceMode:

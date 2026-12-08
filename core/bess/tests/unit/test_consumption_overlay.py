@@ -635,3 +635,146 @@ class TestDeclaredVsMeasuredHourly:
         assert rows == [
             {"hour": h.isoformat(), "declared_kwh": 0.0, "measured_kwh": 3.0}
         ]
+
+
+# --- Grid-only blocks: load the battery must not cover (#936) ----------------
+
+
+def test_parse_reads_grid_only_and_defaults_it_off() -> None:
+    raw = [
+        {
+            "start": "2026-11-28T10:30:00+01:00",
+            "end": "2026-11-28T14:25:00+01:00",
+            "energy_kwh": 40.8,
+            "grid_only": True,
+        },
+        {
+            "start": "2026-11-28T18:00:00+01:00",
+            "end": "2026-11-28T19:00:00+01:00",
+            "energy_kwh": 1.0,
+        },
+    ]
+
+    blocks = parse_overlay_blocks(raw)
+
+    assert blocks[0].grid_only is True
+    assert blocks[1].grid_only is False
+
+
+def test_parse_rejects_a_grid_only_that_is_not_a_boolean() -> None:
+    """A template rendering "false" as a string must not be guessed at --
+    "false" is truthy, so a guess would block the battery the user meant to
+    free."""
+    raw = [
+        {
+            "start": "2026-11-28T10:30:00+01:00",
+            "end": "2026-11-28T14:25:00+01:00",
+            "energy_kwh": 4.0,
+            "grid_only": "false",
+        }
+    ]
+
+    with pytest.raises(ConsumptionOverlayError, match="grid_only"):
+        parse_overlay_blocks(raw)
+
+
+def test_parse_rejects_grid_only_on_a_block_that_removes_load() -> None:
+    """Grid-only says who carries a load; a negative block declares a load
+    that will not happen, so there is nothing for the grid to carry."""
+    raw = [
+        {
+            "start": "2026-11-28T10:30:00+01:00",
+            "end": "2026-11-28T14:25:00+01:00",
+            "energy_kwh": -2.0,
+            "grid_only": True,
+        }
+    ]
+
+    with pytest.raises(ConsumptionOverlayError, match="grid_only"):
+        parse_overlay_blocks(raw)
+
+
+def test_apply_overlay_blocks_discharge_in_every_period_a_grid_only_block_touches() -> (
+    None
+):
+    """A block starting mid-period still blocks that period: the inhibit acts
+    the moment the car starts charging, so part of the period is inhibited."""
+    starts = _period_starts(datetime(2026, 8, 27, 0, 0, tzinfo=TZ), 96)
+    grid_only = OverlayBlock(
+        start=starts[40] + timedelta(minutes=5),
+        end=starts[44],
+        energy_kwh=3.0,
+        mode="add",
+        grid_only=True,
+    )
+    ordinary = OverlayBlock(
+        start=starts[60], end=starts[64], energy_kwh=3.0, mode="add"
+    )
+
+    result = apply_overlay([0.25] * 96, starts, [grid_only, ordinary])
+
+    assert [t for t, b in enumerate(result.discharge_blocked) if b] == [40, 41, 42, 43]
+
+
+def test_apply_overlay_blocks_nothing_without_a_grid_only_block() -> None:
+    starts = _period_starts(datetime(2026, 8, 27, 0, 0, tzinfo=TZ), 96)
+    block = OverlayBlock(start=starts[60], end=starts[64], energy_kwh=3.0, mode="add")
+
+    result = apply_overlay([0.25] * 96, starts, [block])
+
+    assert result.discharge_blocked == [False] * 96
+
+
+def test_a_grid_only_block_reaches_the_optimizer_as_a_discharge_block(
+    system_with_overlay: BatterySystemManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The load still shapes the forecast (fuse cap, planning) and the block's
+    periods arrive as discharge-blocked."""
+    system = system_with_overlay
+    period_count = time_utils.get_period_count(time_utils.today())
+
+    block = OverlayBlock(
+        start=time_utils.period_index_to_timestamp(40),
+        end=time_utils.period_index_to_timestamp(44),
+        energy_kwh=4.0,
+        mode="add",
+        grid_only=True,
+    )
+    monkeypatch.setattr(
+        system.controller, "get_consumption_overlay_blocks", lambda: [block]
+    )
+
+    result = system._gather_optimization_data(
+        period=0, current_soc=50.0, prepare_next_day=False, period_count=period_count
+    )
+    assert result is not None
+    _, data = result
+
+    assert data["full_consumption"][40:44] == pytest.approx([1.25] * 4)
+    blocked = data["discharge_blocked"]
+    assert blocked is not None
+    assert [t for t, b in enumerate(blocked) if b] == [40, 41, 42, 43]
+
+
+def test_no_grid_only_block_sends_no_discharge_block(
+    system_with_overlay: BatterySystemManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    system = system_with_overlay
+    period_count = time_utils.get_period_count(time_utils.today())
+    block = OverlayBlock(
+        start=time_utils.period_index_to_timestamp(40),
+        end=time_utils.period_index_to_timestamp(44),
+        energy_kwh=4.0,
+        mode="add",
+    )
+    monkeypatch.setattr(
+        system.controller, "get_consumption_overlay_blocks", lambda: [block]
+    )
+
+    result = system._gather_optimization_data(
+        period=0, current_soc=50.0, prepare_next_day=False, period_count=period_count
+    )
+    assert result is not None
+    _, data = result
+
+    assert data["discharge_blocked"] is None

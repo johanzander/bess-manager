@@ -9,13 +9,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Added
 
 - **HA Statistics consumption forecast works without a load sensor** — on platforms with no load register (e.g. Huawei without EMMA), the load history is derived from the lifetime solar, grid and battery counters, with full history immediately. ([#940](https://github.com/johanzander/bess-manager/issues/940))
+- **Planned Consumption Changes: grid-only blocks** — mark a block `grid_only: true` and BESS plans no battery discharge during it, so declared EV charging works alongside discharge inhibit. ([#936](https://github.com/johanzander/bess-manager/issues/936))
 - **Documentation website** — the guides are published as a searchable site on GitHub Pages, and the README links to it. ([#942](https://github.com/johanzander/bess-manager/issues/942)) (thanks [@JohanAlvedal](https://github.com/JohanAlvedal))
 - **Force mode: override the plan until you clear it** — hold the battery in Storing Solar, Powering Home, Selling to Grid, Charging from Grid or Standby from the Dashboard or over `/api/force-mode`. The optimizer keeps planning in the background, and a banner shows while the override is active. ([#879](https://github.com/johanzander/bess-manager/pull/879)) (thanks [@pookey](https://github.com/pookey))
 
 ### Fixed
 
+- **System Health flags rejected battery writes** — Battery Control now turns red while the inverter keeps rejecting schedule or setting writes, on every platform, instead of staying OK. ([#953](https://github.com/johanzander/bess-manager/issues/953))
 - **Growatt cloud: schedules reach the inverter again** — setup picked the plant "Total" device, so Home Assistant rejected every schedule write. Affected users: re-run Settings → Sensors → Auto-Configure and save. ([#948](https://github.com/johanzander/bess-manager/issues/948))
+- **Failed inverter writes are retried with the current plan** — a retry no longer replays an outdated command after a re-plan, an inhibit change or the end of its quarter, and the charge rate and discharge-inhibit checks in the last minutes of the day no longer use tomorrow's plan. ([#952](https://github.com/johanzander/bess-manager/issues/952))
 - **A stalled inverter cloud no longer floods Home Assistant with retried writes** — BESS stops re-sending writes HA has not answered and pauses further writes until HA responds again. ([#937](https://github.com/johanzander/bess-manager/issues/937))
+- **The last quarter of each day is now recorded** — the 23:45 quarter is completed from the Home Assistant recorder after midnight instead of staying a prediction, including on daylight-saving days. Both the 23:45 quarter and the first quarter after midnight now take their midnight reading from the recorder, so they need it to keep your energy sensors' history (it does by default); without it the first quarter is left out of the day's actuals and shows in the "Incomplete Historical Data" banner. ([discussion #913](https://github.com/johanzander/bess-manager/discussions/913))
+- **Daylight-saving days read the right recorder history** — the 23- and 25-hour days are no longer cut to 96 quarters, and a restart can no longer leave a day's saved file half-written. ([discussion #913](https://github.com/johanzander/bess-manager/discussions/913))
 
 ## [11.2.0] - 2026-11-27
 

@@ -1572,6 +1572,46 @@ class TestLoadPower7dAvgStrategy:
         # controller threaded as the first positional arg
         assert mock_batch.call_args.args[0] is system._controller
 
+    @pytest.mark.parametrize(
+        "dst_day", [date(2026, 3, 29), date(2026, 10, 25)], ids=["spring", "fall"]
+    )
+    def test_a_dst_day_in_the_week_keeps_each_quarter_on_its_wall_clock_time(
+        self,
+        system: BatterySystemManager,
+        monkeypatch: pytest.MonkeyPatch,
+        dst_day: date,
+    ) -> None:
+        tz = ZoneInfo("Europe/Helsinki")
+        monkeypatch.setattr(time_utils, "TIMEZONE", tz)
+        monkeypatch.setattr(
+            time_utils,
+            "datetime",
+            pinned_datetime_class(
+                datetime.combine(dst_day + timedelta(days=1), datetime.min.time(), tz)
+            ),
+        )
+        assert system._controller is not None
+        system._controller.sensors = {"local_load_power": "sensor.house_load"}
+
+        def batch(controller: Any, sensors: list[str], day: date) -> dict:
+            # The recorder counts periods in elapsed time; each one's load is
+            # its wall-clock hour, so a shifted hour shows in the average.
+            return {
+                "status": "success",
+                "data": {
+                    p: {"sensor.house_load": time_utils.period_start(day, p).hour / 100}
+                    for p in range(time_utils.get_period_count(day))
+                },
+            }
+
+        with patch(
+            "core.bess.battery_system_manager.get_power_sensor_data_batch",
+            side_effect=batch,
+        ):
+            forecast = system._get_load_power_7d_avg_forecast()
+
+        assert forecast == pytest.approx([q // 4 / 100 for q in range(96)])
+
 
 class TestNotApplyBranchRefreshesCurrentSchedule:
     """Regression for issue #369 finding 1.

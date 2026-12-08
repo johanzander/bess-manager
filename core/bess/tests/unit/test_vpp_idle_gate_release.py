@@ -45,9 +45,11 @@ from core.bess.models import (
     OptimizationResult,
     PeriodData,
 )
+from core.bess.period_target import ApplyTrigger
 from core.bess.price_manager import MockSource
 from core.bess.strategic_intent import FLOW_NOISE_FLOOR_KWH, idle_hold_releasable
 from core.bess.tests.conftest import MockHomeAssistantController
+from core.bess.tests.helpers import at_period, store_plan_period
 
 PERIOD = 30  # 07:30 -- inside the reported 07:15-07:59 IDLE stretch
 
@@ -157,9 +159,10 @@ class TestIdleGateRelease:
         assert not idle_hold_releasable(False, 0.0)
 
     def test_idle_with_no_stored_verdict_still_holds(self) -> None:
-        """Absence of an economic basis is not permission (#526). With no
-        stored period the hold is exactly today's behaviour."""
+        """Absence of an economic basis is not permission (#526). An IDLE
+        plan row that carries no open verdict holds."""
         bsm, controller = _make_vpp_bsm(soc=17.0)
+        store_plan_period(bsm, PERIOD, "IDLE", 0.0)
 
         bsm._apply_period_schedule(PERIOD)
 
@@ -209,10 +212,15 @@ class TestReleaseUnderDischargeInhibit:
         bsm._apply_period_schedule(PERIOD)
         assert _last_vpp_command(controller)["power_pct"] == 0
 
-        monkeypatch.setattr(controller, "get_discharge_inhibit_active", lambda: True)
-        bsm.apply_discharge_inhibit()
-        assert _last_vpp_command(controller)["power_pct"] == 1
+        with at_period(PERIOD):
+            monkeypatch.setattr(
+                controller, "get_discharge_inhibit_active", lambda: True
+            )
+            bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+            assert _last_vpp_command(controller)["power_pct"] == 1
 
-        monkeypatch.setattr(controller, "get_discharge_inhibit_active", lambda: False)
-        bsm.apply_discharge_inhibit()
-        assert _last_vpp_command(controller)["power_pct"] == 0
+            monkeypatch.setattr(
+                controller, "get_discharge_inhibit_active", lambda: False
+            )
+            bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+            assert _last_vpp_command(controller)["power_pct"] == 0

@@ -26,6 +26,7 @@ class ApplyTrigger(Enum):
     QUARTERLY = "quarterly"  # the scheduled cycle, startup and re-plans
     RETRY = "retry"  # a timed retry after a failed write
     MINUTE_TICK = "minute_tick"  # the every-minute check (inhibit changes)
+    FORCE_MODE = "force_mode"  # a force mode was set or cleared
 
 
 @dataclass(frozen=True)
@@ -94,9 +95,31 @@ def planned_rates(
 ) -> PlannedRates:
     """The rate mapping of a plan row -- shared by the period write and the
     minute charge-power adjustment, so both read the same row the same way."""
-    intent = period_data.decision.strategic_intent
     # A quarter is 0.25 h on every day, DST included (time_utils.PERIOD_HOURS).
-    battery_action_kw = (period_data.decision.battery_action or 0.0) / PERIOD_HOURS
+    return command_rates(
+        period_data.decision.strategic_intent,
+        (period_data.decision.battery_action or 0.0) / PERIOD_HOURS,
+        inverter,
+    )
+
+
+def commanded_rates(
+    period_data: PeriodData,
+    forced: tuple[str, float] | None,
+    inverter: "InverterController",
+) -> PlannedRates:
+    """The rates a period commands: an active force mode's ``(intent,
+    battery_action_kw)``, otherwise its plan row's (#879)."""
+    if forced is None:
+        return planned_rates(period_data, inverter)
+    return command_rates(forced[0], forced[1], inverter)
+
+
+def command_rates(
+    intent: str, battery_action_kw: float, inverter: "InverterController"
+) -> PlannedRates:
+    """The rate mapping of one intent and battery power, whether a plan row's
+    or a force mode's (#879)."""
     grid_charge, discharge_rate, block_passive_charging = inverter.compute_rates(
         intent, battery_action_kw
     )
@@ -119,6 +142,7 @@ def derive_period_target(
     live: LiveInputs,
     inverter: "InverterController",
     discharge_rate_is_load_following: bool,
+    forced: tuple[str, float] | None,
 ) -> PeriodTarget:
     """The wanted state for one period, from its plan row and one read of the
     live inputs. Pure: the same arguments always give the same target.
@@ -128,10 +152,16 @@ def derive_period_target(
     IDLE-hold release (#786) and the discharge inhibit -- but fed from the
     period's own plan row, so nothing depends on which day's plan the
     controller's arrays hold (#952).
+
+    ``forced`` is an active force mode's ``(intent, battery_action_kw)``, or
+    None to follow the plan (#879). It replaces the plan's intent and power,
+    and the plan-derived gates are skipped: the ceiling lift and the IDLE-hold
+    release are the plan's verdict on its own action, and would add discharge
+    to a forced SOLAR_STORAGE or IDLE. The inhibit still applies.
     """
     decision = period_data.decision
-    intent = decision.strategic_intent
-    rates = planned_rates(period_data, inverter)
+    intent = decision.strategic_intent if forced is None else forced[0]
+    rates = commanded_rates(period_data, forced, inverter)
     battery_action_kw = rates.battery_action_kw
     grid_charge, discharge_rate = rates.grid_charge, rates.discharge_rate
     block_passive_charging, charge_rate = (
@@ -143,15 +173,19 @@ def derive_period_target(
     planned_import = period_data.energy.grid_imported
     # Only where the rate is a load-following ceiling: on a forced-power
     # platform a lifted ceiling would force a full-power discharge (#324).
-    if discharge_rate_is_load_following and discharge_ceiling_lifts(
-        intent, verdict_open, planned_import
+    if (
+        forced is None
+        and discharge_rate_is_load_following
+        and discharge_ceiling_lifts(intent, verdict_open, planned_import)
     ):
         discharge_rate = max(discharge_rate, intra_period_discharge_gate(True))
 
     # The inhibit (e.g. an EV charging) forbids the battery serving the house:
     # it zeroes a discharge rate and withdraws an IDLE-hold release.
     discharge_authorized = (
-        idle_hold_releasable(verdict_open, planned_import) and not live.inhibit_active
+        forced is None
+        and idle_hold_releasable(verdict_open, planned_import)
+        and not live.inhibit_active
     )
     if live.inhibit_active:
         discharge_rate = 0
@@ -168,4 +202,5 @@ def derive_period_target(
         at_reserve_floor=live.at_reserve_floor,
         discharge_authorized=discharge_authorized,
         inhibit_active=live.inhibit_active,
+        forced=forced is not None,
     )

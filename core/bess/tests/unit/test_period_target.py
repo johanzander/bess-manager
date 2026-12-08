@@ -32,6 +32,7 @@ def _derive(
         live,
         GrowattMinController(battery_settings=BatterySettings()),
         load_following,
+        None,
     )
 
 

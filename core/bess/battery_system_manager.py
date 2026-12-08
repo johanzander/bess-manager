@@ -44,6 +44,11 @@ from .exceptions import (
     SystemConfigurationError,
 )
 from .execution_model import PlatformCapabilities
+from .force_mode import (
+    FORCE_MODE_REBUILD_FAILURE,
+    apply_force_mode,
+    forced_period_action_kwh,
+)
 from .growatt_min_controller import GrowattMinController
 from .growatt_sph_controller import GrowattSphController
 from .ha_api_controller import HomeAssistantAPIController
@@ -73,8 +78,8 @@ from .period_target import (
     LiveInputs,
     PendingFailure,
     PeriodTarget,
+    commanded_rates,
     derive_period_target,
-    planned_rates,
 )
 from .power_down_outcome import PowerDownSessionOutcome, match_rewarded_octopoints
 from .power_monitor import HomePowerMonitor
@@ -325,6 +330,13 @@ class BatterySystemManager:
         # is currently curtailed so release can fire even on a period whose
         # own plan doesn't call for export (see _apply_period_schedule).
         self._export_limit_curtailed: bool = False
+
+        # User force mode (core/bess/force_mode.py); None follows the plan.
+        self._force_mode: str | None = None
+        # Serialises schedule updates: the scheduler and API-triggered replans
+        # run them on different threads, and a cycle that read a force mode
+        # before it was cleared must not write its schedule after the replan's.
+        self._schedule_update_lock = threading.Lock()
 
         # Consumption forecast cache. Only used for the 'load_power_7d_avg'
         # and 'ha_statistics' strategies, whose value is a window of full
@@ -603,6 +615,7 @@ class BatterySystemManager:
             type(self._inverter_controller).__name__,
         )
         self._sync_power_monitor()
+        self._drop_unsupported_force_mode()
 
     def switch_control_mode(self, control_mode: str) -> None:
         """Switch control_mode (tou/vpp) for the current Growatt-modbus platform.
@@ -656,6 +669,7 @@ class BatterySystemManager:
             type(self._inverter_controller).__name__,
         )
         self._sync_power_monitor()
+        self._drop_unsupported_force_mode()
 
     def _configured_free_import_price(self) -> float:
         """Buy price during an Octoplus free-import window.
@@ -895,6 +909,88 @@ class BatterySystemManager:
                     e,
                 )
 
+    @property
+    def supported_force_modes(self) -> frozenset[str]:
+        """Force modes the configured inverter platform can execute (none
+        without one)."""
+        if self._inverter_controller is None:
+            return frozenset()
+        return self._inverter_controller.SUPPORTED_FORCE_MODES
+
+    @property
+    def schedule_write_pending(self) -> bool:
+        """Whether the last TOU / period-list write failed and waits for the
+        next cycle -- the inverter still holds the schedule before it."""
+        return self._hardware_write_pending
+
+    @property
+    def force_mode(self) -> str | None:
+        """The active force mode, or None while the plan is followed."""
+        return self._force_mode
+
+    def set_force_mode(self, mode: str | None) -> None:
+        """Hold the inverter in ``mode`` until cleared with None, overriding the plan.
+
+        The optimizer keeps planning; only what is commanded follows the
+        override. The period write reads the mode at each reconcile, so a
+        caller that wants it on the inverter now reconciles the current period
+        (`ApplyTrigger.FORCE_MODE`); the TOU / period-list sync follows at the
+        next schedule update.
+
+        Raises:
+            SystemConfigurationError: ``mode`` is not one the configured
+                inverter platform supports.
+        """
+        if mode is not None and mode not in self.supported_force_modes:
+            raise SystemConfigurationError(
+                message=(
+                    f"Force mode '{mode}' is not supported on inverter platform "
+                    f"'{self.inverter_platform}'; supported: "
+                    f"{sorted(self.supported_force_modes)}"
+                )
+            )
+        if mode == self._force_mode:
+            return
+        if mode is None:
+            logger.warning(
+                "FORCE MODE CLEARED (was %s): returning to the optimizer's plan",
+                self._force_mode,
+            )
+        else:
+            logger.warning(
+                "FORCE MODE SET: %s -- overriding the optimizer's plan until cleared",
+                mode,
+            )
+        self._force_mode = mode
+
+    def _drop_unsupported_force_mode(self) -> None:
+        """Clear a force mode the current inverter platform cannot execute.
+
+        Reached when the platform changes under an active override. The mode
+        is dropped rather than kept, because commanding it would no longer
+        mean what the user asked for, and the drop is recorded so the
+        dashboard says so instead of the override silently vanishing.
+        """
+        if self._force_mode is None or self._force_mode in self.supported_force_modes:
+            return
+        dropped = self._force_mode
+        self._force_mode = None
+        self._runtime_failure_tracker.record_failure(
+            category="force_mode",
+            operation=f"Force mode {dropped} cleared",
+            error=SystemConfigurationError(
+                message=(
+                    f"Force mode '{dropped}' is not supported on inverter "
+                    f"platform '{self.inverter_platform}'"
+                )
+            ),
+        )
+        logger.error(
+            "FORCE MODE CLEARED: %s is not supported on inverter platform '%s'",
+            dropped,
+            self.inverter_platform,
+        )
+
     def reinitialize_historical_data(self) -> None:
         """Re-run the historical recorder backfill.
 
@@ -911,7 +1007,17 @@ class BatterySystemManager:
     def update_battery_schedule(
         self, current_period: int, prepare_next_day: bool = False
     ) -> bool:
-        """Main schedule update method for quarterly resolution."""
+        """Main schedule update method for quarterly resolution.
+
+        One update runs at a time; a call made while another is running waits
+        for it, so the later call's view of the settings is what is commanded.
+        """
+        with self._schedule_update_lock:
+            return self._update_battery_schedule(current_period, prepare_next_day)
+
+    def _update_battery_schedule(
+        self, current_period: int, prepare_next_day: bool
+    ) -> bool:
         if not self.is_configured:
             logger.warning(
                 "update_battery_schedule called on unconfigured system — skipping"
@@ -939,6 +1045,8 @@ class BatterySystemManager:
             )
 
         is_first_run = self._current_schedule is None
+        # Read once: an API call may change the mode while this cycle runs.
+        force_mode = self._force_mode
 
         try:
             # Handle special cases (midnight, next day prep)
@@ -1006,6 +1114,25 @@ class BatterySystemManager:
                 logger.error("Failed to create updated schedule")
                 return False
 
+            if force_mode is not None:
+                forced_from = 0 if prepare_next_day else current_period
+                temp_schedule = apply_force_mode(
+                    temp_schedule,
+                    force_mode,
+                    forced_from,
+                    self.battery_settings,
+                    self.home_settings,
+                    self.platform_capabilities,
+                    home_consumption=optimization_data["full_consumption"],
+                    solar_production=optimization_data["full_solar"],
+                )
+                logger.warning(
+                    "FORCE MODE ACTIVE: %s from period %d -- the inverter follows "
+                    "the override, not the optimizer's plan",
+                    force_mode,
+                    forced_from,
+                )
+
             # Determine if we should apply the new schedule
             should_apply, reason = self._should_apply_schedule(
                 is_first_run,
@@ -1069,12 +1196,14 @@ class BatterySystemManager:
 
             # Apply current period settings
             if not prepare_next_day:
-                self._apply_period_schedule(current_period)
+                period_applied = self._apply_period_schedule(current_period)
                 logger.info(
                     "Applied period settings for period %d (%s)",
                     current_period,
                     format_period(current_period),
                 )
+                if period_applied:
+                    self._dismiss_superseded_rebuild_failure()
 
             # Log the applied schedule tables and the DP results table only
             # when the schedule actually changed. On quiet keep cycles both
@@ -1319,7 +1448,7 @@ class BatterySystemManager:
 
                         # Store period data with both planned and observed intents
                         # Get DP-planned intent (authoritative) if available
-                        planned_intent = self._get_planned_intent_for_period(period)
+                        planned_intent = self._commanded_intent_for_period(period)
                         # Infer observed intent from actual flows
                         battery_power = period_energy_data.battery_net_change
                         observed = infer_intent_from_flows(
@@ -2623,7 +2752,7 @@ class BatterySystemManager:
 
                 # Store using period-based API with both planned and observed intents
                 # Get DP-planned intent (authoritative) if available
-                planned_intent = self._get_planned_intent_for_period(prev_period)
+                planned_intent = self._commanded_intent_for_period(prev_period)
                 # Infer observed intent from actual flows
                 battery_power = energy_data.battery_net_change
                 observed = infer_intent_from_flows(battery_power, energy_data)
@@ -2947,6 +3076,21 @@ class BatterySystemManager:
             if day == today:
                 continue  # Handled above, from the in-memory list.
             self.daily_view_store.update_day(day, award_octopoints)
+
+    def _commanded_intent_for_period(self, period: int) -> str | None:
+        """The strategic intent the inverter was commanded for a period.
+
+        A period that started under a force mode ran the forced intent, so
+        that is what history records -- and what the GRID_CHARGING cost-basis
+        split keys on, as "what actually commanded the inverter's topology".
+        Every other period ran the plan's intent.
+        """
+        forced = self.schedule_store.get_forced_intent(
+            time_utils.period_index_to_timestamp(period)
+        )
+        if forced is not None:
+            return forced
+        return self._get_planned_intent_for_period(period)
 
     def _get_planned_intent_for_period(self, period: int) -> str | None:
         """Get the DP-planned strategic intent for a period.
@@ -4000,18 +4144,19 @@ class BatterySystemManager:
                 e,
             )
 
-    def _apply_period_schedule(self, period: int) -> None:
+    def _apply_period_schedule(self, period: int) -> bool:
         """The quarterly cycle's write of one of today's periods.
 
         `period` is the current period, computed from the clock by the cycle
         that calls this; the write itself goes through the one reconcile entry
         point (`docs/agents/architecture.md` → Hardware Control, #952).
         """
-        self._reconcile(
+        applied = self._reconcile(
             time_utils.period_index_to_timestamp(period), ApplyTrigger.QUARTERLY
         )
         # Apply charging power rate (BSM-level concern: uses power monitor)
         self.adjust_charging_power()
+        return applied
 
     def reconcile_current_period(self, trigger: ApplyTrigger) -> bool:
         """Reconcile the period the clock is in now -- what retries and the
@@ -4072,8 +4217,13 @@ class BatterySystemManager:
                 )
             return False
 
-        if trigger is ApplyTrigger.QUARTERLY:
-            self._apply_export_curtailment(period, period_data)
+        # Read once: an API call may set or clear the mode during this
+        # reconcile, and curtailment, the target and history must agree.
+        forced = self._forced_command(period_data)
+        if trigger in (ApplyTrigger.QUARTERLY, ApplyTrigger.FORCE_MODE):
+            self._apply_export_curtailment(
+                period, period_data, forced=forced is not None
+            )
 
         # Each live input is read exactly once per reconcile.
         live = LiveInputs(
@@ -4087,6 +4237,7 @@ class BatterySystemManager:
             live,
             self._inverter_controller,
             self.platform_capabilities.discharge_rate_is_load_following,
+            forced,
         )
 
         # A tick with nothing new to say writes nothing: an unchanged target
@@ -4095,6 +4246,14 @@ class BatterySystemManager:
         if trigger is ApplyTrigger.MINUTE_TICK and target == self._last_attempted:
             return True
         self._last_attempted = target
+        if target.forced:
+            logger.warning(
+                "Period %d (%s): FORCE MODE %s (planned: %s)",
+                period,
+                pt,
+                target.intent,
+                period_data.decision.strategic_intent,
+            )
 
         logger.info(
             "Period %d (%s) [%s]: Intent=%s, Action=%.2f kW, DischargeRate=%d%%%s",
@@ -4112,6 +4271,12 @@ class BatterySystemManager:
         )
         if success:
             self._last_applied = target
+            # History records what commanded the inverter, so only a write
+            # that landed. An unforced one clears the entry: cleared
+            # mid-period, the plan now commands the period.
+            self.schedule_store.set_forced_intent(
+                period_start, target.intent if target.forced else None
+            )
             # Ends this period's retries, or an earlier period's whose jobs
             # never ran (a misfire): a successful period clears the banner, so
             # an old failure must not surface later when another one fails.
@@ -4122,7 +4287,44 @@ class BatterySystemManager:
         self._on_apply_failure(target, trigger, error_msg)
         return False
 
-    def _apply_export_curtailment(self, period: int, period_data: PeriodData) -> None:
+    def _forced_command(self, period_data: PeriodData) -> tuple[str, float] | None:
+        """The active force mode's ``(intent, battery_action_kw)`` for this
+        period, or None while the plan is followed (#879).
+
+        The power is the force mode's own rule
+        (`force_mode.forced_period_action_kwh`: full power within the fuse)
+        applied to this period's forecast load and solar, so the forced
+        command is derived from the time-keyed plan row, like the planned
+        one (#952).
+        """
+        mode = self._force_mode
+        if mode is None:
+            return None
+        action_kwh = forced_period_action_kwh(
+            mode,
+            self.battery_settings,
+            self.home_settings,
+            self.platform_capabilities,
+            home_kwh=period_data.energy.home_consumption,
+            solar_kwh=period_data.energy.solar_production,
+            dt=time_utils.PERIOD_HOURS,
+        )
+        return mode, action_kwh / time_utils.PERIOD_HOURS
+
+    def _dismiss_superseded_rebuild_failure(self) -> None:
+        """Clear a failed force-mode rebuild once a later schedule update has
+        put both the schedule and the current period on the inverter: the
+        banner says the inverter kept the old schedule. A period write alone
+        (a minute tick, a retry) does not make that untrue on a TOU or
+        period-list platform, whose schedule write it does not redo."""
+        if not self._hardware_write_pending:
+            self._runtime_failure_tracker.dismiss_by_category(
+                FORCE_MODE_REBUILD_FAILURE
+            )
+
+    def _apply_export_curtailment(
+        self, period: int, period_data: PeriodData, forced: bool
+    ) -> None:
         """PV export-limit curtailment (issue #269): opt-in, platform-agnostic.
 
         Curtail whenever this period is exporting at a sell price below the
@@ -4139,16 +4341,28 @@ class BatterySystemManager:
 
         A write failure here (e.g. an unconfigured entity) must not take down
         the rest of this period's hardware apply.
+
+        Under a force mode the verdict is skipped: it comes from the unforced
+        plan's export, which says nothing about the forced command, and
+        curtailing would cap a forced BATTERY_EXPORT. Only a curtailment left
+        on from before the override is released.
         """
         if not self.battery_settings.export_curtailment_enabled:
             return
-        if not (period_data.energy.grid_exported > 0 or self._export_limit_curtailed):
-            return
+        if forced:
+            if not self._export_limit_curtailed:
+                return
+            should_curtail = False
+        else:
+            if not (
+                period_data.energy.grid_exported > 0 or self._export_limit_curtailed
+            ):
+                return
+            should_curtail = self.battery_settings.should_curtail_export(
+                period_data.energy.grid_exported,
+                period_data.economic.sell_price,
+            )
         assert self._inverter_controller is not None
-        should_curtail = self.battery_settings.should_curtail_export(
-            period_data.energy.grid_exported,
-            period_data.economic.sell_price,
-        )
         try:
             self._inverter_controller.apply_export_limit(
                 self.controller, should_curtail
@@ -4813,16 +5027,31 @@ class BatterySystemManager:
         process's first schedule build — and therefore its first hardware
         write — before those guards are seeded, forcing unconditional VPP
         register writes on every restart (#399).
+
+        The retry is skipped while a schedule update is running: that update
+        is already the build being retried.
         """
         health_results = self._run_health_check()
         if not self._critical_sensor_failures and self._current_schedule is None:
-            logger.info(
-                "No schedule exists yet and all required sensors are "
-                "healthy — retrying the initial schedule build"
-            )
-            now = time_utils.now()
-            current_period = time_utils.timestamp_to_period_index(now)
-            self.update_battery_schedule(current_period=current_period)
+            # An update already running is that build. Waiting for it would
+            # block the caller -- API handlers on the event loop -- for a whole
+            # optimization, and then build the schedule a second time.
+            if not self._schedule_update_lock.acquire(blocking=False):
+                logger.info(
+                    "No schedule exists yet, but a schedule update is already "
+                    "building one — not retrying it"
+                )
+                return health_results
+            try:
+                logger.info(
+                    "No schedule exists yet and all required sensors are "
+                    "healthy — retrying the initial schedule build"
+                )
+                now = time_utils.now()
+                current_period = time_utils.timestamp_to_period_index(now)
+                self._update_battery_schedule(current_period, prepare_next_day=False)
+            finally:
+                self._schedule_update_lock.release()
         return health_results
 
     def has_critical_sensor_failures(self) -> bool:
@@ -5031,7 +5260,11 @@ class BatterySystemManager:
                 # The reconcile reports the missing plan; nothing to adjust to.
                 logger.warning("Charging power not adjusted: no plan for this period")
                 return
-            rates = planned_rates(period_data, self._inverter_controller)
+            rates = commanded_rates(
+                period_data,
+                self._forced_command(period_data),
+                self._inverter_controller,
+            )
             charge_rate = rates.charge_rate
 
             if self._power_monitor:

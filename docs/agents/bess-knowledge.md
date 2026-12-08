@@ -856,6 +856,32 @@ doesn't match the schedule:
   `Observed` behavior shows no discharge despite `Intent: BATTERY_EXPORT` or
   `LOAD_SUPPORT`, check for an active discharge-inhibit sensor before
   suspecting the DP or the intent-to-hardware mapping.
+- **Force mode** (user override, `core/bess/force_mode.py`): an input to the
+  period reconcile (#952 spec §6.7). `_forced_command` reads the mode once per
+  reconcile and supplies the forced intent and power to
+  `derive_period_target`, which skips the plan-derived gates (intra-period
+  ceiling lift, IDLE hold release) for it; `_apply_export_curtailment` skips
+  the plan's curtail verdict and only releases a curtailment left on. The
+  inhibit still applies, and `adjust_charging_power` follows the forced rates
+  too. The forced power is full power held under the DP's fuse caps
+  (`period_import_caps_kwh` / `period_export_caps_kwh`, fuse only: no
+  peak-shaving or Power Down session caps) against the period's own forecast
+  load and solar from its plan row, floored to the command lattice
+  (`forced_period_action_kwh`). A set or clear reconciles the current period
+  at once (`ApplyTrigger.FORCE_MODE`, from the API), then replans; a retry
+  re-derives the period, so it never replays a cleared mode. The TOU /
+  period-list sync still runs from a substituted schedule (`apply_force_mode`,
+  called in `update_battery_schedule` right after `_create_updated_schedule`).
+  Each reconcile records the commanded intent
+  (`ScheduleStore.set_forced_intent`, persisted in
+  `bess_strategic_intents.json`), so history after a restart still records
+  forced periods (`_commanded_intent_for_period`). The optimizer still plans,
+  and `schedule_store`/the daily view keep the *unforced* plan, so a bundle's
+  plan and the hardware disagree by design. A bundle header says **Force
+  Mode** when one was active at export. Check for `FORCE MODE ACTIVE` and
+  `FORCE MODE <intent> (planned: ...)` in the log before diagnosing a
+  plan/actual mismatch. Per-platform support:
+  `InverterController.SUPPORTED_FORCE_MODES`.
 - **Temperature derating**: charge power can be capped below the configured
   max on cold days via a weather-forecast-driven derating curve
   (`core/bess/battery_system_manager.py:1917-1966`,

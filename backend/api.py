@@ -345,22 +345,29 @@ def _rebuild_schedule_in_background(
 def _apply_force_mode_change_in_background(bess_controller: Any) -> None:
     """Put a force-mode set or clear on the inverter off the request thread.
 
-    The current period is reconciled first, so the change takes effect at once
-    and does not wait on -- or depend on -- an optimization (#952 spec §6.7).
-    The rebuild after it carries the change into the TOU / period-list sync,
-    and runs even if the reconcile raised.
+    The current period is reconciled first, with its charge rate, so the
+    change takes effect at once and does not wait on -- or depend on -- an
+    optimization (#952 spec §6.7). The rebuild after it carries the change
+    into the TOU / period-list sync, and runs even if the reconcile raised.
     """
 
     def _apply() -> None:
         try:
             bess_controller.system.reconcile_current_period(ApplyTrigger.FORCE_MODE)
-        finally:
-            _rebuild_schedule(
-                bess_controller,
-                "force mode change",
-                refresh_prices=False,
-                report_failure_as=FORCE_MODE_REBUILD_FAILURE,
+            bess_controller.system.adjust_charging_power()
+        except Exception as e:
+            logger.error("Could not apply force mode change to the inverter: {}", e)
+            bess_controller.ha_controller.failure_tracker.record_failure(
+                category=FORCE_MODE_REBUILD_FAILURE,
+                operation="Apply force mode change to the inverter",
+                error=e,
             )
+        _rebuild_schedule(
+            bess_controller,
+            "force mode change",
+            refresh_prices=False,
+            report_failure_as=FORCE_MODE_REBUILD_FAILURE,
+        )
 
     threading.Thread(target=_apply, daemon=True).start()
 
@@ -382,10 +389,14 @@ def _rebuild_schedule(
     except Exception as e:
         error: Exception = e
     else:
-        if applied:
+        if applied and not bess_controller.system.schedule_write_pending:
             logger.info("Schedule rebuilt after {}", reason)
             return
-        error = RuntimeError("the schedule update did not complete")
+        error = RuntimeError(
+            "the inverter schedule write failed and is retried next cycle"
+            if applied
+            else "the schedule update did not complete"
+        )
     if report_failure_as is None:
         logger.warning("Could not rebuild schedule after {}: {}", reason, error)
         return

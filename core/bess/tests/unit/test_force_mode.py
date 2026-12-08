@@ -479,6 +479,24 @@ class TestWritePathFollowsTheOverride:
 
         assert bsm._commanded_intent_for_period(PERIOD) == "GRID_CHARGING"
 
+    def test_a_forced_write_that_failed_is_not_recorded_as_commanded(
+        self,
+    ) -> None:
+        """History and the GRID_CHARGING cost-basis split must follow what the
+        inverter ran: a forced command that never landed is not it."""
+        bsm, controller = _make_bsm()
+        _command_plan(bsm, "IDLE")
+        bsm.set_force_mode("BATTERY_EXPORT")
+        _store_plan_period(bsm, "IDLE", discharge_allowed=False)
+
+        def unreachable(rate: int) -> None:
+            raise ConnectionError("inverter unreachable")
+
+        controller.set_discharging_power_rate = unreachable  # type: ignore[method-assign]
+        bsm._apply_period_schedule(PERIOD)
+
+        assert bsm._commanded_intent_for_period(PERIOD) == "IDLE"
+
     def test_history_keeps_the_forced_intent_across_a_restart(
         self, tmp_path: Path
     ) -> None:

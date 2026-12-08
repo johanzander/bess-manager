@@ -918,6 +918,12 @@ class BatterySystemManager:
         return self._inverter_controller.SUPPORTED_FORCE_MODES
 
     @property
+    def schedule_write_pending(self) -> bool:
+        """Whether the last TOU / period-list write failed and waits for the
+        next cycle -- the inverter still holds the schedule before it."""
+        return self._hardware_write_pending
+
+    @property
     def force_mode(self) -> str | None:
         """The active force mode, or None while the plan is followed."""
         return self._force_mode
@@ -1190,12 +1196,14 @@ class BatterySystemManager:
 
             # Apply current period settings
             if not prepare_next_day:
-                self._apply_period_schedule(current_period)
+                period_applied = self._apply_period_schedule(current_period)
                 logger.info(
                     "Applied period settings for period %d (%s)",
                     current_period,
                     format_period(current_period),
                 )
+                if period_applied:
+                    self._dismiss_superseded_rebuild_failure()
 
             # Log the applied schedule tables and the DP results table only
             # when the schedule actually changed. On quiet keep cycles both
@@ -4136,18 +4144,19 @@ class BatterySystemManager:
                 e,
             )
 
-    def _apply_period_schedule(self, period: int) -> None:
+    def _apply_period_schedule(self, period: int) -> bool:
         """The quarterly cycle's write of one of today's periods.
 
         `period` is the current period, computed from the clock by the cycle
         that calls this; the write itself goes through the one reconcile entry
         point (`docs/agents/architecture.md` → Hardware Control, #952).
         """
-        self._reconcile(
+        applied = self._reconcile(
             time_utils.period_index_to_timestamp(period), ApplyTrigger.QUARTERLY
         )
         # Apply charging power rate (BSM-level concern: uses power monitor)
         self.adjust_charging_power()
+        return applied
 
     def reconcile_current_period(self, trigger: ApplyTrigger) -> bool:
         """Reconcile the period the clock is in now -- what retries and the
@@ -4237,11 +4246,6 @@ class BatterySystemManager:
         if trigger is ApplyTrigger.MINUTE_TICK and target == self._last_attempted:
             return True
         self._last_attempted = target
-        # History records what commanded the inverter. An unforced write
-        # clears the entry: cleared mid-period, the plan now commands it.
-        self.schedule_store.set_forced_intent(
-            period_start, target.intent if target.forced else None
-        )
         if target.forced:
             logger.warning(
                 "Period %d (%s): FORCE MODE %s (planned: %s)",
@@ -4267,12 +4271,17 @@ class BatterySystemManager:
         )
         if success:
             self._last_applied = target
+            # History records what commanded the inverter, so only a write
+            # that landed. An unforced one clears the entry: cleared
+            # mid-period, the plan now commands the period.
+            self.schedule_store.set_forced_intent(
+                period_start, target.intent if target.forced else None
+            )
             # Ends this period's retries, or an earlier period's whose jobs
             # never ran (a misfire): a successful period clears the banner, so
             # an old failure must not surface later when another one fails.
             self._end_pending_failure(report=False)
             self._runtime_failure_tracker.dismiss_by_category("period_apply")
-            self._dismiss_superseded_rebuild_failure()
             return True
 
         self._on_apply_failure(target, trigger, error_msg)
@@ -4303,9 +4312,11 @@ class BatterySystemManager:
         return mode, action_kwh / time_utils.PERIOD_HOURS
 
     def _dismiss_superseded_rebuild_failure(self) -> None:
-        """Clear a failed force-mode rebuild once the current command is on the
-        inverter: the banner says the inverter kept the old command, which a
-        successful period write with no schedule write pending makes untrue."""
+        """Clear a failed force-mode rebuild once a later schedule update has
+        put both the schedule and the current period on the inverter: the
+        banner says the inverter kept the old schedule. A period write alone
+        (a minute tick, a retry) does not make that untrue on a TOU or
+        period-list platform, whose schedule write it does not redo."""
         if not self._hardware_write_pending:
             self._runtime_failure_tracker.dismiss_by_category(
                 FORCE_MODE_REBUILD_FAILURE

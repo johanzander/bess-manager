@@ -10,7 +10,9 @@ from typing import Any
 
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.force_mode import FORCE_MODE_REBUILD_FAILURE
+from core.bess.period_target import ApplyTrigger
 from core.bess.tests.conftest import MockHomeAssistantController
+from core.bess.tests.helpers import at_period
 
 CURRENT_PERIOD = 32  # 08:00
 
@@ -195,6 +197,24 @@ def test_a_failed_period_write_keeps_a_force_mode_rebuild_failure(
     mock_controller.set_discharging_power_rate = unreachable  # type: ignore[method-assign]
     assert system.update_battery_schedule(current_period=CURRENT_PERIOD)
 
+    assert _rebuild_failure_shown(system)
+
+
+def test_a_minute_tick_write_keeps_a_force_mode_rebuild_failure(
+    quarterly_battery_system: BatterySystemManager,
+    mock_controller: MockHomeAssistantController,
+) -> None:
+    """A tick rewrites only the period; on a TOU platform the segments a
+    failed rebuild left behind are still the old ones."""
+    system = quarterly_battery_system
+    with at_period(CURRENT_PERIOD):
+        assert system.update_battery_schedule(current_period=CURRENT_PERIOD)
+        _record_rebuild_failure(system)
+        mock_controller.get_discharge_inhibit_active = lambda: True  # type: ignore[method-assign]
+
+        system.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+
+    assert mock_controller.calls["discharge_rate"][-1] == 0
     assert _rebuild_failure_shown(system)
 
 

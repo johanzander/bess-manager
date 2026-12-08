@@ -43,7 +43,11 @@ class _FakeSystem:
         # Each call is logged in order, so a test can see which came first.
         self.steps: list[str] = []
         self.reconcile_current_period = MagicMock(side_effect=self._reconcile)
+        self.adjust_charging_power = MagicMock(
+            side_effect=lambda: self.steps.append("adjust")
+        )
         self.update_battery_schedule = MagicMock(side_effect=self._replan)
+        self.schedule_write_pending = False
 
     def _reconcile(self, trigger: object) -> bool:
         self.steps.append(f"reconcile:{trigger}")
@@ -184,19 +188,24 @@ class TestChangeReachesTheInverterFirst:
         assert controller.system.replanned.wait(5)
         assert controller.system.steps == [
             f"reconcile:{ApplyTrigger.FORCE_MODE}",
+            "adjust",
             "replan",
         ]
 
-    def test_the_replan_runs_even_if_the_reconcile_raises(
+    def test_a_reconcile_that_raises_is_reported_and_the_replan_still_runs(
         self, controller: MagicMock
     ) -> None:
         controller.system.reconcile_current_period.side_effect = ConnectionError(
             "inverter unreachable"
         )
+        tracker = controller.ha_controller.failure_tracker
 
         _client.put("/api/force-mode", json={"mode": "IDLE"})
 
         assert controller.system.replanned.wait(5)
+        assert tracker.record_failure.call_args.kwargs["category"] == (
+            FORCE_MODE_REBUILD_FAILURE
+        )
 
 
 class TestDeleteForceMode:
@@ -250,15 +259,20 @@ class TestReplanFailure:
 
     @pytest.mark.parametrize(
         "replan",
-        [_raise_unreachable, lambda **_kwargs: False],
-        ids=["raises", "does-not-complete"],
+        [_raise_unreachable, lambda **_kwargs: False, "schedule-write-pending"],
+        ids=["raises", "does-not-complete", "schedule-write-pending"],
     )
     def test_a_failed_replan_after_a_clear_reaches_the_dashboard(
         self, controller: MagicMock, replan: object
     ) -> None:
         controller.system.force_mode = "IDLE"
         controller.store["force_mode"] = {"mode": "IDLE", "activated_at": "t"}
-        controller.system.update_battery_schedule.side_effect = replan
+        if replan == "schedule-write-pending":
+            # The update completes, but its TOU / period-list write failed and
+            # waits for the next cycle: the inverter keeps the old schedule.
+            controller.system.schedule_write_pending = True
+        else:
+            controller.system.update_battery_schedule.side_effect = replan
         reported = threading.Event()
         tracker = controller.ha_controller.failure_tracker
         tracker.record_failure.side_effect = lambda **_kwargs: reported.set()

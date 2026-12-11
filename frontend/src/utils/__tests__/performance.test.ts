@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PerformanceResult } from '../../types';
-import { dailyStrategy, hourlyStrategyRows, weeklyFlowRows } from '../performance';
+import { coverageRuns, dailyStrategy, hourlyStrategyRows, weeklyFlowRows } from '../performance';
 
 describe('weekly chart energy destinations', () => {
   it('exports below zero without changing raw energy or counting grid charging as home supply', () => {
@@ -115,5 +115,43 @@ describe('hindsight strategy summary', () => {
     expect(rows[16].optimalKwh).toBe(-1);
     // Hindsight imported 2 kWh more in each charging quarter.
     expect(rows[0].costDifference).toBeCloseTo(-(2 * 0.05 + 2 * 0.07));
+  });
+});
+
+describe('coverage strip', () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 8, 9, 0, minute)).toISOString();
+  const excluded = (minute: number, reason: string) => ({
+    date: '2026-09-09',
+    period: minute / 15,
+    timestamp: at(minute),
+    reason,
+  });
+
+  it('counts each time slot once, with one primary reason', () => {
+    const data = {
+      periods: [{ timestamp: at(0) }, { timestamp: at(60) }],
+      coverage: {
+        excludedIntervals: [
+          // One slot stored three times is one invalid quarter.
+          excluded(15, 'duplicate quarter records'),
+          excluded(15, 'duplicate quarter records'),
+          excluded(15, 'duplicate quarter records'),
+          // Invalid prices while below the reserve: invalid, not also backup.
+          excluded(30, 'battery below the configured reserve (backup use)'),
+          excluded(30, 'invalid energy or prices'),
+          excluded(45, 'battery below the configured reserve (backup use)'),
+          // An observed quarter is never also counted as excluded.
+          excluded(60, 'duplicate quarter records'),
+          excluded(75, 'missing'),
+        ],
+      },
+    } as unknown as PerformanceResult;
+    expect(coverageRuns(data)).toEqual([
+      { status: 'observed', start: at(0), quarters: 1 },
+      { status: 'invalid', start: at(15), quarters: 2 },
+      { status: 'backup', start: at(45), quarters: 1 },
+      { status: 'observed', start: at(60), quarters: 1 },
+      { status: 'unknown', start: at(75), quarters: 1 },
+    ]);
   });
 });

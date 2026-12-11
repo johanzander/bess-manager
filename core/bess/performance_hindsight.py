@@ -335,6 +335,13 @@ def _period_issues(
 PERIOD_BOUNDS = {"week": _week_bounds, "month": _month_bounds}
 
 
+def opening_row_marker(store: DailyViewStore, day: date) -> str:
+    """Identify the stored opening rows of a day, the only part of the day
+    after a period that its analysis reads (see the terminal boundary)."""
+    view = store.load_day(day)
+    return repr([p for p in view.periods if p.period == 0] if view else None)
+
+
 def period_days(anchor: date, period: PeriodKind) -> list[date]:
     """Every local day of the week or month containing the anchor."""
     start, end = PERIOD_BOUNDS[period](anchor)
@@ -817,8 +824,9 @@ def _collect_observations(
             group = by_index.get(index, [])
             reason = "missing"
             if len(group) != 1:
+                # One quarter, however many records it was stored as.
                 found.missing_periods += not group
-                found.invalid_records += len(group)
+                found.invalid_records += bool(group)
                 if group:
                     found.issues.add("Duplicate historical quarter indices.")
                     reason = "duplicate quarter records"
@@ -846,7 +854,8 @@ def _collect_observations(
                     soc_ok = _soc_available(p, battery.min_soe_kwh)
                     found.energy_available += energy_ok
                     found.soc_dropouts += energy_ok and not soc_ok
-                    found.invalid_records += not (energy_ok and prices_ok)
+                    # Each excluded quarter has one reason, counted once: an
+                    # invalid record is not also classified as backup use.
                     # Below the configured reserve the battery was serving
                     # backup (an outage) or a lower inverter cutoff. Hindsight
                     # may never use that energy, so such quarters are left out
@@ -854,18 +863,20 @@ def _collect_observations(
                     # Only energy actually delivered from inside the reserve
                     # is backup use; idle readings a few percent under it are
                     # standby drift and whole-percent rounding.
-                    below_reserve = (
+                    if not (energy_ok and prices_ok):
+                        found.invalid_records += 1
+                        reason = "invalid energy or prices"
+                    elif (
                         soc_ok
                         and p.energy.battery_discharged > BACKUP_DISCHARGE_KWH
                         and p.energy.battery_soe_end
                         < battery.min_soe_kwh
                         - battery.total_capacity * SOC_REPORTING_STEP
                         - 1e-6
-                    )
-                    found.below_reserve_periods += below_reserve
-                    if below_reserve:
+                    ):
+                        found.below_reserve_periods += 1
                         reason = "battery below the configured reserve (backup use)"
-                    elif energy_ok and prices_ok:
+                    else:
                         if p.timestamp is None or p.timestamp.tzinfo is None:
                             found.warnings.add(
                                 "Some collection timestamps are unverified; day/quarter indices supply the historical boundaries."
@@ -877,8 +888,6 @@ def _collect_observations(
                             found.timezone_mismatches += 1
                         found.periods.append(replace(p, timestamp=start))
                         continue
-                    else:
-                        reason = "invalid energy or prices"
             found.excluded.append(
                 ExcludedInterval(
                     date=day.isoformat(),
@@ -1069,12 +1078,17 @@ def analyze_period(
         0 < battery.efficiency_charge <= 1 and 0 < battery.efficiency_discharge <= 1
     ):
         return withheld("Invalid battery efficiency in the battery model.")
-    if battery.inverter_max_ac_power_kw > 0 or any(
-        p.energy.clipped_solar > 0 for p in periods
-    ):
+    # A configured AC cap alone is no reason to withhold: the hindsight DP
+    # models it. Only quarters that recorded clipped or curtailed solar lack
+    # the PV that was available, which delivered PV cannot reconstruct.
+    clipped = sum(p.energy.clipped_solar > 0 for p in periods)
+    if clipped:
         return withheld(
-            "Available solar under clipping/curtailment cannot be reconstructed from delivered PV."
+            f"Available solar under clipping/curtailment cannot be reconstructed from delivered PV ({clipped} quarters recorded clipped solar)."
         )
+    # Measured quarters need no forecast haircut on the cap: hindsight may
+    # deliver exactly what the inverter delivered.
+    battery = replace(battery, inverter_ac_power_margin=0.0)
     previous = None
     for p in periods:
         warnings.update(
@@ -1222,7 +1236,15 @@ def analyze_period(
             None,
         )
         if opening is not None:
-            terminal_energy = opening.energy.battery_soe_start
+            # Stored on the configured capacity's scale, like every analyzed
+            # quarter: rescale it by the same calibrated factor, if one was used.
+            terminal_energy = opening.energy.battery_soe_start * (
+                capacity_calibration.factor
+                if capacity_calibration is not None
+                and capacity_calibration.applied
+                and capacity_calibration.factor is not None
+                else 1.0
+            )
             terminal_timestamp = time_utils.period_start(end + timedelta(days=1), 0)
             terminal_evidence = (
                 f"{following.date.isoformat()} actual period 0 opening battery energy"

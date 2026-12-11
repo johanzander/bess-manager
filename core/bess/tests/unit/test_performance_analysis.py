@@ -1,7 +1,7 @@
 """BSM serves performance analyses from one cache keyed by what they read."""
 
 import threading
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +12,7 @@ from core.bess import time_utils
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.daily_view_builder import DailyView
 from core.bess.daily_view_store import DailyViewStore
+from core.bess.models import EnergyData, PeriodData
 from core.bess.performance_hindsight import PerformanceAnalysis
 from core.bess.price_manager import MockSource
 from core.bess.tests.helpers import pinned_datetime_class
@@ -150,3 +151,135 @@ def test_without_a_saved_month_the_previous_month_is_reported(
     manager = _manager(mock_controller, tmp_path)
     result = manager.analyze_performance(None, "month")
     assert result.start_date == "2026-08-01"
+
+
+def test_without_a_date_at_most_the_newest_four_periods_are_tried(
+    tmp_path: Path,
+    mock_controller: Any,
+    counted: list[date],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _pin(monkeypatch, date(2026, 9, 23))
+    manager = _manager(mock_controller, tmp_path)
+    # Six completed weeks, none with a usable observation.
+    weeks = [date(2026, 9, 14) - timedelta(weeks=n) for n in range(6)]
+    for monday in weeks:
+        manager.daily_view_store.save_day(DailyView(monday, [], 0, 0, 0))
+    result = manager.analyze_performance(None, "week")
+    assert counted == weeks[:4]
+    assert result.start_date == weeks[0].isoformat()
+    assert result.comparison is None
+    # A chosen date is not limited to the newest periods.
+    manager.analyze_performance(weeks[5], "week")
+    assert counted[-1] == weeks[5]
+
+
+def test_an_analysis_runs_outside_the_cache_lock_and_once_per_key(
+    tmp_path: Path, mock_controller: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _manager(mock_controller, tmp_path)
+    manager.battery_settings = synthetic_week(manager.daily_view_store).battery
+    real = bsm_module.analyze_period
+    started, release = threading.Event(), threading.Event()
+    calls: list[date] = []
+
+    def slow(
+        store: DailyViewStore, anchor: date, *args: Any, **kwargs: Any
+    ) -> PerformanceAnalysis:
+        calls.append(anchor)
+        if anchor == WEEK:
+            started.set()
+            assert release.wait(10)
+        return real(store, anchor, *args, **kwargs)
+
+    monkeypatch.setattr(bsm_module, "analyze_period", slow)
+    results: list[PerformanceAnalysis] = []
+
+    def request(anchor: date) -> None:
+        results.append(manager.analyze_performance(anchor, "week"))
+
+    first = threading.Thread(target=request, args=(WEEK,))
+    first.start()
+    assert started.wait(10)
+    # The same key waits for the running analysis instead of repeating it.
+    same = threading.Thread(target=request, args=(WEEK,))
+    same.start()
+    # Another period is served while the first is still being computed.
+    other = threading.Thread(target=request, args=(date(2026, 8, 31),))
+    other.start()
+    other.join(10)
+    assert not other.is_alive()
+    assert first.is_alive() and same.is_alive()
+    release.set()
+    first.join(10)
+    same.join(10)
+    assert calls == [WEEK, date(2026, 8, 31)]
+    assert len(results) == 3
+    assert results[1] == results[2]
+    # And the finished analysis is cached for later requests.
+    manager.analyze_performance(WEEK, "week")
+    assert calls == [WEEK, date(2026, 8, 31)]
+
+
+def test_a_failed_analysis_is_not_cached(
+    tmp_path: Path, mock_controller: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _manager(mock_controller, tmp_path)
+    calls: list[date] = []
+
+    def failing(store: DailyViewStore, anchor: date, *_: Any, **__: Any) -> Any:
+        calls.append(anchor)
+        raise RuntimeError("unreadable history")
+
+    monkeypatch.setattr(bsm_module, "analyze_period", failing)
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            manager.analyze_performance(WEEK, "week")
+    assert calls == [WEEK, WEEK]
+    assert not manager._performance_pending
+
+
+def test_only_the_next_days_opening_row_invalidates_a_completed_period(
+    tmp_path: Path,
+    mock_controller: Any,
+    counted: list[date],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _pin(monkeypatch, date(2026, 9, 14))
+    manager = _manager(mock_controller, tmp_path)
+    manager.battery_settings = synthetic_week(
+        manager.daily_view_store, start=WEEK
+    ).battery
+    store = manager.daily_view_store
+    following = WEEK + timedelta(days=7)
+    rows = [
+        PeriodData(
+            index,
+            EnergyData(0, 0.2, 0, 0, 0.2, 0, 0, 0),
+            time_utils.period_start(following, index),
+            "actual",
+        )
+        for index in range(3)
+    ]
+    store.save_day(DailyView(following, rows, 0, 3, 0))
+    manager.analyze_performance(WEEK, "week")
+    # Today's later quarters are recorded: the completed week is unchanged.
+    view = store.load_day(following)
+    assert view is not None
+    view.periods[2].energy.home_consumption += 0.3
+    view.periods.append(
+        PeriodData(
+            3,
+            EnergyData(0, 0.2, 0, 0, 0.2, 0, 0, 0),
+            time_utils.period_start(following, 3),
+            "actual",
+        )
+    )
+    store.save_day(view)
+    manager.analyze_performance(WEEK, "week")
+    assert counted == [WEEK]
+    # The opening row can set the week's closing level, so it does count.
+    view.periods[0].energy.battery_soe_start = 0.5
+    store.save_day(view)
+    manager.analyze_performance(WEEK, "week")
+    assert counted == [WEEK, WEEK]

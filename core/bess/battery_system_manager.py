@@ -8,6 +8,7 @@ import logging
 import os
 import threading
 import traceback
+from concurrent.futures import Future
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any, ClassVar
@@ -74,6 +75,7 @@ from .performance_hindsight import (
     PeriodKind,
     analyze_period,
     available_periods,
+    opening_row_marker,
     period_days,
 )
 from .period_target import (
@@ -356,6 +358,10 @@ class BatterySystemManager:
         # Performance analyses, keyed by everything they read (see
         # analyze_performance). The API calls in from its threadpool.
         self._performance_cache: dict[tuple, PerformanceAnalysis] = {}
+        # Analyses being computed, so a second request for the same key waits
+        # for the first instead of repeating it. Both guarded by the lock,
+        # which is never held while an analysis runs.
+        self._performance_pending: dict[tuple, Future[PerformanceAnalysis]] = {}
         self._performance_cache_lock = threading.Lock()
 
         self._runtime_failure_tracker = RuntimeFailureTracker()
@@ -445,6 +451,8 @@ class BatterySystemManager:
 
     # Performance analyses are CPU-heavy and their inputs rarely change.
     PERFORMANCE_CACHE_SIZE: ClassVar[int] = 32
+    # Completed periods an undated request tries, newest first.
+    PERFORMANCE_UNDATED_CANDIDATES: ClassVar[int] = 4
 
     # Strategies whose forecast is a window of full calendar days ending at
     # today's midnight — the value can't change intraday, so it's cached
@@ -4975,7 +4983,11 @@ class BatterySystemManager:
         candidates = (
             [anchor]
             if anchor is not None
-            else available_periods(self.daily_view_store, period=period)
+            # Undated: only the newest few completed periods, so a long run of
+            # unusable history costs a bounded number of analyses.
+            else available_periods(self.daily_view_store, period=period)[
+                : self.PERFORMANCE_UNDATED_CANDIDATES
+            ]
             # No completed period saved yet: the one before the current week
             # or month, which then reports that it has no observations.
             or [period_days(time_utils.today(), period)[0] - timedelta(days=1)]
@@ -4996,10 +5008,11 @@ class BatterySystemManager:
 
         A period in progress also changes as quarters elapse, so its key
         carries the current quarter; a completed period's key changes only
-        with its day files (and the next day, whose opening SOC closes it).
+        with its day files and the next day's opening row, whose SOC can
+        close it. Concurrent requests for one key compute it once.
         """
         days = period_days(anchor, period)
-        days.append(days[-1] + timedelta(days=1))
+        following = days[-1] + timedelta(days=1)
         now = time_utils.now()
         key = (
             period,
@@ -5007,28 +5020,59 @@ class BatterySystemManager:
             repr(model),
             source,
             self.daily_view_store.fingerprint(days),
+            # Of the following day only its opening row, which can set the
+            # closing level; its later quarters do not affect this period.
+            opening_row_marker(self.daily_view_store, following),
             (
                 (now.date(), time_utils.timestamp_to_period_index(now))
-                if days[-1] > now.date()
+                if following > now.date()
                 else None
             ),
         )
         with self._performance_cache_lock:
             analysis = self._performance_cache.pop(key, None)
-            if analysis is None:
-                if len(self._performance_cache) >= self.PERFORMANCE_CACHE_SIZE:
-                    # Least recently used first: every hit re-inserts its key.
-                    self._performance_cache.pop(next(iter(self._performance_cache)))
-                analysis = analyze_period(
-                    self.daily_view_store,
-                    anchor,
-                    model,
-                    period=period,
-                    battery_history_source=source,
-                )
+            if analysis is not None:
+                # Least recently used first: every hit re-inserts its key.
+                self._performance_cache[key] = analysis
+                return self._with_available_periods(analysis, period)
+            pending = self._performance_pending.get(key)
+            if pending is not None:
+                computing = False
+            else:
+                computing = True
+                pending = self._performance_pending[key] = Future()
+        if not computing:
+            return self._with_available_periods(pending.result(), period)
+        # The analysis runs outside the lock, so other periods stay servable.
+        try:
+            analysis = analyze_period(
+                self.daily_view_store,
+                anchor,
+                model,
+                period=period,
+                battery_history_source=source,
+            )
+        except BaseException as e:
+            with self._performance_cache_lock:
+                del self._performance_pending[key]
+            pending.set_exception(e)
+            raise
+        with self._performance_cache_lock:
+            del self._performance_pending[key]
+            while len(self._performance_cache) >= self.PERFORMANCE_CACHE_SIZE:
+                self._performance_cache.pop(next(iter(self._performance_cache)))
             self._performance_cache[key] = analysis
-        # The periods a user can pick change with every saved day, which the
-        # key of an older period does not see.
+        pending.set_result(analysis)
+        return self._with_available_periods(analysis, period)
+
+    def _with_available_periods(
+        self, analysis: PerformanceAnalysis, period: PeriodKind
+    ) -> PerformanceAnalysis:
+        """The analysis listing the periods a user can pick now.
+
+        They change with every saved day, which the key of an older period
+        does not see.
+        """
         return replace(
             analysis,
             available_periods=[

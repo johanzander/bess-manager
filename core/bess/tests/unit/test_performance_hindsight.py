@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from core.bess import time_utils
+from core.bess import performance_hindsight, time_utils
 from core.bess.daily_view_builder import DailyView
 from core.bess.daily_view_store import DailyViewStore
 from core.bess.execution_model import DEFAULT_CAPABILITIES, PlatformCapabilities
@@ -16,6 +16,7 @@ from core.bess.huawei_controller import HuaweiController
 from core.bess.models import EconomicData, EnergyData, PeriodData
 from core.bess.performance_hindsight import (
     ESTIMATE_LABEL,
+    CapacityCalibration,
     HindsightModel,
     analyze_period,
     calibrate_capacity,
@@ -679,3 +680,180 @@ def test_a_quarter_stored_twice_is_excluded_as_a_duplicate_not_missing(
     assert [
         (e.date, e.period, e.reason) for e in result.coverage.excluded_intervals
     ] == [("2026-09-09", 30, "duplicate quarter records")]
+
+
+def _week_closed_by_the_next_opening(store: DailyViewStore, opening_kwh: float) -> None:
+    """A week with one interior gap, closed by the next day's recorded opening."""
+    view = store.load_day(WEEK + timedelta(days=3))
+    assert view is not None
+    del view.periods[40]
+    store.save_day(view)
+    following = WEEK + timedelta(days=7)
+    energy = EnergyData(0, 0.2, 0, 0, 0.2, 0, opening_kwh, opening_kwh)
+    opening = PeriodData(
+        0,
+        energy,
+        time_utils.period_start(following, 0),
+        "actual",
+        EconomicData.from_energy_data(energy, 0.3, 0.08),
+    )
+    store.save_day(DailyView(following, [opening], 0, 1, 0))
+
+
+def _calibrate_capacity_by(
+    monkeypatch: pytest.MonkeyPatch, factor: float, applied: bool = True
+) -> None:
+    def fixed(
+        periods: list[PeriodData], battery: BatterySettings
+    ) -> CapacityCalibration:
+        return CapacityCalibration(
+            configured_capacity_kwh=battery.total_capacity,
+            charging_runs=3,
+            discharging_runs=3,
+            applied=applied,
+            factor=factor,
+            capacity_kwh=battery.total_capacity * factor if applied else None,
+            reason=None if applied else "fitted capacity factor is implausible",
+        )
+
+    monkeypatch.setattr(performance_hindsight, "calibrate_capacity", fixed)
+
+
+@pytest.mark.slow
+def test_a_calibrated_capacity_also_rescales_the_next_days_opening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The closing level is on the same calibrated scale as every analyzed quarter.
+
+    Unscaled, the recorded 1.9 kWh lies above the calibrated 1.8 kWh battery
+    and the comparison would be withheld.
+    """
+    store = DailyViewStore(tmp_path)
+    model = synthetic_week(store)
+    _week_closed_by_the_next_opening(store, 1.9)
+    _calibrate_capacity_by(monkeypatch, 0.9)
+    result = analyze_period(
+        store,
+        WEEK,
+        model,
+        today=WEEK + timedelta(days=8),
+        battery_history_source="the battery meters",
+    )
+    assert result.battery_model is not None
+    assert result.battery_model.capacity_kwh == pytest.approx(1.8)
+    c = result.comparison
+    assert c is not None
+    assert c.terminal_evidence.endswith("actual period 0 opening battery energy")
+    assert c.terminal_energy_kwh == pytest.approx(1.9 * 0.9)
+    assert 0 <= c.terminal_energy_kwh <= result.battery_model.capacity_kwh
+    assert c.actual.final_soc == pytest.approx(95)
+    # Hindsight has to leave the same calibrated energy, and pays for it.
+    assert c.model_terminal_energy_kwh >= c.terminal_energy_kwh - DP_STEP
+    assert c.model_terminal_energy_kwh <= result.battery_model.capacity_kwh + 1e-6
+    assert c.optimal.charged_kwh >= c.terminal_energy_kwh - DP_STEP
+    for row in result.periods:
+        assert 0 <= row.optimal_energy.battery_soe_end <= 1.8 + 1e-6
+
+
+@pytest.mark.slow
+def test_an_unapplied_calibration_leaves_the_next_days_opening_unscaled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = DailyViewStore(tmp_path)
+    model = synthetic_week(store)
+    _week_closed_by_the_next_opening(store, 1.5)
+    _calibrate_capacity_by(monkeypatch, 1.4, applied=False)
+    result = analyze_period(
+        store,
+        WEEK,
+        model,
+        today=WEEK + timedelta(days=8),
+        battery_history_source="the battery meters",
+    )
+    assert result.battery_model is not None
+    assert result.battery_model.capacity_kwh == model.battery.total_capacity
+    c = result.comparison
+    assert c is not None
+    assert c.terminal_energy_kwh == pytest.approx(1.5)
+    assert c.actual.final_soc == pytest.approx(75)
+
+
+@pytest.mark.slow
+def test_a_configured_ac_cap_without_clipping_is_compared(tmp_path: Path) -> None:
+    """The cap alone does not withhold the estimate; the DP models it."""
+    store = DailyViewStore(tmp_path)
+    settings = BatterySettings(
+        total_capacity=2,
+        min_soc=0,
+        max_soc=100,
+        max_charge_power_kw=1,
+        max_discharge_power_kw=1,
+        efficiency_charge=1,
+        efficiency_discharge=1,
+        cycle_cost_per_kwh=0.02,
+        # Recorded PV peaks at 2.4 kW: at, never over, the cap.
+        inverter_max_ac_power_kw=2.4,
+    )
+    model = synthetic_week(store, settings=settings)
+    result = analyze_period(store, WEEK, model)
+    assert result.status == "estimated"
+    c = result.comparison
+    assert c is not None
+    assert c.missed_savings > 0
+    # Hindsight is never made to lose PV the inverter actually delivered.
+    assert sum(row.optimal_energy.clipped_solar for row in result.periods) == (
+        pytest.approx(0, abs=1e-6)
+    )
+    assert (
+        "Delivered solar is fixed input; unmeasured available PV under clipping or curtailment cannot be reconstructed."
+        in result.warnings
+    )
+
+
+@pytest.mark.slow
+def test_recorded_clipping_withholds_the_estimate(tmp_path: Path) -> None:
+    store = DailyViewStore(tmp_path)
+    model = synthetic_week(store)
+
+    def clip(day_index: int, p: PeriodData) -> None:
+        if day_index == 2 and p.period in (48, 49):
+            p.energy.clipped_solar = 0.1
+            p.energy.grid_exported -= 0.1
+
+    _rewrite_week(store, clip)
+    result = analyze_period(store, WEEK, model)
+    assert result.status == "insufficient_data"
+    assert result.comparison is None
+    assert (
+        "Available solar under clipping/curtailment cannot be reconstructed from delivered PV (2 quarters recorded clipped solar)."
+        in result.issues
+    )
+
+
+def test_a_slot_with_several_bad_records_is_one_excluded_quarter(
+    tmp_path: Path,
+) -> None:
+    """One reason and one count per quarter, however many records it has."""
+    store = DailyViewStore(tmp_path)
+    model = _reserve_week(store)
+    reserve = model.battery.min_soe_kwh
+    day = date(2026, 9, 9)
+    view = store.load_day(day)
+    assert view is not None
+    view.periods.insert(31, view.periods[30])
+    view.periods.insert(31, view.periods[30])
+    # Invalid prices while drawing on the reserve: invalid, not also backup.
+    bad = view.periods[50]
+    bad.economic.buy_price = float("nan")
+    bad.energy.battery_soe_start = reserve / 2
+    bad.energy.battery_soe_end = reserve / 2
+    bad.energy.battery_discharged = 0.1
+    store.save_day(view)
+    result = analyze_period(store, WEEK, model, today=date(2026, 9, 10))
+    coverage = result.coverage
+    assert [(e.period, e.reason) for e in coverage.excluded_intervals] == [
+        (30, "duplicate quarter records"),
+        (48, "invalid energy or prices"),
+    ]
+    assert coverage.invalid_records == 2
+    assert coverage.below_reserve_periods == 0

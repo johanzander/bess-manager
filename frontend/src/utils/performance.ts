@@ -216,24 +216,31 @@ export const bandRuns = (rows: HourlyStrategyRow[]) => {
 
 export type CoverageStatus = 'observed' | 'backup' | 'restart' | 'unknown' | 'invalid';
 
-const coverageStatus = (reason: string): CoverageStatus =>
-  reason.includes('reserve')
-    ? 'backup'
-    : reason.includes('restart')
-      ? 'restart'
-      : reason.includes('invalid')
-        ? 'invalid'
-        : 'unknown';
+// The backend gives each excluded quarter one primary reason; anything not
+// listed here (missing, predicted) is unknown.
+const EXCLUSION_STATUS: Record<string, CoverageStatus> = {
+  'battery below the configured reserve (backup use)': 'backup',
+  'zero-filled restart placeholder, not an observation': 'restart',
+  'invalid energy or prices': 'invalid',
+  'duplicate quarter records': 'invalid',
+};
 
-// Every expected quarter in time order, merged into runs of one status.
+// Every expected quarter in time order, merged into runs of one status. A time
+// slot is one quarter however many records name it, and an observed quarter
+// is never also counted as excluded.
 export const coverageRuns = (data: PerformanceResult) => {
-  const quarters = [
-    ...data.periods.map(p => ({ timestamp: p.timestamp, status: 'observed' as CoverageStatus })),
-    ...data.coverage.excludedIntervals.map(e => ({
-      timestamp: e.timestamp,
-      status: coverageStatus(e.reason),
-    })),
-  ].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+  const bySlot = new Map<number, { timestamp: string; status: CoverageStatus }>();
+  for (const e of data.coverage.excludedIntervals) {
+    const slot = new Date(e.timestamp).getTime();
+    const status = EXCLUSION_STATUS[e.reason] ?? 'unknown';
+    const known = bySlot.get(slot);
+    // Repeated entries for a slot: an invalid record outranks other reasons.
+    if (!known || (status === 'invalid' && known.status !== 'invalid'))
+      bySlot.set(slot, { timestamp: e.timestamp, status });
+  }
+  for (const p of data.periods)
+    bySlot.set(new Date(p.timestamp).getTime(), { timestamp: p.timestamp, status: 'observed' });
+  const quarters = [...bySlot.entries()].sort(([a], [b]) => a - b).map(([, quarter]) => quarter);
   const runs: { status: CoverageStatus; start: string; quarters: number }[] = [];
   for (const quarter of quarters) {
     const last = runs[runs.length - 1];

@@ -55,7 +55,7 @@ serves SolaX, Solis, Growatt, Sofar, etc. via per-brand register/entity names.
 | **SM-TOU-numbered** | Persistent **numbered** TOU slots (start/end/mode) | Growatt MIN (cloud & GEN4 single-segment) |
 | **SM-Period-lists** | Persistent **charge/discharge period lists** (≤N each), power/SOC in the write | Growatt SPH (cloud), Huawei LUNA2000 (local) |
 | **SM-Mode-slots** | Persistent **mode-specific** time slots | Growatt MIX/SPH GEN3 (monitoring-only today) |
-| **SM-Ephemeral** | **No persistent schedule** — push a duration-bounded command that auto-expires | SolaX VPP, Growatt VPP (GEN3+GEN4, experimental) |
+| **SM-Ephemeral** | **No persistent schedule** — push a duration-bounded command that auto-expires | SolaX VPP, Growatt VPP (GEN4; GEN3 experimental) |
 
 ### Common control primitives (the shared vocabulary)
 
@@ -235,9 +235,10 @@ These use **mode-specific time slots** rather than numbered TOU slots:
 load consumption but no `total_yield`. BESS derives
 `lifetime_system_production` from `lifetime_solar_energy`.
 
-### Growatt VPP control mode (GEN3 + GEN4) — *(experimental)*
+### Growatt VPP control mode (GEN3 + GEN4)
 
-*Not yet real-world validated — see
+*In production use on GEN4 (MIN/MID). GEN3 (SPH) is still experimental — not yet
+confirmed on real hardware; see
 [`docs/agents/memory/project_platform_maturity.md`](https://github.com/johanzander/bess-manager/blob/main/docs/agents/memory/project_platform_maturity.md).*
 
 `solax_modbus_growatt_min` (GEN4) and `solax_modbus_growatt_sph` (GEN3) both

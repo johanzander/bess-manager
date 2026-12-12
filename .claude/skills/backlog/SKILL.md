@@ -340,15 +340,17 @@ A pass the gate started was started *because* something is new: act on it.
 
 **Board data is always live** (the digest reads `gh`), but the pass *logic* —
 this script, `backlog-digest.sh`, this skill — runs from the checkout the loop
-started in and is never refreshed mid-loop. Each tick does a read-only
-`git fetch` and prints
+started in and is never refreshed mid-loop. Each tick lists the remote
+branch's commits on the tooling paths through `gh api` — not `git fetch`,
+which the Claude Code sandbox denies — and prints
 
     TOOLING 6 commit(s) behind origin/main -- restart the loop from an updated checkout
 
 when the backlog tooling paths are behind. It never pulls (wrong in a
 worktree; swapping the skill under a live tick is worse than one stale tick) —
-stop the loop and restart it from an up-to-date checkout. `RHYTHM_SKIP_FETCH=1`
-skips just the network call; `RHYTHM_TOOLING_REF` overrides the ref.
+stop the loop and restart it from an up-to-date checkout. When the check cannot
+run it prints `TOOLING freshness unknown -- <reason>` instead: report that as
+unverified, never as fresh. `RHYTHM_TOOLING_REF` overrides the ref.
 
 Why it exists: every follow-up rule in this skill had been written down and
 **none had ever fired.** They each needed a model to notice them and nothing

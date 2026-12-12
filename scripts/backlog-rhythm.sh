@@ -32,6 +32,7 @@ if [ "${1:-}" = "--json" ]; then
 fi
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo="${REPO:-johanzander/bess-manager}"
 
 # Thresholds. NUDGE_DAYS/CLOSE_GRACE_DAYS mirror the skill's board table (warn
 # once at 14 quiet days, close 14 days after the warning went unanswered); they
@@ -67,24 +68,48 @@ ANALYZE_STALE_HOURS="${RHYTHM_ANALYZE_STALE_HOURS:-6}"
 # SKILL.md -- runs from whatever checkout the loop was started in, and that is
 # never refreshed mid-loop. The local `main` checkout is routinely stale, so a
 # long-running `/loop /backlog` can be executing week-old logic without a hint
-# of it. A read-only fetch plus a behind-count against origin/main for the
-# tooling paths makes it visible on every path, the same way `WIP n/3` does --
-# it never pulls (wrong in a worktree, and swapping the skill under a live tick
-# is worse than running one tick stale). `RHYTHM_SKIP_FETCH=1` skips only the
-# network call and compares against whatever origin/main is already local;
-# `RHYTHM_TOOLING_REF` overrides the ref. Skipped entirely under the test seam.
+# of it. Counting the commits on the remote branch that touch the tooling paths
+# and are not in HEAD makes it visible on every path, the same way `WIP n/3`
+# does -- it never pulls (wrong in a worktree, and swapping the skill under a
+# live tick is worse than running one tick stale).
+#
+# The remote side is read through the GitHub API (`gh`), not `git fetch`: the
+# pass already needs `gh` for everything else, while `git fetch` needs git
+# transport to github.com, which the Claude Code sandbox denies -- so a pass
+# run inside a session used to swallow the failed fetch and compare against a
+# stale local origin/main, reporting nothing. A commit counts as behind when it
+# is not an ancestor of HEAD; one HEAD has never seen (not fetched) is not.
+# When the check cannot run it says so (`tooling.error`), never silently passes.
+#
+# `RHYTHM_TOOLING_REF` overrides the ref (`<remote>/<branch>`; the branch is
+# what is read on GitHub). Skipped under the digest test seam unless
+# `RHYTHM_TOOLING_ROOT` names the checkout to compare -- the seam for this check.
 TOOLING_REF="${RHYTHM_TOOLING_REF:-origin/main}"
+TOOLING_PATHS=(scripts/backlog-digest.sh scripts/backlog-rhythm.sh .claude/skills/backlog)
 tooling_behind=null
-if [ -z "${RHYTHM_DIGEST_FILE:-}" ] \
-   && root=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null); then
-    if [ -z "${RHYTHM_SKIP_FETCH:-}" ]; then
-        git -C "$root" fetch --quiet "${TOOLING_REF%%/*}" 2>/dev/null || true
-    fi
-    if git -C "$root" rev-parse --verify --quiet "$TOOLING_REF" >/dev/null 2>&1; then
-        tooling_behind=$(git -C "$root" rev-list --count \
-            "HEAD..$TOOLING_REF" -- \
-            scripts/backlog-digest.sh scripts/backlog-rhythm.sh \
-            .claude/skills/backlog/ 2>/dev/null || echo null)
+tooling_error=""
+tooling_root="${RHYTHM_TOOLING_ROOT:-}"
+if [ -z "$tooling_root" ] && [ -z "${RHYTHM_DIGEST_FILE:-}" ]; then
+    tooling_root=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null) || tooling_root=""
+fi
+if [ -n "$tooling_root" ]; then
+    tooling_shas=""
+    for p in "${TOOLING_PATHS[@]}"; do
+        # The 100 newest per path: anything older is long since in HEAD.
+        if ! shas=$(gh api "repos/$repo/commits?sha=${TOOLING_REF#*/}&path=$p&per_page=100" \
+                --jq '.[].sha' 2>&1); then
+            tooling_error="gh api could not list ${TOOLING_REF#*/} commits for $p (${shas##*gh: })"
+            break
+        fi
+        tooling_shas+="$shas"$'\n'
+    done
+    if [ -z "$tooling_error" ]; then
+        tooling_behind=0
+        while read -r sha; do
+            [ -n "$sha" ] || continue
+            git -C "$tooling_root" merge-base --is-ancestor "$sha" HEAD 2>/dev/null \
+                || tooling_behind=$((tooling_behind + 1))
+        done < <(printf '%s' "$tooling_shas" | sort -u)
     fi
 fi
 
@@ -104,6 +129,8 @@ elif ! digest=$("$here/backlog-digest.sh"); then
     echo "RHYTHM: backlog-digest.sh failed -- no actions computed" >&2
     if [ "$tooling_behind" != null ] && [ "$tooling_behind" -gt 0 ]; then
         echo "  TOOLING $tooling_behind commit(s) behind $TOOLING_REF -- restart the loop from an updated checkout; the failure may already be fixed there" >&2
+    elif [ -n "$tooling_error" ]; then
+        echo "  TOOLING freshness unknown -- $tooling_error" >&2
     fi
     exit 1
 fi
@@ -114,7 +141,6 @@ fi
 # no review requested" and "draft that has been approved". Neither is visible
 # in the issue digest, and both were invisible in practice: three PRs sat green
 # and reviewed with nobody flipping them, and #619 was never reviewed at all.
-repo="${REPO:-johanzander/bess-manager}"
 # The repo owner is the maintainer for the tier-1 carve-out: an issue opened
 # by anyone else is an external report, and external bug reports with a debug
 # log are exactly what the autonomous Stage 2 spend is for.
@@ -158,6 +184,7 @@ actions=$(printf '%s' "$digest" | jq \
     --argjson analyze_stale_hours "$ANALYZE_STALE_HOURS" \
     --argjson tooling_behind "$tooling_behind" \
     --arg tooling_ref "$TOOLING_REF" \
+    --arg tooling_error "$tooling_error" \
     --slurpfile prs <(printf '%s' "$prs") \
     --arg owner "$owner" '
   # `prs` arrives through a file, not `--argjson`: open PRs carry their review
@@ -884,9 +911,11 @@ actions=$(printf '%s' "$digest" | jq \
       analysis: {count: $analysis_wip, limit: $analysis_wip_limit, over: $analysis_over},
       # Commits on `$tooling_ref` not in HEAD that touch the backlog scripts or
       # SKILL.md -- i.e. how far behind the logic running right now is. null
-      # when the check was skipped (test seam, not a git repo, ref not present,
-      # or the fetch/rev-list failed). Reported on every path like `wip`.
-      tooling: {behind: $tooling_behind, ref: $tooling_ref},
+      # when the check was skipped (test seam, not a git repo) or failed; a
+      # failure also sets `error`, so "unknown" is never read as "fresh".
+      # Reported on every path like `wip`.
+      tooling: {behind: $tooling_behind, ref: $tooling_ref,
+                error: (if $tooling_error == "" then null else $tooling_error end)},
       # PRs whose diff could not be read this pass -- see $collision_unknown
       # above. Reported the same way $wip is: a count and the list, on every
       # path, because a suppressed dispatch queue that does not say why is
@@ -964,12 +993,14 @@ analysis_line=$(printf '%s' "$actions" | jq -r '.analysis
     else "  ANALYSIS " + (.count|tostring) + "/" + (.limit|tostring) end')
 
 # Also every-path: the logic running this tick is behind origin/main. Empty
-# unless the check ran AND found the backlog tooling stale -- a fresh or
-# skipped check says nothing.
+# when the check found the tooling fresh or was skipped (test seam). A check
+# that could not run says so -- an unverified checkout must not read as fresh.
 tooling_line=$(printf '%s' "$actions" | jq -r '.tooling
   | if (.behind // 0) > 0
     then "  TOOLING " + (.behind|tostring) + " commit(s) behind " + .ref
          + " -- restart the loop from an updated checkout"
+    elif .error != null
+    then "  TOOLING freshness unknown -- " + .error
     else "" end')
 
 # Also reported on every path, same reasoning as $wip_line: a non-empty

@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **HA Statistics consumption forecast works without a load sensor** — on platforms with no load register (e.g. Huawei without EMMA), the load history is derived from the lifetime solar, grid and battery counters, with full history immediately. ([#940](https://github.com/johanzander/bess-manager/issues/940))
 - **Planned Consumption Changes: grid-only blocks** — mark a block `grid_only: true` and BESS plans no battery discharge during it, so declared EV charging works alongside discharge inhibit. ([#936](https://github.com/johanzander/bess-manager/issues/936))
 - **Documentation website** — the guides are published as a searchable site on GitHub Pages, and the README links to it. ([#942](https://github.com/johanzander/bess-manager/issues/942)) (thanks [@JohanAlvedal](https://github.com/JohanAlvedal))
+- **Insights → Performance: how close BESS came to perfect hindsight** — for any past week or month (or the one in progress), compare grid only, solar only, what BESS actually paid and what a perfect-foresight schedule would have paid, with missed savings, captured share, charging and discharging prices and an hour-by-hour view of what hindsight did differently. It is an estimate on your current settings: battery capacity and efficiency are calibrated from your own history, and quarters with no recorded energy or with the battery serving backup below the reserve are left out. ([discussion #913](https://github.com/johanzander/bess-manager/discussions/913))
 
 ### Fixed
 

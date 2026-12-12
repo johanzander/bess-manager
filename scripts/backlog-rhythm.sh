@@ -96,12 +96,15 @@ if [ -n "$tooling_root" ]; then
     tooling_shas=""
     for p in "${TOOLING_PATHS[@]}"; do
         # The 100 newest per path: anything older is long since in HEAD.
-        if ! shas=$(gh api "repos/$repo/commits?sha=${TOOLING_REF#*/}&path=$p&per_page=100" \
+        if ! out=$(gh api "repos/$repo/commits?sha=${TOOLING_REF#*/}&path=$p&per_page=100" \
                 --jq '.[].sha' 2>&1); then
-            tooling_error="gh api could not list ${TOOLING_REF#*/} commits for $p (${shas##*gh: })"
+            err=${out##*$'\n'}   # last line; gh appends `gh: <reason>` to a JSON body
+            tooling_error="gh api could not list ${TOOLING_REF#*/} commits for $p (${err##*gh: })"
             break
         fi
-        tooling_shas+="$shas"$'\n'
+        # Only full shas: a warning gh prints on a SUCCESSFUL call (an update
+        # notice) shares the stream and must never count as a commit behind.
+        tooling_shas+="$(printf '%s\n' "$out" | grep -E '^[0-9a-f]{40}$' || true)"$'\n'
     done
     if [ -z "$tooling_error" ]; then
         tooling_behind=0

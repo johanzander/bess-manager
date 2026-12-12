@@ -2245,3 +2245,10 @@ def test_a_main_merge_after_three_rounds_is_not_a_new_action(tmp_path: Path) -> 
         ],
     )
     assert _actions_for(_run(tmp_path, [], [merged]), 939) == {"escalated"}
+
+
+def test_a_gh_warning_on_success_is_not_counted_as_a_commit(tmp_path: Path) -> None:
+    tooling = _tooling_run(
+        tmp_path, 'echo "A new release of gh is available" >&2\necho "$A"\n'
+    )
+    assert tooling == {"behind": 0, "ref": "origin/main", "error": None}

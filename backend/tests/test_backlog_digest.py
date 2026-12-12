@@ -620,6 +620,29 @@ def test_bot_comment_is_marked_as_bot(bin_dir: Path) -> None:
     assert item["last_comment"]["is_reporter"] is False
 
 
+def test_a_po_marker_is_exposed_and_a_human_one_is_not(bin_dir: Path) -> None:
+    """The stale close and the once-only discussion summary key off a marker
+    in our own comment. A human pasting the same text must not trigger them."""
+    ours = _issue(
+        700,
+        comments=[
+            _comment(
+                "bess-product-owner",
+                "Still need the log.\n<!-- bess:stale-warning -->",
+            )
+        ],
+    )
+    theirs = _issue(701, comments=[_comment("someone", "<!-- bess:stale-warning -->")])
+    plain = _issue(702, comments=[_comment("bess-product-owner", "please attach")])
+    _write_shim(bin_dir, "gh", _gh_shim([ours, theirs, plain], [], []))
+
+    items = {i["number"]: i for i in _run(bin_dir)["items"]}
+
+    assert items[700]["last_comment"]["marker"] == "stale-warning"
+    assert items[701]["last_comment"]["marker"] is None
+    assert items[702]["last_comment"]["marker"] is None
+
+
 def test_reporter_reply_is_identifiable(bin_dir: Path) -> None:
     """The transition the digest could not previously represent.
 

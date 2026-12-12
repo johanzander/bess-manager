@@ -1,11 +1,14 @@
 """Behavioral tests for the Huawei LUNA2000 inverter controller."""
 
-from unittest.mock import MagicMock
+from datetime import date
+from unittest.mock import MagicMock, patch
 
 import pytest
 
+from core.bess import time_utils
 from core.bess.exceptions import SystemConfigurationError
 from core.bess.huawei_controller import HuaweiController
+from core.bess.period_target import PeriodTarget
 from core.bess.settings import BatterySettings
 from core.bess.tests.helpers import make_target
 
@@ -399,6 +402,7 @@ class TestCheckHealthWithoutWorkingMode:
         ha = MagicMock()
         ha.is_sensor_configured.return_value = True
         ha.get_huawei_working_mode.return_value = "time_of_use_luna2000"
+        ha.get_huawei_forcible_mode.return_value = "Stop"
         result = controller.check_health(ha)
         assert result[0]["status"] == "OK"
 
@@ -901,9 +905,7 @@ class FakeExcessPvSelect:
         self.write_count = 0
 
     def is_sensor_configured(self, sensor_key: str) -> bool:
-        if sensor_key == "huawei_excess_pv_mode":
-            return self.mapped
-        return True
+        return sensor_key == "huawei_excess_pv_mode" and self.mapped
 
     def get_huawei_excess_pv_mode(self) -> str | None:
         if not self.mapped:
@@ -1044,6 +1046,7 @@ class TestCheckHealthReportsExcessPvSelect:
         )
         ha.get_huawei_working_mode.return_value = "time_of_use_luna2000"
         ha.get_huawei_excess_pv_mode.return_value = excess_pv_option
+        ha.get_huawei_forcible_mode.return_value = "Stop"
         return ha
 
     @staticmethod
@@ -1096,3 +1099,513 @@ class TestCheckHealthReportsExcessPvSelect:
 
         assert result[0]["status"] == "WARNING"
         assert self._excess_pv_check(result)["status"] == "WARNING"
+
+
+class FakeForcibleBattery:
+    """Execution model of a LUNA2000's forcible charge/discharge command.
+
+    huawei_solar's forcible_discharge makes the battery push the given power
+    to the AC side for a duration, exporting whatever the house doesn't use;
+    stop_forcible_charge ends it. The status sensor reports the command
+    register's mode ("Stop" / "Charge" / "Discharge"). The fake records what
+    the battery is doing in each period and every service call, so a day's
+    replay can check both where the battery was forced and how often the
+    registers were written.
+    """
+
+    def __init__(
+        self,
+        status_mapped: bool = True,
+        mode: str = "Stop",
+        discharge_limit_w: int | None = None,
+    ) -> None:
+        self.status_mapped = status_mapped
+        self.mode = mode
+        # The battery's own maximum-discharging-power register (W); None = unmapped.
+        self.discharge_limit_w = discharge_limit_w
+        self.discharge_limit_w_readable = True
+        self.device_id_configured = True
+        self.discharge_power_w = 0
+        self.duration_min = 0
+        self.discharge_calls = 0
+        self.stop_calls = 0
+
+    def is_sensor_configured(self, sensor_key: str) -> bool:
+        if sensor_key == "huawei_forcible_status":
+            return self.status_mapped
+        if sensor_key == "battery_discharging_power_rate":
+            return self.discharge_limit_w is not None
+        return False
+
+    def get_discharging_power_rate(self) -> int | None:
+        return self.discharge_limit_w if self.discharge_limit_w_readable else None
+
+    def require_huawei_device_id(self) -> str:
+        if not self.device_id_configured:
+            raise SystemConfigurationError("Huawei battery device_id not configured")
+        return "huawei-battery"
+
+    def get_huawei_forcible_mode(self) -> str:
+        if not self.status_mapped:
+            raise AssertionError("status read attempted while unmapped")
+        return self.mode
+
+    def huawei_forcible_discharge(self, power_w: int, duration_min: int) -> None:
+        self.require_huawei_device_id()
+        # huawei_solar rejects a power above the battery's maximum (services.py).
+        if self.discharge_limit_w is not None and power_w > self.discharge_limit_w:
+            raise ValueError(f"power {power_w} W above battery maximum")
+        self.mode = "Discharge"
+        self.discharge_power_w = power_w
+        self.duration_min = duration_min
+        self.discharge_calls += 1
+
+    def huawei_stop_forcible_charge(self) -> None:
+        self.require_huawei_device_id()
+        self.mode = "Stop"
+        self.discharge_power_w = 0
+        self.stop_calls += 1
+
+
+class FakeBatteryWhoseStartTimesOut(FakeForcibleBattery):
+    """The forcible_discharge call reaches the battery but HA times out, so
+    BESS sees an exception although the export is running (#937)."""
+
+    def huawei_forcible_discharge(self, power_w: int, duration_min: int) -> None:
+        super().huawei_forcible_discharge(power_w, duration_min)
+        raise TimeoutError("HA did not answer within 10 s")
+
+    def get_huawei_forcible_mode(self) -> str:
+        # And the status sensor hasn't refreshed: it still reads Stop.
+        return "Stop"
+
+
+class FakeBatteryWhoseStopFails(FakeForcibleBattery):
+    """stop_forcible_charge times out (a stalled Modbus link, #937)."""
+
+    def huawei_stop_forcible_charge(self) -> None:
+        self.stop_calls += 1
+        raise TimeoutError("HA did not answer within 10 s")
+
+
+class FakeBatteryWhoseStopTimesOut(FakeForcibleBattery):
+    """stop_forcible_charge reaches the battery but HA times out, so BESS sees
+    an exception although the battery has stopped (#937)."""
+
+    def huawei_stop_forcible_charge(self) -> None:
+        super().huawei_stop_forcible_charge()
+        raise TimeoutError("HA did not answer within 10 s")
+
+
+class FakeBatteryWithStuckDischargeStatus(FakeForcibleBattery):
+    """The status sensor still reads Discharge after BESS's stop."""
+
+    def get_huawei_forcible_mode(self) -> str:
+        return "Discharge"
+
+
+class FakeBatteryWithLaggingStatus(FakeForcibleBattery):
+    """A forcible battery whose status sensor has not refreshed yet: it still
+    reads Stop although a forced discharge is running."""
+
+    def get_huawei_forcible_mode(self) -> str:
+        return "Stop"
+
+
+class FakeBatteryWithStatelessSelect(FakeForcibleBattery):
+    """A forcible battery whose excess-PV select is mapped but has no state,
+    so the part-A select write fails every period."""
+
+    def is_sensor_configured(self, sensor_key: str) -> bool:
+        if sensor_key == "huawei_excess_pv_mode":
+            return True
+        return super().is_sensor_configured(sensor_key)
+
+    def get_huawei_excess_pv_mode(self) -> str | None:
+        return None
+
+
+def export_target(
+    period: int = 72, rate: int = 60, *, inhibited: bool = False
+) -> PeriodTarget:
+    return make_target(
+        period_start=time_utils.period_start(date(2026, 12, 1), period),
+        period_index=period,
+        intent="BATTERY_EXPORT",
+        discharge_rate=rate,
+        block_passive_charging=True,
+        inhibit_active=inhibited,
+    )
+
+
+class TestForcibleBatteryExport:
+    def test_battery_exports_only_in_the_planned_quarters(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeForcibleBattery()
+        power_by_period = []
+        for period in range(71, 81):
+            intent = (
+                "BATTERY_EXPORT"
+                if 72 <= period < 76
+                else "LOAD_SUPPORT" if 76 <= period < 80 else "IDLE"
+            )
+            target = make_target(
+                period_start=time_utils.period_start(date(2026, 12, 1), period),
+                period_index=period,
+                intent=intent,
+                discharge_rate=60 if intent != "IDLE" else 0,
+            )
+            assert controller.apply_period(battery, target) == (True, "")
+            power_by_period.append(battery.discharge_power_w)
+
+        assert power_by_period == [0, 3000, 3000, 3000, 3000, 0, 0, 0, 0, 0]
+        assert battery.duration_min == 16
+        assert battery.discharge_calls == 4
+        assert battery.stop_calls == 1
+
+    @pytest.mark.parametrize("inhibited", [False, True])
+    def test_zero_discharge_stops_a_running_export(
+        self, controller: HuaweiController, inhibited: bool
+    ) -> None:
+        battery = FakeForcibleBattery()
+        assert controller.apply_period(battery, export_target()) == (True, "")
+        assert battery.mode == "Discharge"
+
+        target = export_target(rate=0, inhibited=inhibited)
+        assert controller.apply_period(battery, target) == (True, "")
+        assert battery.mode == "Stop"
+        assert battery.discharge_power_w == 0
+        assert battery.stop_calls == 1
+
+    def test_inhibit_release_resumes_the_export_in_the_same_quarter(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeForcibleBattery()
+        start = export_target()
+        stop = export_target(rate=0, inhibited=True)
+        for target in (start, start, stop, stop, start, start):
+            assert controller.apply_period(battery, target) == (True, "")
+
+        assert battery.mode == "Discharge"
+        assert battery.discharge_calls == 2
+        assert battery.stop_calls == 1
+
+    def test_export_resumes_after_a_stop_that_timed_out_but_ran(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeBatteryWhoseStopTimesOut()
+        start = export_target()
+        assert controller.apply_period(battery, start) == (True, "")
+        success, _ = controller.apply_period(
+            battery, export_target(rate=0, inhibited=True)
+        )
+        assert not success
+        assert battery.mode == "Stop"
+
+        assert controller.apply_period(battery, start) == (True, "")
+        assert battery.mode == "Discharge"
+        assert battery.discharge_calls == 2
+
+    def test_a_mid_quarter_power_change_replaces_the_confirmed_export(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeForcibleBattery()
+        assert controller.apply_period(battery, export_target()) == (True, "")
+        lower = export_target(rate=20)
+        assert controller.apply_period(battery, lower) == (True, "")
+        assert controller.apply_period(battery, lower) == (True, "")
+
+        assert battery.mode == "Discharge"
+        assert battery.discharge_power_w == 1000
+        assert battery.discharge_calls == 2
+
+    def test_equal_capped_power_dedupes_until_the_next_quarter(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeForcibleBattery(discharge_limit_w=2000)
+        assert controller.apply_period(battery, export_target()) == (True, "")
+        assert controller.apply_period(battery, export_target(rate=100)) == (True, "")
+        assert battery.discharge_power_w == 2000
+        assert battery.discharge_calls == 1
+
+        assert controller.apply_period(battery, export_target(period=73)) == (True, "")
+        assert battery.discharge_calls == 2
+
+    def test_unmapped_status_sensor_leaves_export_to_the_tou_period(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeForcibleBattery(status_mapped=False)
+        controller.apply_intents(
+            make_schedule_mock(make_intents({18: "BATTERY_EXPORT"}))
+        )
+        assert controller.apply_period(battery, export_target()) == (True, "")
+
+        assert battery.mode == "Stop"
+        assert battery.discharge_calls == 0
+        assert controller._periods[0]["flag"] == "-"
+
+    def test_restart_stops_an_export_reported_by_the_device(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeForcibleBattery(mode="Discharge")
+        assert controller.apply_period(battery, make_target()) == (True, "")
+        assert battery.mode == "Stop"
+        assert battery.stop_calls == 1
+
+    def test_status_outage_is_only_a_write_failure_while_startup_is_unchecked(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeForcibleBattery()
+        idle = make_target()
+        with patch.object(
+            battery,
+            "get_huawei_forcible_mode",
+            side_effect=[
+                RuntimeError("unavailable"),
+                "Stop",
+                RuntimeError("unavailable"),
+            ],
+        ) as status:
+            success, error = controller.apply_period(battery, idle)
+            assert not success
+            assert "unavailable" in error
+            assert controller.apply_period(battery, idle) == (True, "")
+            assert controller.apply_period(battery, idle) == (True, "")
+            assert status.call_count == 2
+
+        assert battery.stop_calls == 0
+
+    def test_unknown_status_fails_the_startup_check(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeForcibleBattery(mode="unknown-mode")
+        success, error = controller.apply_period(battery, make_target())
+        assert not success
+        assert "unknown-mode" in error
+        assert battery.stop_calls == 0
+
+    def test_owed_stop_does_not_depend_on_the_status_sensor(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeBatteryWithLaggingStatus()
+        assert controller.apply_period(battery, export_target()) == (True, "")
+        battery.status_mapped = False
+
+        assert controller.apply_period(battery, make_target()) == (True, "")
+        assert battery.mode == "Stop"
+        assert battery.stop_calls == 1
+
+    def test_restart_stop_is_retried_after_the_status_sensor_is_unmapped(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeForcibleBattery(mode="Discharge")
+        idle = make_target()
+        with patch.object(
+            battery, "huawei_stop_forcible_charge", side_effect=TimeoutError("stalled")
+        ):
+            success, _ = controller.apply_period(battery, idle)
+            assert not success
+        assert battery.mode == "Discharge"
+
+        battery.status_mapped = False
+        assert controller.apply_period(battery, idle) == (True, "")
+        assert battery.mode == "Stop"
+        assert battery.stop_calls == 1
+
+    def test_confirmed_stop_is_not_resent_while_status_lags(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeBatteryWithStuckDischargeStatus(mode="Discharge")
+        assert controller.apply_period(battery, make_target()) == (True, "")
+        assert controller.apply_period(battery, make_target()) == (True, "")
+        assert battery.mode == "Stop"
+        assert battery.stop_calls == 1
+
+    def test_timed_out_start_is_still_stopped(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeBatteryWhoseStartTimesOut()
+        success, _ = controller.apply_period(battery, export_target())
+        assert not success
+        assert battery.mode == "Discharge"
+
+        assert controller.apply_period(battery, make_target()) == (True, "")
+        assert battery.mode == "Stop"
+
+    def test_failed_start_can_be_retried_in_the_same_quarter(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeForcibleBattery()
+        target = export_target()
+        with patch.object(
+            battery, "huawei_forcible_discharge", side_effect=TimeoutError("stalled")
+        ):
+            success, _ = controller.apply_period(battery, target)
+            assert not success
+
+        assert controller.apply_period(battery, target) == (True, "")
+        assert battery.mode == "Discharge"
+        assert battery.discharge_calls == 1
+
+    def test_failed_stop_can_be_retried_in_the_same_quarter(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeForcibleBattery()
+        assert controller.apply_period(battery, export_target()) == (True, "")
+        stop = export_target(rate=0, inhibited=True)
+        with patch.object(
+            battery, "huawei_stop_forcible_charge", side_effect=TimeoutError("stalled")
+        ):
+            success, _ = controller.apply_period(battery, stop)
+            assert not success
+            assert battery.mode == "Discharge"
+
+        assert controller.apply_period(battery, stop) == (True, "")
+        assert battery.mode == "Stop"
+
+    def test_failed_select_does_not_skip_the_owed_stop(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeBatteryWithStatelessSelect()
+        success, _ = controller.apply_period(battery, export_target())
+        assert not success
+        assert battery.mode == "Discharge"
+
+        success, error = controller.apply_period(battery, make_target())
+        assert not success
+        assert "select" in error
+        assert battery.mode == "Stop"
+
+    @pytest.mark.parametrize("limit, readable", [(0, True), (2000, False)])
+    def test_unusable_battery_maximum_fails_without_sending_a_start(
+        self, controller: HuaweiController, limit: int, readable: bool
+    ) -> None:
+        battery = FakeForcibleBattery(discharge_limit_w=limit)
+        battery.discharge_limit_w_readable = readable
+        success, _ = controller.apply_period(battery, export_target())
+        assert not success
+        assert battery.mode == "Stop"
+        assert battery.discharge_calls == 0
+
+    def test_missing_device_id_does_not_create_a_stop_obligation(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeForcibleBattery()
+        battery.device_id_configured = False
+        success, error = controller.apply_period(battery, export_target())
+        assert not success
+        assert "device_id" in error
+
+        # The fake validates device_id on stop as the HA controller does.
+        controller.leave_control_mode(battery)
+        assert battery.discharge_calls == 0
+        assert battery.stop_calls == 0
+
+    def test_platform_switch_stops_a_running_export(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeForcibleBattery()
+        assert controller.apply_period(battery, export_target()) == (True, "")
+        controller.leave_control_mode(battery)
+        controller.leave_control_mode(battery)
+        assert battery.mode == "Stop"
+        assert battery.stop_calls == 1
+
+    def test_platform_switch_propagates_a_failed_owed_stop(
+        self, controller: HuaweiController
+    ) -> None:
+        battery = FakeBatteryWhoseStopFails()
+        assert controller.apply_period(battery, export_target()) == (True, "")
+        with pytest.raises(TimeoutError):
+            controller.leave_control_mode(battery)
+        assert battery.mode == "Discharge"
+
+
+class TestCheckHealthReportsForcibleStatusSensor:
+    """Without the forcible status sensor, BATTERY_EXPORT stays a TOU
+    discharge period that only covers the house. That must be visible in
+    System Health, so a user whose export periods don't export can see why
+    (#925) — but as SKIPPED, not a WARNING, since it is an optional sensor."""
+
+    @staticmethod
+    def _ha(
+        status_mapped: bool,
+        status_value: str = "Stop",
+        status_readable: bool = True,
+        read_error: Exception | None = None,
+        service_domain: str = "huawei_solar",
+    ) -> MagicMock:
+        ha = MagicMock()
+        ha.service_domain = service_domain
+        ha.is_sensor_configured.side_effect = lambda key: (
+            status_mapped if key == "huawei_forcible_status" else True
+        )
+        ha.get_huawei_working_mode.return_value = "time_of_use_luna2000"
+        ha.get_huawei_excess_pv_mode.return_value = "charge"
+        ha.get_huawei_forcible_mode.return_value = status_value
+        if not status_readable:
+            ha.get_huawei_forcible_mode.side_effect = read_error or (
+                SystemConfigurationError("entity unavailable")
+            )
+        return ha
+
+    @staticmethod
+    def _forcible_check(result: list) -> dict:
+        return next(c for c in result[0]["checks"] if "forcible" in c["component"])
+
+    def test_unmapped_sensor_is_shown_without_lowering_battery_control(
+        self, controller: HuaweiController
+    ) -> None:
+        result = controller.check_health(self._ha(status_mapped=False))
+
+        assert result[0]["status"] == "OK"
+        check = self._forcible_check(result)
+        assert check["status"] == "SKIPPED"
+        assert "BATTERY_EXPORT" in check["message"]
+
+    def test_mapped_sensor_reports_ok_with_its_current_state(
+        self, controller: HuaweiController
+    ) -> None:
+        result = controller.check_health(
+            self._ha(status_mapped=True, status_value="Discharge")
+        )
+
+        assert result[0]["status"] == "OK"
+        check = self._forcible_check(result)
+        assert check["status"] == "OK"
+        assert "Discharge" in check["message"]
+
+    def test_unreadable_sensor_is_reported_as_warning(
+        self, controller: HuaweiController
+    ) -> None:
+        result = controller.check_health(
+            self._ha(status_mapped=True, status_readable=False)
+        )
+
+        assert result[0]["status"] == "WARNING"
+        assert self._forcible_check(result)["status"] == "WARNING"
+
+    def test_any_read_error_is_a_warning_not_a_crash(
+        self, controller: HuaweiController
+    ) -> None:
+        """An HTTP error from the read must not take the whole health check
+        down (#939)."""
+        result = controller.check_health(
+            self._ha(
+                status_mapped=True,
+                status_readable=False,
+                read_error=ValueError("HTTP 502"),
+            )
+        )
+
+        assert self._forcible_check(result)["status"] == "WARNING"
+
+    def test_unrecognised_mode_is_a_warning(self, controller: HuaweiController) -> None:
+        result = controller.check_health(
+            self._ha(status_mapped=True, status_value="discharging")
+        )
+
+        check = self._forcible_check(result)
+        assert check["status"] == "WARNING"
+        assert "discharging" in check["message"]

@@ -118,6 +118,37 @@ describe('hindsight strategy summary', () => {
   });
 });
 
+describe('hourly strategy in a zone a half hour off UTC', () => {
+  it('groups the quarters of each local hour', () => {
+    const energy = (charged: number) =>
+      ({
+        batteryCharged: charged,
+        batteryDischarged: 0,
+        gridImported: 0,
+        gridExported: 0,
+      }) as never;
+    // Asia/Kolkata (+05:30): 10:00 to 11:45 local, charging only from 11:00.
+    const periods = [0, 15, 30, 45, 60, 75, 90, 105].map(minute => {
+      const local = `2026-09-09T${String(10 + Math.floor(minute / 60)).padStart(2, '0')}:${String(
+        minute % 60
+      ).padStart(2, '0')}:00+05:30`;
+      return {
+        date: '2026-09-09',
+        timestamp: local,
+        buyPrice: 0.1,
+        sellPrice: 0,
+        actualEnergy: energy(minute >= 60 ? 1 : 0),
+        optimalEnergy: energy(0),
+      };
+    });
+    const rows = hourlyStrategyRows({ periods, timezone: 'Asia/Kolkata' } as never);
+    expect(rows.map(row => [row.hour, row.actualKwh])).toEqual([
+      ['2026-09-09T04:30:00.000Z', 0],
+      ['2026-09-09T05:30:00.000Z', 4],
+    ]);
+  });
+});
+
 describe('coverage strip', () => {
   const at = (minute: number) => new Date(Date.UTC(2026, 8, 9, 0, minute)).toISOString();
   const excluded = (minute: number, reason: string) => ({

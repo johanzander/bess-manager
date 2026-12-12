@@ -71,7 +71,7 @@ const PerformanceView: React.FC = () => {
           setError(
             isAxiosError<{ detail: string }>(error)
               ? (error.response?.data.detail ?? error.message)
-              : 'Weekly performance could not be loaded.'
+              : `${period === 'month' ? 'Monthly' : 'Weekly'} performance could not be loaded.`
           );
       })
       .finally(() => {
@@ -163,15 +163,15 @@ const PerformanceView: React.FC = () => {
   ).map(({ days, monday }) => {
     const sum = (pick: (day: (typeof days)[number]) => number) =>
       days.reduce((total, day) => total + pick(day), 0);
-    const solar = sum(day => day.solarOnlyCost ?? 0);
-    const actualCost = sum(day => day.actualGridCost + (day.actualWearCost ?? 0));
-    const optimalCost = sum(day => day.optimalGridCost + (day.optimalWearCost ?? 0));
+    const solar = sum(day => day.solarOnlyCost);
+    const actualCost = sum(day => day.actualGridCost + day.actualWearCost);
+    const optimalCost = sum(day => day.optimalGridCost + day.optimalWearCost);
     return {
       monday,
       first: days[0].date,
       last: days[days.length - 1].date,
-      observed: sum(day => day.observedPeriods ?? 0),
-      gridOnly: sum(day => day.gridOnlyCost ?? 0),
+      observed: sum(day => day.observedPeriods),
+      gridOnly: sum(day => day.gridOnlyCost),
       solar,
       actualCost,
       optimalCost,
@@ -284,14 +284,8 @@ const PerformanceView: React.FC = () => {
     value == null ? 'N/A' : `${value.toFixed(3)} ${currency}/kWh`;
   const dailySavings = (data?.daily ?? []).map(day => ({
     date: day.date,
-    actualSaving:
-      day.gridOnlyCost == null
-        ? null
-        : day.gridOnlyCost - day.actualGridCost - (day.actualWearCost ?? 0),
-    optimalSaving:
-      day.gridOnlyCost == null
-        ? null
-        : day.gridOnlyCost - day.optimalGridCost - (day.optimalWearCost ?? 0),
+    actualSaving: day.gridOnlyCost - day.actualGridCost - day.actualWearCost,
+    optimalSaving: day.gridOnlyCost - day.optimalGridCost - day.optimalWearCost,
   }));
   const gridOnlyActualSaving =
     gridOnly && actual ? gridOnly.totalEconomicCost - actual.totalEconomicCost : null;
@@ -466,7 +460,9 @@ const PerformanceView: React.FC = () => {
         )}
         {valid && data && <CoverageStrip data={data} />}
         {!valid && data && <CoverageTable data={data} />}
-        {loading && <p role="status">Calculating weekly hindsight…</p>}
+        {loading && (
+          <p role="status">Calculating {period === 'month' ? 'monthly' : 'weekly'} hindsight…</p>
+        )}
         {error && (
           <div role="alert">
             {error}{' '}

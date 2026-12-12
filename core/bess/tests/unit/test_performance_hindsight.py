@@ -3,7 +3,8 @@
 import json
 from collections.abc import Callable
 from dataclasses import asdict, replace
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ from core.bess.performance_hindsight import (
 )
 from core.bess.settings import BatterySettings, HomeSettings
 from core.bess.simulation.inverter_simulator import simulate_physical_plan
+from core.bess.tests.helpers import pinned_datetime_class
 
 WEEK = date(2026, 9, 7)
 # Energy lattice of the production DP; a closing state can miss by one step.
@@ -576,7 +578,8 @@ def test_a_month_is_one_continuous_comparison_over_its_observed_days(
     assert len(result.periods) == 7 * 96
     assert len(result.daily) == 30
     assert result.status == "estimated_partial"
-    assert result.available_periods == ["2026-09-01"]
+    # The month in progress is always pickable, history saved or not.
+    assert result.available_periods == ["2026-10-01", "2026-09-01"]
 
 
 @pytest.mark.slow
@@ -594,27 +597,29 @@ def test_calibration_names_the_history_it_used(tmp_path: Path) -> None:
     assert result.battery_model.capacity_kwh == model.battery.total_capacity
 
 
-def test_usable_capacity_is_calibrated_from_one_way_battery_runs() -> None:
-    configured = BatterySettings(
-        total_capacity=10,
-        min_soc=0,
-        max_soc=100,
-        efficiency_charge=0.95,
-        efficiency_discharge=0.95,
-    )
-    true_capacity, true_efficiency = 12.0, 0.9
-    day = date(2026, 11, 9)
+CALIBRATION_BATTERY = BatterySettings(
+    total_capacity=10,
+    min_soc=0,
+    max_soc=100,
+    efficiency_charge=0.95,
+    efficiency_discharge=0.95,
+)
+TRUE_CAPACITY, TRUE_EFFICIENCY = 12.0, 0.9
+
+
+def _one_way_runs(day: date) -> list[PeriodData]:
+    """Alternating charge and discharge runs of a 12 kWh, 90 % battery,
+    recorded as SOC % times the configured 10 kWh, from the day's midnight."""
     stored = 2.0
     periods = []
-    # Alternating charge and discharge runs of different lengths.
     plan = []
     for length in (4, 5, 6, 3, 5, 4):
         plan += (
             [(1.0, 0.0)] * length + [(0.0, 0.0)] + [(0.0, 0.8)] * length + [(0.0, 0.0)]
         )
+    configured = CALIBRATION_BATTERY.total_capacity
     for index, (charge, discharge) in enumerate(plan):
-        end = stored + charge * true_efficiency - discharge / true_efficiency
-        # The history records SOC % times the configured capacity.
+        end = stored + charge * TRUE_EFFICIENCY - discharge / TRUE_EFFICIENCY
         energy = EnergyData(
             0,
             0.5,
@@ -622,18 +627,61 @@ def test_usable_capacity_is_calibrated_from_one_way_battery_runs() -> None:
             discharge,
             0.5 + charge,
             0,
-            stored / true_capacity * configured.total_capacity,
-            end / true_capacity * configured.total_capacity,
+            stored / TRUE_CAPACITY * configured,
+            end / TRUE_CAPACITY * configured,
         )
         periods.append(
             PeriodData(index, energy, time_utils.period_start(day, index), "actual")
         )
         stored = end
-    result = calibrate_capacity(periods, configured)
+    return periods
+
+
+def test_usable_capacity_is_calibrated_from_one_way_battery_runs() -> None:
+    result = calibrate_capacity(_one_way_runs(date(2026, 11, 9)), CALIBRATION_BATTERY)
     assert result.applied is True
-    assert result.capacity_kwh == pytest.approx(true_capacity, rel=0.01)
-    assert result.charge == pytest.approx(true_efficiency, abs=0.002)
-    assert result.discharge == pytest.approx(true_efficiency, abs=0.002)
+    assert result.capacity_kwh == pytest.approx(TRUE_CAPACITY, rel=0.01)
+    assert result.charge == pytest.approx(TRUE_EFFICIENCY, abs=0.002)
+    assert result.discharge == pytest.approx(TRUE_EFFICIENCY, abs=0.002)
+
+
+@pytest.mark.parametrize("dst_day", [date(2026, 3, 29), date(2026, 10, 25)])
+def test_calibration_runs_continue_across_a_dst_change(dst_day: date) -> None:
+    """Consecutive quarters across the change are one quarter apart in real
+    time (wall clock: +75 or -45 minutes), so no run is split there."""
+    ordinary = _one_way_runs(date(2026, 11, 9))
+    across = _one_way_runs(dst_day)
+    # The change falls inside the first discharging run (quarters 5-8) in
+    # spring and the second charging run (10-14) in autumn.
+    assert any(
+        b.timestamp is not None
+        and a.timestamp is not None
+        and b.timestamp - a.timestamp != timedelta(minutes=15)
+        for a, b in pairwise(across)
+    )
+    assert calibrate_capacity(across, CALIBRATION_BATTERY) == calibrate_capacity(
+        ordinary, CALIBRATION_BATTERY
+    )
+    assert calibrate_efficiency(across, CALIBRATION_BATTERY) == (
+        calibrate_efficiency(ordinary, CALIBRATION_BATTERY)
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("start", [date(2026, 3, 23), date(2026, 10, 19)])
+def test_a_dst_change_is_not_a_gap(tmp_path: Path, start: date) -> None:
+    store = DailyViewStore(tmp_path)
+    model = synthetic_week(store, start)
+    result = analyze_period(store, start, model, today=start + timedelta(days=8))
+    c = result.comparison
+    assert c is not None
+    assert result.coverage.excluded_intervals == []
+    assert result.coverage.gap_boundaries == []
+    assert not any("excluded interval" in w for w in result.warnings)
+    assert (
+        c.comparison_end
+        == time_utils.period_start(start + timedelta(days=7), 0).isoformat()
+    )
 
 
 @pytest.mark.slow
@@ -857,3 +905,32 @@ def test_a_slot_with_several_bad_records_is_one_excluded_quarter(
     ]
     assert coverage.invalid_records == 2
     assert coverage.below_reserve_periods == 0
+
+
+def test_a_restart_placeholder_written_in_the_repeated_hour_is_recognised() -> None:
+    """Written at 02:00+01:00, real time after the 02:45+02:00 threshold."""
+    day = date(2026, 10, 25)
+    written = time_utils.period_start(day, 12)
+    assert written.fold == 1 and written < time_utils.period_start(day, 11)
+    placeholder = PeriodData(9, EnergyData(0, 0, 0, 0, 0, 0, 1, 1), written, "actual")
+    assert performance_hindsight._restart_placeholder(placeholder, day, 9)
+
+
+@pytest.mark.slow
+def test_a_period_in_progress_counts_quarters_ended_in_the_repeated_hour(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At 02:10+01:00 on the fall-back day, 12 quarters have ended (3 h 10 min)."""
+    start = date(2026, 10, 19)
+    store = DailyViewStore(tmp_path)
+    model = synthetic_week(store, start)
+    monkeypatch.setattr(
+        time_utils,
+        "datetime",
+        pinned_datetime_class(datetime(2026, 10, 25, 1, 10, tzinfo=UTC)),
+    )
+    assert time_utils.now().fold == 1
+    result = analyze_period(store, start, model)
+    assert result.in_progress is True
+    assert result.coverage.expected_periods == 6 * 96 + 12
+    assert result.coverage.excluded_intervals == []

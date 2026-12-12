@@ -283,3 +283,98 @@ def test_only_the_next_days_opening_row_invalidates_a_completed_period(
     store.save_day(view)
     manager.analyze_performance(WEEK, "week")
     assert counted == [WEEK, WEEK]
+
+
+def test_settings_saved_during_an_analysis_change_neither_it_nor_its_key(
+    tmp_path: Path, mock_controller: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _manager(mock_controller, tmp_path)
+    manager.battery_settings = synthetic_week(manager.daily_view_store).battery
+    configured = manager.battery_settings.total_capacity
+    real = bsm_module.analyze_period
+    models: list[Any] = []
+
+    def saved_meanwhile(
+        store: DailyViewStore, anchor: date, model: Any, **kwargs: Any
+    ) -> PerformanceAnalysis:
+        models.append(model)
+        before = repr(model)
+        # A settings save lands while the analysis runs.
+        if len(models) == 1:
+            manager.battery_settings.update(total_capacity=configured * 2)
+            manager.home_settings.update(currency="NOK")
+        assert repr(model) == before
+        return real(store, anchor, model, **kwargs)
+
+    monkeypatch.setattr(bsm_module, "analyze_period", saved_meanwhile)
+    first = manager.analyze_performance(WEEK, "week")
+    assert first.battery_model is not None
+    assert first.battery_model.capacity_kwh == configured
+    assert first.currency != "NOK"
+    # The new settings are a new key; the old result is not served for them.
+    second = manager.analyze_performance(WEEK, "week")
+    assert len(models) == 2
+    assert second.battery_model is not None
+    assert second.battery_model.capacity_kwh == configured * 2
+    assert second.currency == "NOK"
+
+
+def test_the_current_period_key_reads_the_clock_once_around_midnight(
+    tmp_path: Path,
+    mock_controller: Any,
+    counted: list[date],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`now` is read just before midnight; any later clock read is after it."""
+    manager = _manager(mock_controller, tmp_path)
+    manager.battery_settings = synthetic_week(manager.daily_view_store).battery
+    before = datetime(2026, 9, 9, 23, 59, 59, 999000, tzinfo=time_utils.TIMEZONE)
+    monkeypatch.setattr(
+        time_utils,
+        "datetime",
+        pinned_datetime_class(before + timedelta(milliseconds=2)),
+    )
+    monkeypatch.setattr(time_utils, "now", lambda: before)
+    result = manager.analyze_performance(WEEK, "week")
+    assert counted == [WEEK]
+    assert result.in_progress is True
+
+
+def test_the_period_in_progress_is_listed_on_its_first_day(
+    tmp_path: Path, mock_controller: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pin(monkeypatch, date(2026, 9, 14))
+    manager = _manager(mock_controller, tmp_path)
+    manager.battery_settings = synthetic_week(manager.daily_view_store).battery
+    # Today's live file is not history, so no saved day is in this week.
+    manager.daily_view_store.save_day(DailyView(date(2026, 9, 14), [], 0, 0, 0))
+    result = manager.analyze_performance(WEEK, "week")
+    assert result.available_periods == ["2026-09-14", WEEK.isoformat()]
+
+
+def test_a_settings_snapshot_taken_mid_save_derives_its_own_limits(
+    tmp_path: Path,
+    mock_controller: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = _manager(mock_controller, tmp_path)
+    manager.battery_settings = synthetic_week(manager.daily_view_store).battery
+    models: list[Any] = []
+
+    def capture(store: DailyViewStore, anchor: date, model: Any, **_: Any) -> Any:
+        models.append(model)
+        raise RuntimeError("stop after the snapshot")
+
+    monkeypatch.setattr(bsm_module, "analyze_period", capture)
+    live = manager.battery_settings
+    live.min_soc = 10
+    # update() has set the new capacity but not yet re-derived the limits.
+    live.total_capacity = live.total_capacity * 2
+    with pytest.raises(RuntimeError):
+        manager.analyze_performance(WEEK, "week")
+    snapshot = models[0].battery
+    assert snapshot is not live
+    assert snapshot.min_soe_kwh == pytest.approx(snapshot.total_capacity * 0.10)
+    assert snapshot.max_soe_kwh == pytest.approx(
+        snapshot.total_capacity * snapshot.max_soc / 100
+    )

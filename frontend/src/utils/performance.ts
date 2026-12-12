@@ -117,8 +117,8 @@ export const dailyStrategy = (data: PerformanceResult) =>
             : null,
       };
     };
-    const actualCost = day.actualGridCost + (day.actualWearCost ?? 0);
-    const optimalCost = day.optimalGridCost + (day.optimalWearCost ?? 0);
+    const actualCost = day.actualGridCost + day.actualWearCost;
+    const optimalCost = day.optimalGridCost + day.optimalWearCost;
     return {
       date: day.date,
       actual: side('actualEnergy'),
@@ -139,6 +139,14 @@ export interface HourlyStrategyRow {
   band: 'cheap' | 'dear' | null;
 }
 
+// The UTC offset an ISO timestamp carries, e.g. +05:30.
+const utcOffsetMs = (timestamp: string) => {
+  const match = /([+-])(\d{2}):(\d{2})$/.exec(timestamp);
+  if (!match) return 0;
+  const minutes = Number(match[2]) * 60 + Number(match[3]);
+  return (match[1] === '-' ? -minutes : minutes) * 60 * 1000;
+};
+
 const localDate = (timestamp: number, timeZone: string) =>
   new Date(timestamp).toLocaleDateString('en-CA', { timeZone });
 
@@ -152,7 +160,10 @@ export const hourlyStrategyRows = (data: PerformanceResult, days?: string[]) => 
   const byHour = new Map<number, typeof periods>();
   for (const p of periods) {
     const start = new Date(p.timestamp).getTime();
-    const hour = start - (start % HOUR_MS);
+    // The local hour: in a zone a half hour off UTC, a UTC hour would mix
+    // two local hours.
+    const local = start + utcOffsetMs(p.timestamp);
+    const hour = start - (((local % HOUR_MS) + HOUR_MS) % HOUR_MS);
     byHour.set(hour, [...(byHour.get(hour) ?? []), p]);
   }
   const first = Math.min(...byHour.keys());

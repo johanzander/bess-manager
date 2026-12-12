@@ -354,7 +354,11 @@ def available_periods(
     include_current: bool = False,
     period: PeriodKind = "week",
 ) -> list[date]:
-    """Weeks (or months) containing history, newest first; completed unless asked."""
+    """Weeks (or months) containing history, newest first; completed unless asked.
+
+    The period in progress, when asked for, is always listed: on its first day
+    its only history is today's file, which ``list_available_dates`` leaves out.
+    """
     reference = today or time_utils.today()
     bounds = PERIOD_BOUNDS[period]
     return sorted(
@@ -362,8 +366,8 @@ def available_periods(
             bounds(date.fromisoformat(d))[0]
             for d in store.list_available_dates()
             if bounds(date.fromisoformat(d))[1] < reference
-            or (include_current and bounds(date.fromisoformat(d))[0] <= reference)
-        },
+        }
+        | ({bounds(reference)[0]} if include_current else set()),
         reverse=True,
     )
 
@@ -556,6 +560,16 @@ def _finite(value: object) -> bool:
     )
 
 
+def _follows(after: datetime, before: datetime) -> bool:
+    """Whether ``after`` starts exactly one quarter after ``before``.
+
+    Compared in elapsed (UTC) time: subtracting two datetimes with the same
+    ZoneInfo is wall-clock arithmetic, which across a DST change measures 75 or
+    -45 minutes between consecutive quarters.
+    """
+    return after.timestamp() - before.timestamp() == time_utils.INTERVAL_MINUTES * 60
+
+
 def _energy_available(p: PeriodData) -> bool:
     return all(
         _finite(p.energy.__dict__[key]) and p.energy.__dict__[key] >= 0
@@ -581,7 +595,9 @@ def _restart_placeholder(p: PeriodData, day: date, index: int) -> bool:
     return (
         p.timestamp is not None
         and p.timestamp.tzinfo is not None
-        and p.timestamp >= time_utils.period_start(day, index + 2)
+        # In elapsed time: same-ZoneInfo comparison ignores the DST fold.
+        and p.timestamp.timestamp()
+        >= time_utils.period_start(day, index + 2).timestamp()
         and all(p.energy.__dict__[key] == 0 for key in _ENERGY_KEYS)
     )
 
@@ -612,9 +628,7 @@ def calibrate_efficiency(
     previous: datetime | None = None
     for p in periods:
         assert p.timestamp is not None
-        if previous is not None and p.timestamp - previous != timedelta(
-            minutes=time_utils.INTERVAL_MINUTES
-        ):
+        if previous is not None and not _follows(p.timestamp, previous):
             close(run)
             run = []
         previous = p.timestamp
@@ -682,9 +696,7 @@ def calibrate_capacity(
         assert p.timestamp is not None
         net = p.energy.battery_charged - p.energy.battery_discharged
         sign = 1 if net > 0.01 else -1 if net < -0.01 else 0
-        contiguous = previous is not None and p.timestamp - previous == timedelta(
-            minutes=time_utils.INTERVAL_MINUTES
-        )
+        contiguous = previous is not None and _follows(p.timestamp, previous)
         if not contiguous or sign != direction:
             close()
             run = []
@@ -973,11 +985,17 @@ def analyze_period(
     start, end = days[0], days[-1]
     # A period still in progress is analyzed up to its last ended quarter;
     # later quarters have not happened yet, so they are neither expected nor gaps.
-    cutoff = time_utils.now() if today is None else time_utils.period_start(today, 0)
-    in_progress = time_utils.period_start(end + timedelta(days=1), 0) > cutoff
+    # Compared in elapsed time: in the repeated autumn hour, wall-clock
+    # comparison of same-ZoneInfo datetimes ignores which pass of it this is.
+    cutoff = (
+        time_utils.now() if today is None else time_utils.period_start(today, 0)
+    ).timestamp()
+    in_progress = time_utils.period_start(end + timedelta(days=1), 0).timestamp() > (
+        cutoff
+    )
     elapsed = {
         day: sum(
-            time_utils.period_start(day, index + 1) <= cutoff
+            time_utils.period_start(day, index + 1).timestamp() <= cutoff
             for index in range(time_utils.get_period_count(day))
         )
         for day in days
@@ -1113,9 +1131,7 @@ def analyze_period(
         )
     for before, after in pairwise(periods):
         assert before.timestamp is not None and after.timestamp is not None
-        if after.timestamp - before.timestamp == timedelta(
-            minutes=time_utils.INTERVAL_MINUTES
-        ):
+        if _follows(after.timestamp, before.timestamp):
             continue
         change = (
             after.energy.battery_soe_start - before.energy.battery_soe_end
@@ -1342,7 +1358,9 @@ def analyze_period(
         missed_savings=missed,
         captured_percent=captured,
         comparison_start=first_timestamp.isoformat(),
-        comparison_end=(last_timestamp + timedelta(minutes=15)).isoformat(),
+        comparison_end=time_utils.period_start(
+            last_timestamp.date(), actual[-1].period + 1
+        ).isoformat(),
         initial_energy_kwh=actual[0].energy.battery_soe_start,
         terminal_energy_kwh=terminal_energy,
         terminal_timestamp=terminal_timestamp.isoformat(),

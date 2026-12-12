@@ -3,6 +3,7 @@ Complete replacement for battery_system.py that preserves ALL functionality.
 
 """
 
+import copy
 import json
 import logging
 import os
@@ -4969,8 +4970,15 @@ class BatterySystemManager:
         Every period is modelled with the settings BESS runs with now, so the
         result is an estimate and says so.
         """
+        # Snapshots: settings saved while the analysis runs update the live
+        # objects in place, and must change neither this analysis nor the
+        # cache key it is stored under.
+        # replace() re-derives the reserve and ceiling from the copied
+        # capacity and SOC limits, so a snapshot taken mid-save is consistent.
         model = HindsightModel(
-            self.battery_settings, self.home_settings, self.platform_capabilities
+            replace(self.battery_settings),
+            copy.deepcopy(self.home_settings),
+            self.platform_capabilities,
         )
         flows = set(
             self.sensor_collector.energy_flow_calculator.sensor_to_flow_map.values()
@@ -5024,7 +5032,18 @@ class BatterySystemManager:
             # closing level; its later quarters do not affect this period.
             opening_row_marker(self.daily_view_store, following),
             (
-                (now.date(), time_utils.timestamp_to_period_index(now))
+                # From this one clock reading: a second one, after midnight,
+                # would put `now` on yesterday.
+                (
+                    now.date(),
+                    int(
+                        (
+                            now.timestamp()
+                            - time_utils.period_start(now.date(), 0).timestamp()
+                        )
+                        // (time_utils.INTERVAL_MINUTES * 60)
+                    ),
+                )
                 if following > now.date()
                 else None
             ),

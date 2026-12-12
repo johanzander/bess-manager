@@ -431,7 +431,7 @@ The system supports multiple inverter platforms, each with a dedicated controlle
 |---|---|---|---|---|
 | `growatt_server_min` | Growatt MIC/MIN/MOD/MID | `growatt_server` (cloud) | TOU service calls | `GrowattMinController` |
 | `growatt_server_sph` | Growatt SPH | `growatt_server` (cloud) | AC charge/discharge periods | `GrowattSphController` |
-| `solax_modbus_growatt_min` | Growatt MIC/MIN/MOD/MID (GEN4) | `solax_modbus` (local Modbus) | TOU entity writes, or VPP power commands *(experimental)* | `SolaxModbusGrowattController` |
+| `solax_modbus_growatt_min` | Growatt MIC/MIN/MOD/MID (GEN4) | `solax_modbus` (local Modbus) | TOU entity writes, or VPP power commands | `SolaxModbusGrowattController` |
 | `solax_modbus_growatt_sph` | Growatt MIX/SPA/SPH (GEN3) | `solax_modbus` (local Modbus) | Monitoring; schedule control via VPP power commands *(experimental)* | `SolaxModbusGrowattController` |
 | `solax_modbus_native` | SolaX | `solax_modbus` (local Modbus) | VPP active-power commands | `SolaxController` |
 | `solis_modbus` | Solis hybrid | `solis_modbus` (local Modbus) | Grid Time of Use v2 period writes | `SolisModbusController` |

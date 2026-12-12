@@ -82,7 +82,7 @@ The built-in AI Analyst explains every decision in plain language: *"why did the
 
 | Inverters | Electricity markets | Optional |
 |---|---|---|
-| **Growatt MIC/MIN/MOD/MID** — cloud or Modbus (TOU, VPP *exp.*) | **Nordpool** — SE, NO, FI, DK, EE, LT, LV | **Solcast** / other solar forecast |
+| **Growatt MIC/MIN/MOD/MID** — cloud or Modbus (TOU or VPP) | **Nordpool** — SE, NO, FI, DK, EE, LT, LV | **Solcast** / other solar forecast |
 | **Growatt SPH** — cloud or Modbus (VPP *exp.*) | **Octopus Energy Agile** — UK import/export | **InfluxDB** — historical data |
 | **SolaX** — Solax modbus | **ENTSO-e / Belpex** — European day-ahead | **Tibber** — power monitoring |
 | **Solis** — [solis_modbus](https://github.com/Pho3niX90/solis_modbus) | | |

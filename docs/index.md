@@ -60,7 +60,7 @@ hide:
 
 === "Inverters"
 
-    - **Growatt MIC/MIN/MOD/MID** — Growatt Server (cloud) or Modbus (local, TOU or VPP *(VPP experimental)*)
+    - **Growatt MIC/MIN/MOD/MID** — Growatt Server (cloud) or Modbus (local, TOU or VPP)
     - **Growatt SPH** — Growatt Server (cloud) or Modbus (local, VPP *(experimental)*)
     - **SolaX** — Solax modbus integration
     - **Solis** — [solis_modbus](https://github.com/Pho3niX90/solis_modbus) integration (local Modbus)

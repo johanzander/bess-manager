@@ -3,9 +3,9 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from core.bess.settings import (
-    ExportTimeWindow,
+    PriceAdjustmentWindow,
     PriceSettings,
-    parse_export_time_windows,
+    parse_price_adjustment_windows,
 )
 
 
@@ -19,14 +19,14 @@ from core.bess.settings import (
     ],
 )
 def test_parses_valid_window_ranges(start: str, end: str) -> None:
-    windows = parse_export_time_windows([{"start": start, "end": end}])
+    windows = parse_price_adjustment_windows([{"start": start, "end": end}])
 
-    assert windows == [ExportTimeWindow(start=start, end=end)]
+    assert windows == [PriceAdjustmentWindow(start=start, end=end)]
 
 
 @pytest.mark.parametrize("op", ["any", "gt", "ge", "eq", "lt", "le"])
 def test_parses_supported_spot_operators(op: str) -> None:
-    windows = parse_export_time_windows(
+    windows = parse_price_adjustment_windows(
         [{"start": "06:00", "end": "22:00", "op": op, "threshold": 0.1}]
     )
 
@@ -62,12 +62,12 @@ def test_rejects_malformed_window_with_index_and_field(
     window: dict[str, object], invalid_field: str
 ) -> None:
     with pytest.raises(ValueError, match=rf"export_time_windows\[0\].{invalid_field}"):
-        parse_export_time_windows([window])
+        parse_price_adjustment_windows([window])
 
 
 def test_rejects_non_object_window_with_index() -> None:
     with pytest.raises(ValueError, match=r"export_time_windows\[0\]"):
-        parse_export_time_windows([42])
+        parse_price_adjustment_windows([42])
 
 
 def test_each_price_settings_instance_gets_an_independent_window_list() -> None:
@@ -105,8 +105,8 @@ def test_update_rejects_unknown_key_before_mutating_settings() -> None:
     assert settings.area == ""
 
 
-def test_export_time_window_is_immutable() -> None:
-    window = ExportTimeWindow(start="06:00", end="22:00")
+def test_price_adjustment_window_is_immutable() -> None:
+    window = PriceAdjustmentWindow(start="06:00", end="22:00")
 
     with pytest.raises(FrozenInstanceError):
         window.amount = 0.1  # type: ignore[misc]

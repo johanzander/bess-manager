@@ -18,7 +18,7 @@ from core.bess.price_manager import (
     PriceManager,
     PriceSource,
 )
-from core.bess.settings import ExportTimeWindow, PriceSettings
+from core.bess.settings import PriceAdjustmentWindow, PriceSettings
 
 
 def test_direct_price_initialization() -> None:
@@ -110,7 +110,7 @@ def test_export_formula_applies_vat_and_post_vat_fees() -> None:
         export_vat_multiplier=1.21,
         export_additional_costs=-0.02,
         export_time_windows=[
-            ExportTimeWindow(
+            PriceAdjustmentWindow(
                 start="06:00",
                 end="22:00",
                 spot_factor=0.5,
@@ -137,8 +137,10 @@ def test_import_windows_adjust_only_matching_buy_prices_before_vat() -> None:
         tax_reduction=0.0,
         area="SE4",
         import_time_windows=[
-            ExportTimeWindow("06:00", "07:00", 0.5, -0.02, "gt", 0.1),
-            ExportTimeWindow("06:00", "07:00", amount=0.01, op="eq", threshold=0.25),
+            PriceAdjustmentWindow("06:00", "07:00", 0.5, -0.02, "gt", 0.1),
+            PriceAdjustmentWindow(
+                "06:00", "07:00", amount=0.01, op="eq", threshold=0.25
+            ),
         ],
     )
 
@@ -197,7 +199,7 @@ def test_approved_export_pricing_examples() -> None:
         tax_reduction=-0.01,
         area="SE4",
         export_time_windows=[
-            ExportTimeWindow(
+            PriceAdjustmentWindow(
                 start="06:00",
                 end="22:00",
                 spot_factor=0.5,
@@ -231,7 +233,7 @@ def test_price_data_applies_export_windows_and_keeps_buy_formula_unchanged() -> 
         tax_reduction=-0.01,
         area="SE4",
         export_time_windows=[
-            ExportTimeWindow("06:00", "22:00", spot_factor=0.5, op="gt")
+            PriceAdjustmentWindow("06:00", "22:00", spot_factor=0.5, op="gt")
         ],
     )
 
@@ -265,7 +267,7 @@ def test_export_window_conditions_compare_raw_spot_including_threshold_equality(
         tax_reduction=0.0,
         area="SE4",
         export_time_windows=[
-            ExportTimeWindow(
+            PriceAdjustmentWindow(
                 start="00:00",
                 end="00:00",
                 spot_factor=0.5,
@@ -292,8 +294,8 @@ def test_overlapping_export_windows_add_their_factors_and_amounts() -> None:
         tax_reduction=-0.01,
         area="SE4",
         export_time_windows=[
-            ExportTimeWindow("06:00", "12:00", spot_factor=0.5, amount=0.01),
-            ExportTimeWindow("10:00", "22:00", spot_factor=0.25, amount=-0.02),
+            PriceAdjustmentWindow("06:00", "12:00", spot_factor=0.5, amount=0.01),
+            PriceAdjustmentWindow("10:00", "22:00", spot_factor=0.25, amount=-0.02),
         ],
     )
 
@@ -313,8 +315,8 @@ def test_export_windows_match_start_inclusive_end_exclusive_and_overnight_ranges
         tax_reduction=0.0,
         area="SE4",
         export_time_windows=[
-            ExportTimeWindow("22:00", "06:00", spot_factor=0.5),
-            ExportTimeWindow("06:10", "07:00", spot_factor=0.25),
+            PriceAdjustmentWindow("22:00", "06:00", spot_factor=0.5),
+            PriceAdjustmentWindow("06:10", "07:00", spot_factor=0.25),
         ],
     )
 
@@ -338,13 +340,29 @@ def test_export_windows_require_explicit_date_and_aligned_period_data() -> None:
         additional_costs=0.0,
         tax_reduction=0.0,
         area="SE4",
-        export_time_windows=[ExportTimeWindow("06:00", "22:00", spot_factor=0.5)],
+        export_time_windows=[PriceAdjustmentWindow("06:00", "22:00", spot_factor=0.5)],
     )
 
     with pytest.raises(SystemConfigurationError, match="explicit date"):
         pm.get_sell_prices(raw_prices=[0.25] * 96)
-    with pytest.raises(SystemConfigurationError, match="96 periods"):
+    with pytest.raises(PriceDataUnavailableError, match="96 periods"):
         pm.get_sell_prices(target_date=day, raw_prices=[0.25] * 95)
+
+
+@pytest.mark.parametrize("direction", ["import", "export"])
+def test_partial_day_with_windows_reads_as_unavailable_prices(direction: str) -> None:
+    window = [PriceAdjustmentWindow("06:00", "22:00", spot_factor=0.5)]
+    pm = PriceManager(
+        price_source=MockSource([0.25] * 40),
+        markup_rate=0.0,
+        vat_multiplier=1.0,
+        additional_costs=0.0,
+        tax_reduction=0.0,
+        area="SE4",
+        **{f"{direction}_time_windows": window},
+    )
+
+    assert pm.get_tomorrow_prices() == []
 
 
 @pytest.mark.parametrize(
@@ -366,7 +384,7 @@ def test_export_windows_follow_dst_aware_local_period_starts(
         additional_costs=0.0,
         tax_reduction=0.0,
         area="SE4",
-        export_time_windows=[ExportTimeWindow("02:00", "03:00", spot_factor=0.5)],
+        export_time_windows=[PriceAdjustmentWindow("02:00", "03:00", spot_factor=0.5)],
     )
 
     prices = pm.get_sell_prices(target_date=day, raw_prices=[0.25] * period_count)
@@ -569,7 +587,9 @@ def test_vat_inclusive_spot_respects_exact_window_threshold(
 ) -> None:
     controller = MagicMock()
     controller._api_request.return_value = {"attributes": {"today": gross_prices * 32}}
-    window = ExportTimeWindow("00:00", "00:00", amount=0.4, op=op, threshold=threshold)
+    window = PriceAdjustmentWindow(
+        "00:00", "00:00", amount=0.4, op=op, threshold=threshold
+    )
     manager = PriceManager(
         price_source=HomeAssistantSource(controller, entity="sensor.nordpool_test"),
         markup_rate=0,
@@ -601,7 +621,9 @@ def test_official_nordpool_spot_respects_exact_window_threshold(
     controller._service_call_with_retry.return_value = {
         "service_response": {"SE4": [{"price": price} for price in prices_mwh * 32]}
     }
-    window = ExportTimeWindow("00:00", "00:00", amount=0.4, op=op, threshold=0.05016)
+    window = PriceAdjustmentWindow(
+        "00:00", "00:00", amount=0.4, op=op, threshold=0.05016
+    )
     manager = PriceManager(
         price_source=OfficialNordpoolSource(
             controller, config_entry_id="entry", area="SE4"

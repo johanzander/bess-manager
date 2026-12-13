@@ -436,6 +436,16 @@ describe('PricingFormSection', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it('accepts a comma as the decimal separator, as comma-decimal locales type it', () => {
+    const onChange = vi.fn();
+    render(<PricingFormSection form={BASE_FORM} onChange={onChange} />);
+
+    fireEvent.change(screen.getByLabelText('Supplier markup'), { target: { value: '0,08' } });
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ markupRate: 0.08 }));
+  });
+
   it('adds, edits, and removes export time windows without enabling adjustments', () => {
     render(<StatefulPricingForm />);
     const editor = within(screen.getByTestId('export-price-adjustment-windows-editor'));

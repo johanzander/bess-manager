@@ -636,7 +636,15 @@ class TestSetupComplete:
         assert elec["export_additional_costs"] == -0.02
         assert elec["export_time_windows"][0]["spot_factor"] == 0.5
         assert elec["import_time_windows"] == [
-            {"start": "06:00", "end": "07:00", "spot_factor": 0.2}
+            {
+                "start": "06:00",
+                "end": "07:00",
+                "spot_factor": 0.2,
+                "amount": 0.0,
+                "op": "any",
+                "threshold": 0.0,
+                "months": [],
+            }
         ]
         live_price = next(
             call[0][0]["price"]

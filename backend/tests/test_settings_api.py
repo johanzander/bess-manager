@@ -227,6 +227,22 @@ class TestGetSettings:
         resp = _client.get("/api/settings")
         assert resp.json()["realtimeFuseGuardSupported"] is True
 
+    def test_unparseable_stored_window_still_loads_for_correction(
+        self, mock_controller: MagicMock
+    ) -> None:
+        """A hand-edited window the model rejects must not fail GET, or the
+        Settings page could never load to fix it."""
+        mock_controller.settings_store.data["electricity_price"][
+            "export_time_windows"
+        ] = [{"start": "7:00", "end": "22:00", "months": [13]}]
+
+        resp = _client.get("/api/settings")
+
+        assert resp.status_code == 200
+        assert resp.json()["electricityPrice"]["exportTimeWindows"] == [
+            {"start": "7:00", "end": "22:00", "months": [13]}
+        ]
+
 
 # ===========================================================================
 # PATCH /api/settings — routing and conversion
@@ -678,6 +694,7 @@ class TestPatchSettingsExportPricing:
         ("key", "value", "field"),
         [
             ("exportVatMultiplier", None, "export_vat_multiplier"),
+            ("exportVatMultiplier", 0.5, "export_vat_multiplier"),
             ("exportAdditionalCosts", "0.10", "export_additional_costs"),
         ],
     )

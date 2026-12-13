@@ -54,7 +54,7 @@ from core.bess.settings import (
     PriceSettings,
     canonicalize_consumption_strategy,
     check_settings_update,
-    parse_export_time_windows,
+    parse_price_adjustment_windows,
     validate_grid_tariff,
 )
 from core.bess.settings_store import (
@@ -237,6 +237,24 @@ def _check_model_update(
         raise HTTPException(status_code=422, detail=str(e)) from e
 
 
+def _complete_price_windows(price_updates: dict[str, Any]) -> dict[str, Any]:
+    """Expand the price windows in ``price_updates`` to every field.
+
+    Windows are persisted complete so GET /api/settings can return them
+    without parsing: a stored entry that no longer parses must not stop the
+    Settings page from loading, or the user could never correct it there.
+    Call only after _check_model_update has accepted ``price_updates``.
+    """
+    return {
+        field: [
+            {**dataclasses.asdict(window), "months": list(window.months)}
+            for window in parse_price_adjustment_windows(price_updates[field], field)
+        ]
+        for field in ("import_time_windows", "export_time_windows")
+        if field in price_updates
+    }
+
+
 def _validate_managed_load_sensors(home_section: dict) -> None:
     """Raise HTTPException(422) if managed_load_sensors isn't a list of entity IDs.
 
@@ -360,12 +378,6 @@ async def get_settings():
         battery["reserved_capacity"] = battery["min_soe_kwh"]
         data["battery"] = battery
 
-        if "electricity_price" in data:
-            price = data["electricity_price"]
-            for field in ("import_time_windows", "export_time_windows"):
-                if field in price:
-                    price[field] = parse_export_time_windows(price[field], field)
-
         # Enrich the inverter section with the domain vendor service calls
         # actually go to, so the UI can show the platform default as a
         # placeholder without duplicating PLATFORM_SERVICE_DOMAIN client-side.
@@ -442,7 +454,10 @@ async def patch_settings(updates: dict):
                 price_updates,
             )
             _check_model_update(bess_controller.system.price_settings, price_section)
-            normalized_updates["electricity_price"] = price_section
+            normalized_updates["electricity_price"] = {
+                **price_section,
+                **_complete_price_windows(price_updates),
+            }
 
         for store_key, snake_data in normalized_updates.items():
             # Validate before persisting — sensors need entity ID format checked first.
@@ -3457,6 +3472,7 @@ async def setup_complete(payload: APISetupCompletePayload):
             price_updates["area"] = area
         if price_updates:
             _check_model_update(bess_controller.system.price_settings, price_updates)
+            price_updates.update(_complete_price_windows(price_updates))
 
         sections: dict = {}
 

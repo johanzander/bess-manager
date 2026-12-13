@@ -38,7 +38,9 @@ export function PriceNumberField({
 
   const handleChange = (raw: string) => {
     setDraft(raw);
-    const parsed = Number(raw);
+    // Comma-decimal locales (sv, de, fr) type "0,08", and their decimal
+    // keypad offers no "." at all.
+    const parsed = Number(raw.replace(',', '.'));
     if (raw.trim() === '' || !Number.isFinite(parsed)) {
       setError('Enter a number.');
       return;

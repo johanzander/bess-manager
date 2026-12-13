@@ -127,7 +127,7 @@ def validate_grid_tariff(year_round: list[float], summer: list[float]) -> None:
 
 
 @dataclass(frozen=True)
-class ExportTimeWindow:
+class PriceAdjustmentWindow:
     """A local-time price adjustment with an optional month filter."""
 
     start: str
@@ -139,7 +139,7 @@ class ExportTimeWindow:
     months: tuple[int, ...] = ()
 
 
-_EXPORT_TIME_WINDOW_FIELDS = {
+_PRICE_ADJUSTMENT_WINDOW_FIELDS = {
     "start",
     "end",
     "spot_factor",
@@ -148,7 +148,7 @@ _EXPORT_TIME_WINDOW_FIELDS = {
     "threshold",
     "months",
 }
-_EXPORT_TIME_WINDOW_OPERATORS = {"any", "gt", "ge", "eq", "lt", "le"}
+_PRICE_ADJUSTMENT_WINDOW_OPERATORS = {"any", "gt", "ge", "eq", "lt", "le"}
 
 
 def _validate_window_time(value: Any, field: str) -> str:
@@ -173,20 +173,20 @@ def _validate_price_number(value: Any, field: str) -> float:
     return numeric_value
 
 
-def parse_export_time_windows(
+def parse_price_adjustment_windows(
     value: Any, field: str = "export_time_windows"
-) -> list[ExportTimeWindow]:
+) -> list[PriceAdjustmentWindow]:
     """Validate and parse stored/API price-window dictionaries."""
     if not isinstance(value, list):
         raise ValueError(f"{field} must be a list")
 
-    windows: list[ExportTimeWindow] = []
+    windows: list[PriceAdjustmentWindow] = []
     for index, window in enumerate(value):
         path = f"{field}[{index}]"
         if not isinstance(window, Mapping):
             raise ValueError(f"{path} must be an object")
 
-        unknown_fields = window.keys() - _EXPORT_TIME_WINDOW_FIELDS
+        unknown_fields = window.keys() - _PRICE_ADJUSTMENT_WINDOW_FIELDS
         if unknown_fields:
             field_name = sorted(unknown_fields, key=str)[0]
             raise ValueError(f"{path}.{field_name} is not a supported field")
@@ -198,10 +198,10 @@ def parse_export_time_windows(
         start = _validate_window_time(window["start"], f"{path}.start")
         end = _validate_window_time(window["end"], f"{path}.end")
         op = window.get("op", "any")
-        if not isinstance(op, str) or op not in _EXPORT_TIME_WINDOW_OPERATORS:
+        if not isinstance(op, str) or op not in _PRICE_ADJUSTMENT_WINDOW_OPERATORS:
             raise ValueError(
                 f"{path}.op must be one of "
-                f"{', '.join(sorted(_EXPORT_TIME_WINDOW_OPERATORS))}"
+                f"{', '.join(sorted(_PRICE_ADJUSTMENT_WINDOW_OPERATORS))}"
             )
 
         months = window.get("months", [])
@@ -211,7 +211,7 @@ def parse_export_time_windows(
             raise ValueError(f"{path}.months must be a list of integers from 1 to 12")
 
         windows.append(
-            ExportTimeWindow(
+            PriceAdjustmentWindow(
                 start=start,
                 end=end,
                 spot_factor=_validate_price_number(
@@ -244,8 +244,8 @@ class PriceSettings:
     export_spot_multiplier: float = EXPORT_SPOT_MULTIPLIER
     export_vat_multiplier: float = EXPORT_VAT_MULTIPLIER
     export_additional_costs: float = EXPORT_ADDITIONAL_COSTS
-    export_time_windows: list[ExportTimeWindow] = field(default_factory=list)
-    import_time_windows: list[ExportTimeWindow] = field(default_factory=list)
+    export_time_windows: list[PriceAdjustmentWindow] = field(default_factory=list)
+    import_time_windows: list[PriceAdjustmentWindow] = field(default_factory=list)
     use_actual_price: bool = USE_ACTUAL_PRICE
     grid_tariff_hourly: list[float] = field(default_factory=list)
     grid_tariff_summer_hourly: list[float] = field(default_factory=list)
@@ -269,9 +269,16 @@ class PriceSettings:
                 normalized_values[field_name] = _validate_price_number(
                     normalized_values[field_name], field_name
                 )
+        if (
+            "export_vat_multiplier" in normalized_values
+            and normalized_values["export_vat_multiplier"] < 1.0
+        ):
+            raise ValueError(
+                "export_vat_multiplier must be at least 1.0 (VAT cannot be negative)"
+            )
         for field_name in ("import_time_windows", "export_time_windows"):
             if field_name in normalized_values:
-                normalized_values[field_name] = parse_export_time_windows(
+                normalized_values[field_name] = parse_price_adjustment_windows(
                     normalized_values[field_name], field_name
                 )
 

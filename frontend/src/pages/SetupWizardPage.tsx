@@ -176,11 +176,12 @@ const SetupWizardPage: React.FC = () => {
       const autoArea = hasOfficialNordpool ? d.nordpoolArea : d.nordpoolCustomArea;
       setPricingForm(f => ({
         ...f,
-        // Only seed spot-multiplier defaults when the provider is newly
-        // auto-detected (changing) — never on a re-scan of an already
-        // configured provider, or this would clobber a saved custom
-        // contract-specific value (e.g. a real Luminus vs. non-Luminus
-        // ENTSO-e multiplier) every time the wizard mounts or rescans.
+        // Provider pricing defaults (and the discovered VAT) seed only a new
+        // install. A re-run keeps the saved values even when discovery
+        // switches provider: they describe the user's contract (e.g. a real
+        // Luminus vs. non-Luminus ENTSO-e multiplier), not the provider.
+        // Within a new install, seed only when the detected provider changes,
+        // so a rescan never overwrites values already edited in this wizard.
         ...(wizardNeededRef.current && autoProvider && autoProvider !== f.provider
           ? (d.pricingDefaults ?? {})
           : {}),

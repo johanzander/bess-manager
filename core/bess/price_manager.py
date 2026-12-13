@@ -18,7 +18,7 @@ from .free_import_overlay import apply_free_import_windows
 from .settings import (
     FREE_IMPORT_PRICE,
     GRID_TARIFF_SUMMER_MONTHS,
-    ExportTimeWindow,
+    PriceAdjustmentWindow,
 )
 
 logger = logging.getLogger(__name__)
@@ -465,8 +465,8 @@ class PriceManager:
         ) = None,
         export_vat_multiplier: float = 1.0,
         export_additional_costs: float = 0.0,
-        export_time_windows: list[ExportTimeWindow] | None = None,
-        import_time_windows: list[ExportTimeWindow] | None = None,
+        export_time_windows: list[PriceAdjustmentWindow] | None = None,
+        import_time_windows: list[PriceAdjustmentWindow] | None = None,
     ) -> None:
         """Initialize the price manager.
 
@@ -599,7 +599,7 @@ class PriceManager:
 
     @staticmethod
     def _window_adjustments(
-        windows: list[ExportTimeWindow],
+        windows: list[PriceAdjustmentWindow],
         direction: str,
         base_price: float,
         target_date: date | None,
@@ -670,13 +670,17 @@ class PriceManager:
                 message=f"{direction} time-window calculations from raw prices require an explicit date."
             )
 
+        # A short or partial source response is missing data, not a bad
+        # configuration: callers that tolerate unavailable prices must see it
+        # as such, the same as they would without any windows configured.
         expected_periods = time_utils.get_period_count(target_date)
         if len(raw_prices) != expected_periods:
-            raise SystemConfigurationError(
+            raise PriceDataUnavailableError(
+                date=target_date,
                 message=(
                     f"{direction} time windows for {target_date} require exactly "
                     f"{expected_periods} periods, got {len(raw_prices)}."
-                )
+                ),
             )
 
     def _calculate_sell_price(

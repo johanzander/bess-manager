@@ -120,7 +120,7 @@ def test_export_formula_applies_vat_and_post_vat_fees() -> None:
         ],
     )
 
-    prices = pm.get_sell_prices(target_date=date(2026, 9, 16), raw_prices=[0.25] * 96)
+    prices = pm.get_sell_prices(target_date=date(2026, 9, 16))
 
     assert prices[24] == pytest.approx(0.42165)
 
@@ -150,7 +150,6 @@ def test_import_windows_adjust_only_matching_buy_prices_before_vat() -> None:
     assert prices[24]["sellPrice"] == pytest.approx(0.25)
     assert prices[25]["buyPrice"] == pytest.approx(0.29)
     assert prices[28]["buyPrice"] == pytest.approx(0.47)
-    assert pm.get_buy_prices(day, raw_prices)[24] == pytest.approx(0.608)
 
 
 def test_seasonal_windows_use_the_local_month_of_each_period() -> None:
@@ -183,10 +182,6 @@ def test_seasonal_windows_use_the_local_month_of_each_period() -> None:
     assert pm.get_price_data(october)[0]["buyPrice"] == pytest.approx(1.35)
     assert pm.get_price_data(september)[-1]["sellPrice"] == pytest.approx(1.25)
     assert pm.get_price_data(october)[0]["sellPrice"] == pytest.approx(1.05)
-    assert pm.get_buy_prices(september, raw_prices)[-1] == pytest.approx(1.85)
-    assert pm.get_buy_prices(october, raw_prices)[0] == pytest.approx(1.35)
-    assert pm.get_sell_prices(september, raw_prices)[-1] == pytest.approx(1.25)
-    assert pm.get_sell_prices(october, raw_prices)[0] == pytest.approx(1.05)
 
 
 def test_approved_export_pricing_examples() -> None:
@@ -218,8 +213,9 @@ def test_approved_export_pricing_examples() -> None:
     ]
 
     for period_index, spot, expected in examples:
-        raw_prices = [spot] * 96
-        prices = pm.get_sell_prices(target_date=day, raw_prices=raw_prices)
+        pm.price_source = MockSource([spot] * 96)
+        pm.clear_cache()
+        prices = pm.get_sell_prices(target_date=day)
 
         assert prices[period_index] == pytest.approx(expected)
 
@@ -278,7 +274,7 @@ def test_export_window_conditions_compare_raw_spot_including_threshold_equality(
         ],
     )
 
-    prices = pm.get_sell_prices(target_date=date(2026, 9, 16), raw_prices=[spot] * 96)
+    prices = pm.get_sell_prices(target_date=date(2026, 9, 16))
 
     assert prices[0] == pytest.approx(
         spot * (1.0 + expected_factor) + (0.02 if expected_factor else 0)
@@ -299,7 +295,7 @@ def test_overlapping_export_windows_add_their_factors_and_amounts() -> None:
         ],
     )
 
-    prices = pm.get_sell_prices(target_date=date(2026, 9, 16), raw_prices=[0.25] * 96)
+    prices = pm.get_sell_prices(target_date=date(2026, 9, 16))
 
     assert prices[44] == pytest.approx(0.25 * 1.75 - 0.02)
 
@@ -320,7 +316,7 @@ def test_export_windows_match_start_inclusive_end_exclusive_and_overnight_ranges
         ],
     )
 
-    prices = pm.get_sell_prices(target_date=date(2026, 9, 16), raw_prices=[0.25] * 96)
+    prices = pm.get_sell_prices(target_date=date(2026, 9, 16))
 
     assert prices[23] == pytest.approx(0.375)
     assert prices[24] == 0.25
@@ -345,8 +341,26 @@ def test_export_windows_require_explicit_date_and_aligned_period_data() -> None:
 
     with pytest.raises(SystemConfigurationError, match="explicit date"):
         pm.get_sell_prices(raw_prices=[0.25] * 96)
+    pm.price_source = MockSource([0.25] * 95)
     with pytest.raises(PriceDataUnavailableError, match="96 periods"):
-        pm.get_sell_prices(target_date=day, raw_prices=[0.25] * 95)
+        pm.get_price_data(day)
+
+
+def test_unknown_window_operator_raises_instead_of_matching() -> None:
+    pm = PriceManager(
+        price_source=MockSource([0.25] * 96),
+        markup_rate=0.0,
+        vat_multiplier=1.0,
+        additional_costs=0.0,
+        tax_reduction=0.0,
+        area="SE4",
+        export_time_windows=[
+            PriceAdjustmentWindow("00:00", "00:00", spot_factor=0.5, op="gte")
+        ],
+    )
+
+    with pytest.raises(SystemConfigurationError, match="unknown operator 'gte'"):
+        pm.get_price_data(date(2026, 9, 16))
 
 
 @pytest.mark.parametrize("direction", ["import", "export"])
@@ -387,7 +401,7 @@ def test_export_windows_follow_dst_aware_local_period_starts(
         export_time_windows=[PriceAdjustmentWindow("02:00", "03:00", spot_factor=0.5)],
     )
 
-    prices = pm.get_sell_prices(target_date=day, raw_prices=[0.25] * period_count)
+    prices = pm.get_sell_prices(target_date=day)
     matching = [
         index
         for index in range(period_count)

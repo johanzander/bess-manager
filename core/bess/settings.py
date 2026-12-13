@@ -16,8 +16,9 @@ For production configuration, all user-facing values must be properly configured
 
 import copy
 import math
+import operator
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any
@@ -148,7 +149,16 @@ _PRICE_ADJUSTMENT_WINDOW_FIELDS = {
     "threshold",
     "months",
 }
-_PRICE_ADJUSTMENT_WINDOW_OPERATORS = {"any", "gt", "ge", "eq", "lt", "le"}
+# The one list of window operators: parsing accepts exactly these keys, and
+# PriceManager compares the spot price with the function stored under each.
+PRICE_ADJUSTMENT_WINDOW_OPERATORS: dict[str, Callable[[float, float], bool]] = {
+    "any": lambda _price, _threshold: True,
+    "gt": operator.gt,
+    "ge": operator.ge,
+    "eq": operator.eq,
+    "lt": operator.lt,
+    "le": operator.le,
+}
 
 
 def _validate_window_time(value: Any, field: str) -> str:
@@ -198,10 +208,10 @@ def parse_price_adjustment_windows(
         start = _validate_window_time(window["start"], f"{path}.start")
         end = _validate_window_time(window["end"], f"{path}.end")
         op = window.get("op", "any")
-        if not isinstance(op, str) or op not in _PRICE_ADJUSTMENT_WINDOW_OPERATORS:
+        if not isinstance(op, str) or op not in PRICE_ADJUSTMENT_WINDOW_OPERATORS:
             raise ValueError(
                 f"{path}.op must be one of "
-                f"{', '.join(sorted(_PRICE_ADJUSTMENT_WINDOW_OPERATORS))}"
+                f"{', '.join(sorted(PRICE_ADJUSTMENT_WINDOW_OPERATORS))}"
             )
 
         months = window.get("months", [])

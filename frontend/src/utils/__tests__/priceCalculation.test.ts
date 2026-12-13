@@ -328,8 +328,16 @@ describe('export pricing previews', () => {
     const settings = makeSettings({ vatMultiplier: 1.257, exportVatMultiplier: 1.1937 })
 
     expect(vatMultiplierToPercent(settings.vatMultiplier)).toBeCloseTo(25.7, 12)
-    expect(vatPercentToMultiplier(25.7)).toBeCloseTo(1.257, 12)
     expect(settings.vatMultiplier).toBe(1.257)
     expect(settings.exportVatMultiplier).toBe(1.1937)
+  })
+
+  it.each([
+    [14, 1.14],
+    [25.7, 1.257],
+    [16.6666667, 1.166666667],
+    [200, 3],
+  ])('converts VAT percentage %s to the exact multiplier %s', (percent, multiplier) => {
+    expect(vatPercentToMultiplier(percent)).toBe(multiplier)
   })
 })

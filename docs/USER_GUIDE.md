@@ -320,7 +320,9 @@ crosses midnight; equal times mean all day. Select all months or none for
 year-round use. Overnight windows check each period's own month. If several
 windows match, their **+ Spot factor** and **+ Amount** values are summed before
 VAT. At the exact threshold, “equal to” and the inclusive comparisons match;
-strictly greater or less than do not.
+strictly greater or less than do not. Enter the threshold in your currency
+per kWh, excluding VAT, even if the source publishes per-MWh or VAT-inclusive
+rates.
 
 The **Preview** uses sample spot prices, not live rates. **Base** excludes
 time-window adjustments, and the other columns show their effect by time range.

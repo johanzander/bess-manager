@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import api from '../../lib/api';
@@ -146,6 +147,20 @@ describe('SettingsPage export pricing', () => {
 
     fireEvent.change(exportCosts, { target: { value: String(originalPricing.exportAdditionalCosts) } });
     expect(saveButton).toBeDisabled();
+  });
+
+  it('saves a negative decimal export fee entered one keystroke at a time', async () => {
+    const user = userEvent.setup();
+    persistedSettings.electricityPrice.taxReduction = 0;
+    renderSettingsPage();
+    const exportFee = await screen.findByLabelText('Export fee / compensation');
+
+    await user.clear(exportFee);
+    await user.type(exportFee, '-0.25');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(persistedSettings.electricityPrice.taxReduction).toBe(-0.25);
+    expect(exportFee).toHaveValue('-0.25');
   });
 
   it('restores unsaved export pricing edits after leaving and reopening settings', async () => {

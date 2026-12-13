@@ -7,6 +7,7 @@ instead of sensor attributes, providing compatibility with the core integration.
 
 import logging
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import ClassVar
 
 from . import time_utils
@@ -142,14 +143,10 @@ class OfficialNordpoolSource(PriceSource):
                     ),
                 )
 
-            # Convert price entries to hourly list
-            prices = []
-            for entry in price_entries:
-                # Official integration returns prices in [Currency]/MWh
-                price_mwh = float(entry["price"])
-                # Convert from per MWh to per kWh
-                price_kwh = price_mwh / 1000.0
-                prices.append(price_kwh)
+            # Convert MWh to kWh in decimal so exact window thresholds still match.
+            prices = [
+                float(Decimal(str(entry["price"])) / 1000) for entry in price_entries
+            ]
 
             logger.info(
                 f"Successfully fetched {len(prices)} prices from official Nordpool integration"

@@ -11,6 +11,7 @@ import pytest
 from core.bess import time_utils
 from core.bess.calendar_windows import CalendarWindow
 from core.bess.exceptions import PriceDataUnavailableError, SystemConfigurationError
+from core.bess.official_nordpool_source import OfficialNordpoolSource
 from core.bess.price_manager import (
     HomeAssistantSource,
     MockSource,
@@ -552,17 +553,27 @@ def _quarterly_array(value: float) -> list[float]:
         ("lt", [True, False, False]),
     ],
 )
+@pytest.mark.parametrize(
+    ("vat_multiplier", "gross_prices", "threshold"),
+    [
+        (1.25, [0.3499999, 0.35, 0.3500001], 0.28),
+        (1.14, [0.1139999, 0.114, 0.1140001], 0.1),
+    ],
+)
 def test_vat_inclusive_spot_respects_exact_window_threshold(
-    op: str, matches: list[bool]
+    op: str,
+    matches: list[bool],
+    vat_multiplier: float,
+    gross_prices: list[float],
+    threshold: float,
 ) -> None:
     controller = MagicMock()
-    gross_prices = [0.3499999, 0.35, 0.3500001]
     controller._api_request.return_value = {"attributes": {"today": gross_prices * 32}}
-    window = ExportTimeWindow("00:00", "00:00", amount=0.4, op=op, threshold=0.28)
+    window = ExportTimeWindow("00:00", "00:00", amount=0.4, op=op, threshold=threshold)
     manager = PriceManager(
         price_source=HomeAssistantSource(controller, entity="sensor.nordpool_test"),
         markup_rate=0,
-        vat_multiplier=1.25,
+        vat_multiplier=vat_multiplier,
         additional_costs=0,
         tax_reduction=0,
         area="SE4",
@@ -574,8 +585,40 @@ def test_vat_inclusive_spot_respects_exact_window_threshold(
 
     for entry, gross, match in zip(entries, gross_prices, matches, strict=True):
         adjustment = 0.4 if match else 0.0
-        assert entry["sellPrice"] == pytest.approx(gross / 1.25 + adjustment)
-        assert entry["buyPrice"] == pytest.approx(gross + adjustment * 1.25)
+        assert entry["sellPrice"] == pytest.approx(gross / vat_multiplier + adjustment)
+        assert entry["buyPrice"] == pytest.approx(gross + adjustment * vat_multiplier)
+
+
+@pytest.mark.parametrize(
+    ("op", "matches"),
+    [("eq", [False, True, False]), ("ge", [False, True, True])],
+)
+def test_official_nordpool_spot_respects_exact_window_threshold(
+    op: str, matches: list[bool]
+) -> None:
+    prices_mwh = [50.15999999, 50.16, 50.16000001]
+    controller = MagicMock()
+    controller._service_call_with_retry.return_value = {
+        "service_response": {"SE4": [{"price": price} for price in prices_mwh * 32]}
+    }
+    window = ExportTimeWindow("00:00", "00:00", amount=0.4, op=op, threshold=0.05016)
+    manager = PriceManager(
+        price_source=OfficialNordpoolSource(
+            controller, config_entry_id="entry", area="SE4"
+        ),
+        markup_rate=0,
+        vat_multiplier=1,
+        additional_costs=0,
+        tax_reduction=0,
+        area="SE4",
+        export_time_windows=[window],
+    )
+
+    entries = manager.get_today_prices()[:3]
+
+    for entry, price_mwh, match in zip(entries, prices_mwh, matches, strict=True):
+        expected = price_mwh / 1000 + (0.4 if match else 0.0)
+        assert entry["sellPrice"] == pytest.approx(expected)
 
 
 def test_home_assistant_source_rejects_premarket_tomorrow_mirror() -> None:

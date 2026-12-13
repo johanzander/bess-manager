@@ -364,4 +364,12 @@ export const formatPriceForDisplay = (value: number, precision = 2): string => {
 export const vatMultiplierToPercent = (vatMultiplier: number): number =>
   (vatMultiplier - 1) * 100;
 
-export const vatPercentToMultiplier = (vatPercent: number): number => vatPercent / 100 + 1;
+export const vatPercentToMultiplier = (vatPercent: number): number => {
+  // Add 1 in decimal before converting to a float, so 14% serializes as 1.14.
+  const [mantissa, exponent] = vatPercent.toExponential().split('e');
+  const [whole, fraction = ''] = mantissa.split('.');
+  const decimalPlaces = fraction.length + 2 - Number(exponent);
+  const scale = Math.max(0, decimalPlaces);
+  const percentUnits = BigInt(whole + fraction) * 10n ** BigInt(scale - decimalPlaces);
+  return Number(`${10n ** BigInt(scale) + percentUnits}e-${scale}`);
+};

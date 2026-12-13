@@ -356,10 +356,8 @@ export const buildPricePreview = (
   };
 };
 
-export const formatPriceForDisplay = (value: number, precision = 2): string => {
-  const formatted = value.toFixed(precision);
-  return Number(formatted) === 0 ? (0).toFixed(precision) : formatted;
-};
+export const formatPriceForDisplay = (value: number, precision = 2): string =>
+  String(Number(value.toFixed(precision)));
 
 export const vatMultiplierToPercent = (vatMultiplier: number): number =>
   (vatMultiplier - 1) * 100;

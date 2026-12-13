@@ -159,12 +159,12 @@ test.describe('Settings Page', () => {
     await expect(page.getByText('Loading settings')).not.toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('heading', { name: 'Price Calculation' })).toBeVisible();
     const quarterBuyRow = page.getByRole('table', { name: /buy price preview/i })
-      .getByRole('row', { name: /^0\.2500 / });
+      .getByRole('row', { name: /^0\.25 / });
     const quarterSellRow = page.getByRole('table', { name: /sell price preview/i })
-      .getByRole('row', { name: /^0\.2500 / });
+      .getByRole('row', { name: /^0\.25 / });
     await expect(page.getByLabel('Import VAT', { exact: true })).toHaveValue('25');
     await expect(quarterBuyRow.getByRole('cell').nth(1)).toHaveText('1.4425');
-    await expect(quarterSellRow.getByRole('cell').nth(1)).toHaveText('0.2500');
+    await expect(quarterSellRow.getByRole('cell').nth(1)).toHaveText('0.25');
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
 
     // The preview table stays within the mobile viewport, and its controls
@@ -221,12 +221,12 @@ test.describe('Settings Page', () => {
     const buyEditor = page.getByTestId('import-price-adjustment-windows-editor');
     await buyEditor.getByRole('button', { name: 'Add time window' }).click();
     await buyEditor.getByLabel('+ Amount (window 1)').fill('-0.03');
-    await expect(page.getByTestId('buy-formulas')).toContainText('- 0.0300');
+    await expect(page.getByTestId('buy-formulas')).toContainText('- 0.03');
     await expect(page.getByTestId('sell-formulas')).toContainText('06:00 – 22:00');
     const buyPreview = page.getByRole('table', { name: /buy price preview/i });
     const sellPreview = page.getByRole('table', { name: /sell price preview/i });
-    const quarterBuyRow = buyPreview.getByRole('row', { name: /^0\.2500 / });
-    const quarterSellRow = sellPreview.getByRole('row', { name: /^0\.2500 / });
+    const quarterBuyRow = buyPreview.getByRole('row', { name: /^0\.25 / });
+    const quarterSellRow = sellPreview.getByRole('row', { name: /^0\.25 / });
     await expect(buyPreview.getByRole('columnheader')).toHaveText(['Spot', 'Base', '00:00 – 24:00']);
     await expect(sellPreview.getByRole('columnheader')).toHaveText([
       'Spot', 'Base', '00:00 – 06:00', '06:00 – 22:00', '22:00 – 24:00',
@@ -235,10 +235,10 @@ test.describe('Settings Page', () => {
     const baseBuy = buyBeforeVat * beforePrices.vatMultiplier + beforePrices.additionalCosts;
     const adjustedBuy = (buyBeforeVat - 0.03) * beforePrices.vatMultiplier + beforePrices.additionalCosts;
     await expect(quarterBuyRow.getByRole('cell')).toHaveText([
-      '0.2500', baseBuy.toFixed(4), adjustedBuy.toFixed(4),
+      '0.25', String(Number(baseBuy.toFixed(4))), String(Number(adjustedBuy.toFixed(4))),
     ]);
     await expect(quarterSellRow.getByRole('cell')).toHaveText([
-      '0.2500', '0.2500', '0.2500', '0.3750', '0.2500',
+      '0.25', '0.25', '0.25', '0.375', '0.25',
     ]);
 
     await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -281,7 +281,7 @@ test.describe('Settings Page', () => {
     await page.getByRole('button', { name: 'Remove export window 1' }).click();
     await expect(page.getByTestId('sell-formulas')).toHaveCount(0);
     await expect(page.getByTestId('sell-formula')).toBeVisible();
-    await expect(quarterSellRow.getByRole('cell')).toHaveText(['0.2500', '0.2500', '0.2500']);
+    await expect(quarterSellRow.getByRole('cell')).toHaveText(['0.25', '0.25', '0.25']);
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByText(/saved|success/i).first()).toBeVisible({ timeout: 5_000 });
 

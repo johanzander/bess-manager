@@ -234,9 +234,9 @@ test.describe('Setup Wizard', () => {
       await page.getByLabel('Only when spot is (window 1)').selectOption('gt');
       await page.getByLabel('Spot price threshold (window 1)').fill('0');
       const quarterSpotRow = page.getByRole('table', { name: /sell price preview/i })
-        .getByRole('row', { name: /^0\.2500 / });
+        .getByRole('row', { name: /^0\.25 / });
       const expectedPrice = 0.25 * (sellMultiplier + 0.5) + before.electricityPrice.taxReduction;
-      await expect(quarterSpotRow.getByRole('cell').nth(3)).toHaveText(expectedPrice.toFixed(4));
+      await expect(quarterSpotRow.getByRole('cell').nth(3)).toHaveText(String(Number(expectedPrice.toFixed(4))));
     }
 
     // Step 2 → 3: Pricing

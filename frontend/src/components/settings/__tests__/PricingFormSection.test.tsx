@@ -120,7 +120,7 @@ describe('PricingFormSection', () => {
     expect(within(editor).getByRole('button', { name: 'Add time window' })).toBeInTheDocument();
   });
 
-  it('shows reference pricing formulas and preview values to four decimal places', () => {
+  it('shows up to four decimal places in pricing formulas and previews', () => {
     render(
       <PricingFormSection
         form={{
@@ -145,10 +145,10 @@ describe('PricingFormSection', () => {
     const buySection = screen.getByRole('heading', { name: 'Buy price' }).closest('section')!;
     expect(within(buySection).getByRole('heading', { name: 'Time window adjustments' })).toBeInTheDocument();
     expect(within(screen.getByTestId('buy-formulas')).getByText('08:00 – 10:00')).toBeInTheDocument();
-    expect(within(buySection).getByText(/spot = 0\.05:.*1 \+ 0\.2.*0\.0181.*0\.0100.*0\.1065/)).toBeInTheDocument();
+    expect(within(buySection).getByText(/spot = 0\.05:.*1 \+ 0\.2.*0\.0181.*0\.01\).*0\.1065/)).toBeInTheDocument();
     const sellFormulas = screen.getByTestId('sell-formulas');
     expect(within(sellFormulas).getByText('Sell', { exact: true })).toBeInTheDocument();
-    expect(sellFormulas).toHaveTextContent('- 0.0100');
+    expect(sellFormulas).toHaveTextContent('- 0.01');
 
     const buyPreview = within(buySection).getByRole('table', { name: /buy price preview/i });
     const sellSection = screen.getByRole('heading', { name: 'Sell price' }).closest('section')!;
@@ -162,20 +162,20 @@ describe('PricingFormSection', () => {
     const pricesAt = (table: HTMLElement, spot: string) => within(
       within(table).getByRole('row', { name: new RegExp(`^${spot.replace('.', '\\.')} `) }),
     ).getAllByRole('cell').map(cell => cell.textContent);
-    expect(pricesAt(buyPreview, '0.0500')).toEqual([
-      '0.0500', '0.1889', '0.1889', '0.2131', '0.1889',
+    expect(pricesAt(buyPreview, '0.05')).toEqual([
+      '0.05', '0.1889', '0.1889', '0.2131', '0.1889',
     ]);
-    expect(pricesAt(buyPreview, '0.1000')).toEqual([
-      '0.1000', '0.2494', '0.2494', '0.2494', '0.2494',
+    expect(pricesAt(buyPreview, '0.1')).toEqual([
+      '0.1', '0.2494', '0.2494', '0.2494', '0.2494',
     ]);
-    expect(pricesAt(sellPreview, '0.0500')).toEqual([
-      '0.0500', '0.0400', '0.0400', '0.0650', '0.0400',
+    expect(pricesAt(sellPreview, '0.05')).toEqual([
+      '0.05', '0.04', '0.04', '0.065', '0.04',
     ]);
   });
 
   it.each([
-    { price: 'Buy', windowLabel: 'Import', windowsKey: 'importTimeWindows', base: '0.1250', adjusted: '0.6250' },
-    { price: 'Sell', windowLabel: 'Export', windowsKey: 'exportTimeWindows', base: '0.1000', adjusted: '0.5000' },
+    { price: 'Buy', windowLabel: 'Import', windowsKey: 'importTimeWindows', base: '0.125', adjusted: '0.625' },
+    { price: 'Sell', windowLabel: 'Export', windowsKey: 'exportTimeWindows', base: '0.1', adjusted: '0.5' },
   ] as const)('previews a $price window only in its selected months', ({ price, windowLabel, windowsKey, base, adjusted }) => {
     render(
       <StatefulPricingForm initialForm={{
@@ -189,7 +189,7 @@ describe('PricingFormSection', () => {
     const window = screen.getByRole('group', { name: `${windowLabel} window 1` });
     const preview = within(screen.getByRole('region', { name: `${price} price preview` }));
     const table = preview.getByRole('table');
-    const spotRow = () => within(within(table).getByRole('row', { name: /^0\.1000 / }));
+    const spotRow = () => within(within(table).getByRole('row', { name: /^0\.1 / }));
     expect(spotRow().getByRole('cell', { name: adjusted })).toBeInTheDocument();
     expect(preview.queryByRole('group', { name: 'Preview month' })).not.toBeInTheDocument();
 
@@ -208,7 +208,7 @@ describe('PricingFormSection', () => {
     expect(aprilButton).toHaveAttribute('aria-pressed', 'true');
     expect(octoberButton).toHaveAttribute('aria-pressed', 'false');
     expect(spotRow().queryByRole('cell', { name: adjusted })).not.toBeInTheDocument();
-    expect(spotRow().getAllByRole('cell').map(cell => cell.textContent)).toEqual(['0.1000', base, base]);
+    expect(spotRow().getAllByRole('cell').map(cell => cell.textContent)).toEqual(['0.1', base, base]);
     expect(within(table).queryByText('17:00 – 21:00')).not.toBeInTheDocument();
 
     fireEvent.click(october);
@@ -285,9 +285,9 @@ describe('PricingFormSection', () => {
     expect(formulas.getAllByText('00:00 – 24:00')).toHaveLength(3);
     const winter = formulas.getByText('Jan–Mar, Oct–Nov').parentElement?.parentElement;
     const december = formulas.getByText('Dec').parentElement?.parentElement;
-    expect(winter).toHaveTextContent('+ 0.4000');
-    expect(winter).not.toHaveTextContent('+ 0.2000');
-    expect(december).toHaveTextContent('+ 0.4000 + 0.2000');
+    expect(winter).toHaveTextContent('+ 0.4');
+    expect(winter).not.toHaveTextContent('+ 0.2');
+    expect(december).toHaveTextContent('+ 0.4 + 0.2');
   });
 
   it('shows only the base formulas when no time windows exist', () => {
@@ -295,6 +295,7 @@ describe('PricingFormSection', () => {
       <PricingFormSection
         form={{
           ...BASE_FORM,
+          additionalCosts: 1.03,
           exportSpotMultiplier: 2,
           taxReduction: -0.02,
           exportVatMultiplier: 1.25,
@@ -308,11 +309,13 @@ describe('PricingFormSection', () => {
     expect(within(sellSection).queryByText('Calculation')).not.toBeInTheDocument();
     expect(within(sellSection).queryByTestId('sell-formulas')).not.toBeInTheDocument();
     expect(within(sellSection).getByTestId('sell-formula')).toHaveTextContent(
-      /^\(spot × 2 - 0\.0200\) × 1\.25 \+ 0\.0100$/,
+      /^\(spot × 2 - 0\.02\) × 1\.25 \+ 0\.01$/,
     );
+    const buyPreview = within(screen.getByRole('table', { name: /buy price preview/i }));
     expect(screen.getByTestId('buy-formula')).toHaveTextContent(
-      /^\(spot × 1 \+ 0\.0000\) × 1\.25 \+ 0\.0000$/,
+      /^\(spot × 1 \+ 0\) × 1\.25 \+ 1\.03$/,
     );
+    expect(buyPreview.getByRole('row', { name: /^0 1\.03 1\.03$/ })).toBeInTheDocument();
   });
 
   it('shows time-block sell formulas as bare time ranges with only the adjusted calculation', () => {
@@ -396,7 +399,7 @@ describe('PricingFormSection', () => {
       expect(screen.getByText(side, { exact: true })).toHaveClass('text-gray-900', 'dark:text-white');
       const preview = within(screen.getByRole('table', { name: new RegExp(`${side} price preview`) }));
       expect(preview.getByRole('columnheader', { name: 'Base' })).toHaveClass('text-gray-900', 'dark:text-white');
-      const row = preview.getByRole('row', { name: /^0\.2500 / });
+      const row = preview.getByRole('row', { name: /^0\.25 / });
       expect(within(row).getAllByRole('cell')[1].className).not.toMatch(/text-(blue|green)-/);
     }
   });
@@ -483,9 +486,9 @@ describe('PricingFormSection', () => {
     expect(screen.getByTestId('buy-formula')).toHaveTextContent('(spot ×');
     expect(screen.getByTestId('buy-formula')).toHaveClass('break-words');
     const previewTable = screen.getByRole('table', { name: /sell price preview/i });
-    const spotRow = within(previewTable).getByRole('row', { name: /^0\.2500 / });
+    const spotRow = within(previewTable).getByRole('row', { name: /^0\.25 / });
     expect(within(spotRow).getAllByRole('cell').map(cell => cell.textContent)).toEqual([
-      '0.2500', '0.2500', '0.2500',
+      '0.25', '0.25', '0.25',
     ]);
 
     const sellFormulas = screen.getByTestId('sell-formula');
@@ -494,9 +497,9 @@ describe('PricingFormSection', () => {
       target: { value: '-0.05' },
     });
     expect(sellFormulas.textContent).not.toBe(initialFormula);
-    expect(sellFormulas).toHaveTextContent('- 0.0500');
+    expect(sellFormulas).toHaveTextContent('- 0.05');
     expect(within(spotRow).getAllByRole('cell').map(cell => cell.textContent)).toEqual([
-      '0.2500', '0.2000', '0.2000',
+      '0.25', '0.2', '0.2',
     ]);
   });
 
@@ -511,19 +514,19 @@ describe('PricingFormSection', () => {
     const sellPreview = screen.getByRole('table', { name: /sell price preview/i });
     const initialSellPreview = sellPreview.textContent;
     const buyPreview = screen.getByRole('table', { name: /buy price preview/i });
-    const buyRow = within(buyPreview).getByRole('row', { name: /^0\.2500 / });
+    const buyRow = within(buyPreview).getByRole('row', { name: /^0\.25 / });
     fireEvent.click(buyEditor.getByRole('button', { name: 'Add time window' }));
     fireEvent.change(buyEditor.getByLabelText('+ Amount (window 1)'), { target: { value: '-0.03' } });
-    expect(screen.getByTestId('buy-formulas')).toHaveTextContent('- 0.0300');
+    expect(screen.getByTestId('buy-formulas')).toHaveTextContent('- 0.03');
     expect(sellFormulas.textContent).toBe(initialSellCalculation);
     expect(sellPreview.textContent).toBe(initialSellPreview);
     expect(within(buyRow).getAllByRole('cell').map(cell => cell.textContent)).toEqual([
-      '0.2500', '0.3125', '0.2750',
+      '0.25', '0.3125', '0.275',
     ]);
     fireEvent.click(buyEditor.getByRole('button', { name: 'Remove import window 1' }));
     expect(screen.queryByTestId('buy-formulas')).not.toBeInTheDocument();
     expect(within(buyRow).getAllByRole('cell').map(cell => cell.textContent)).toEqual([
-      '0.2500', '0.3125', '0.3125',
+      '0.25', '0.3125', '0.3125',
     ]);
   });
 
@@ -565,8 +568,8 @@ describe('PricingFormSection', () => {
     render(<PricingFormSection form={{ ...BASE_FORM, taxReduction: -0.05 }} onChange={vi.fn()} />);
 
     const preview = within(screen.getByRole('table', { name: /sell price preview/i }));
-    const row = preview.getByRole('row', { name: /^0\.2500 / });
-    expect(within(row).getAllByRole('cell')[2]).toHaveTextContent('0.2000');
+    const row = preview.getByRole('row', { name: /^0\.25 / });
+    expect(within(row).getAllByRole('cell')[2]).toHaveTextContent(/^0\.2$/);
   });
 
   it('hides Power Down sessions for a non-Octopus provider', () => {

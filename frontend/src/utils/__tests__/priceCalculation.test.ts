@@ -271,7 +271,7 @@ describe('export pricing previews', () => {
     const sellFormula = generateSellFormulas(settings)[0].ranges[0].expression
     expect(buyFormula).toContain('0.0181')
     expect(buyFormula).toContain('0.1065')
-    expect(sellFormula).toContain('- 0.0100')
+    expect(sellFormula).toContain('- 0.01')
     expect(sellFormula).toContain('0.0025')
     expect(sellFormula).toContain('0.0002')
   })
@@ -286,10 +286,10 @@ describe('export pricing previews', () => {
     })
 
     expect(generateBuyFormula(settings).expression).toContain(
-      '(spot × 1 - 0.0100) × 1 - 0.0002',
+      '(spot × 1 - 0.01) × 1 - 0.0002',
     )
     expect(generateSellFormulas(settings)[0].ranges[0].expression).toContain(
-      '(spot × (1 - 0.3) - 0.0100 - 0.0025) × 1 - 0.0002',
+      '(spot × (1 - 0.3) - 0.01 - 0.0025) × 1 - 0.0002',
     )
     expect(generateSellFormulas(settings)[0].ranges[0].expression).toContain(
       '(spot × 0.7 - 0.0125) × 1 - 0.0002',
@@ -300,7 +300,7 @@ describe('export pricing previews', () => {
     const formula = generateSellFormulas(makeSettings())[0].ranges[0]
 
     expect(formula.condition).toBe('all spot prices')
-    expect(formula.expression).toContain('spot × 1 + 0.0000')
+    expect(formula.expression).toContain('spot × 1 + 0)')
   })
 
   it('previews the fixed spot prices without rounding calculated amounts', () => {
@@ -321,7 +321,7 @@ describe('export pricing previews', () => {
     const sellPrice = calculateSellPrice(0, settings, '12:00', 4)
 
     expect(sellPrice).toBe(-0.0004)
-    expect(formatPriceForDisplay(sellPrice)).toBe('0.00')
+    expect(formatPriceForDisplay(sellPrice)).toBe('0')
   })
 
   it('shows VAT percentages while retaining raw multipliers in form state', () => {

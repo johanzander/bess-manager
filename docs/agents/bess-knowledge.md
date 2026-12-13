@@ -875,10 +875,17 @@ doesn't match the schedule:
 
 ## Price Calculation
 
-The optimizer works with buy and sell prices derived from spot prices:
+Buy and sell use separate spot multipliers, VAT, and time windows. Matching
+windows adjust the spot factor and amount before VAT; additional costs are
+signed amounts added after VAT. On export, `tax_reduction` (**Export fee /
+compensation**) is added before VAT, so negative values deduct a fee.
+Windows match the raw spot price and each period's local start time and
+month, including both occurrences of a repeated fall-back time. See
+[Price Calculation](../USER_GUIDE.md#price-calculation) for the full formulas.
 
-    buy_price  = (spot + markup) * VAT_multiplier + additional_costs + grid_tariff[hour]
-    sell_price = spot + export_compensation
+Octopus import rates and direct export rates are used as-is. Without a
+separate export rate, the sell price is the import rate times the sell spot
+multiplier plus `tax_reduction`, with no export VAT, additional costs, or windows.
 
 `grid_tariff[hour]` is the optional time-of-day grid transport fee (#861,
 `electricity_price.grid_tariff_hourly`): 24 VAT-inclusive values indexed by
@@ -888,11 +895,9 @@ April–September. Empty profile = 0 for every hour. It is a buy-side fee only,
 so it widens the buy/sell spread in peak hours — a reason the optimizer may
 discharge at an hour that is cheap on spot but expensive to import.
 
-For Octopus Energy (UK), prices are already final — no markup/VAT/tariff applied.
-
 `spot` is VAT-exclusive. A source that publishes VAT-inclusive prices (the
 Nordpool HACS sensor) is divided by the same `VAT_multiplier` before either
-formula, so one setting both strips and re-adds VAT (#903). Set it to the real
+price is calculated, so one setting both strips and re-adds VAT (#903). Set it to the real
 rate even for a VAT-inclusive sensor: buy is then unchanged, and sell is priced
 on the VAT-exclusive spot. With 1.0, sell is priced on the VAT-inclusive spot.
 

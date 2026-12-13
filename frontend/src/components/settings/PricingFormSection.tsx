@@ -1,5 +1,7 @@
 import React from 'react';
 import { numField, txtInput, radioGroup, toggle, SectionCard } from './FormHelpers';
+import { PriceCalculationCard } from './PriceCalculationCard';
+import type { ElectricitySettings } from '../../types';
 
 export interface PricingForm {
   currency: string;
@@ -29,6 +31,10 @@ export interface PricingForm {
   gridTariffHourly: number[];
   /** 24 hourly fees used Apr–Sep instead of gridTariffHourly; [] = unused. */
   gridTariffSummerHourly: number[];
+  exportVatMultiplier?: number;
+  exportAdditionalCosts?: number;
+  exportTimeWindows?: ElectricitySettings['exportTimeWindows'];
+  importTimeWindows?: ElectricitySettings['importTimeWindows'];
 }
 
 const TARIFF_HOURS = Array.from({ length: 24 }, (_, h) => h);
@@ -73,23 +79,16 @@ function tariffGrid(
 interface Props {
   form: PricingForm;
   onChange: (f: PricingForm) => void;
+  calculationFormRef?: React.Ref<HTMLFormElement>;
   /** Set when HA has the Power Down calendar entity disabled — same shape as
    * the setup wizard's powerUpCalendarDisabledBy notice. */
   powerDownCalendarDisabledBy?: string;
 }
 
-export function PricingFormSection({ form, onChange, powerDownCalendarDisabledBy }: Props) {
+export function PricingFormSection({ form, onChange, calculationFormRef, powerDownCalendarDisabledBy }: Props) {
   const isOctopus = form.provider === 'octopus';
-  const isEntsoe = form.provider === 'entsoe';
   const currency = isOctopus ? 'GBP' : form.currency;
 
-  const sm = form.spotMultiplier ?? 1.0;
-  const esm = form.exportSpotMultiplier ?? 1.0;
-  const previewSpot = 1.0;
-  const previewBuy = Number(
-    ((previewSpot * sm + form.markupRate) * form.vatMultiplier + form.additionalCosts).toFixed(4),
-  );
-  const previewSell = Number((previewSpot * esm + form.taxReduction).toFixed(4));
   const tariffEnabled = form.gridTariffHourly.length > 0;
   const seasonal = form.gridTariffSummerHourly.length > 0;
 
@@ -239,96 +238,38 @@ export function PricingFormSection({ form, onChange, powerDownCalendarDisabledBy
         )}
       </SectionCard>
 
-      <SectionCard
-        title="Price Calculation"
-        description={isOctopus
-          ? 'Octopus prices are already final (VAT-inclusive, GBP/kWh). Only tax reduction applies.'
-          : isEntsoe
-            ? 'Calculate your actual electricity costs from ENTSO-e/Belpex spot prices. Supports both additive markup and multiplicative spot adjustments.'
-            : 'Calculate your actual electricity costs from spot prices, fees and taxes.'}
-      >
-        {!isOctopus && (
-          <>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {isEntsoe && numField('Import Spot Multiplier', form.spotMultiplier,
-                v => onChange({ ...form, spotMultiplier: v }),
-                { unit: 'factor (1.0 = no adjustment)', min: 0.5, max: 2.0, step: 0.0001 })}
-              {numField('Markup Rate', form.markupRate,
-                v => onChange({ ...form, markupRate: v }),
-                { unit: `${currency}/kWh (ex-VAT)`, min: 0, step: 0.001 })}
-              {numField('VAT Multiplier', form.vatMultiplier,
-                v => onChange({ ...form, vatMultiplier: v }),
-                { unit: 'factor', min: 1, step: 0.01 })}
-              {numField('Additional Costs', form.additionalCosts,
-                v => onChange({ ...form, additionalCosts: v }),
-                { unit: `${currency}/kWh`, min: 0, step: 0.001 })}
-              {isEntsoe && numField('Export Spot Multiplier', form.exportSpotMultiplier,
-                v => onChange({ ...form, exportSpotMultiplier: v }),
-                { unit: 'factor (1.0 = no adjustment)', min: 0.5, max: 2.0, step: 0.0001 })}
-              {numField('Export Compensation', form.taxReduction,
-                v => onChange({ ...form, taxReduction: v }),
-                { unit: `${currency}/kWh`, step: 0.001 })}
-            </div>
-            {isEntsoe ? (
-              <div className="rounded-lg bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800/40 px-4 py-3 space-y-3 text-xs text-gray-600 dark:text-gray-400">
-                <div className="space-y-2">
-                  <div><span className="font-medium text-blue-900 dark:text-blue-200">Import Spot Multiplier:</span> Contract-specific factor applied to raw spot price. E.g. Luminus Dynamic: 1.0175.</div>
-                  <div><span className="font-medium text-blue-900 dark:text-blue-200">Markup Rate:</span> Fixed costs before VAT: supplier margin, excise duty, grid fees, etc.</div>
-                  <div><span className="font-medium text-blue-900 dark:text-blue-200">VAT Multiplier:</span> VAT factor on import. 1.06 = 6% (Belgium), 1.21 = 21% (Netherlands).</div>
-                  <div><span className="font-medium text-blue-900 dark:text-blue-200">Additional Costs:</span> Post-VAT fixed costs. Set to 0 if all costs are already included above.</div>
-                  <div><span className="font-medium text-blue-900 dark:text-blue-200">Export Spot Multiplier:</span> Contract-specific factor on spot for export/injection. E.g. Luminus: 1.018.</div>
-                  <div><span className="font-medium text-blue-900 dark:text-blue-200">Export Compensation:</span> Fixed per-kWh payment or deduction for exported energy. Use negative values for deductions.</div>
-                </div>
-                <div className="space-y-2 pt-2 border-t border-blue-200 dark:border-blue-700">
-                  <p className="font-medium text-blue-900 dark:text-blue-200">How the raw spot price is converted:</p>
-                  <p className="pl-2 border-l-2 border-blue-300 dark:border-blue-600"><strong>Buy price:</strong> (spot × import multiplier + markup) × VAT + additional costs{tariffEnabled && ' + hourly grid tariff'}</p>
-                  <p className="pl-2 border-l-2 border-blue-300 dark:border-blue-600"><strong>Sell price:</strong> spot × export multiplier + export compensation</p>
-                </div>
-              </div>
-            ) : (
-              <div className="rounded-lg bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800/40 px-4 py-3 space-y-3 text-xs text-gray-600 dark:text-gray-400">
-                <div className="space-y-2">
-                  <div><span className="font-medium text-blue-900 dark:text-blue-200">Markup Rate:</span> Energy provider margin fee. E.g. Tibber 0.08 (8 öre/kWh), Ellevio ~0.15. Applied before VAT.</div>
-                  <div><span className="font-medium text-blue-900 dark:text-blue-200">VAT Multiplier:</span> VAT factor. 1.25 = 25% (Sweden/Norway), 1.20 = 20% (UK/EU).</div>
-                  <div><span className="font-medium text-blue-900 dark:text-blue-200">Additional Costs:</span> Grid transfer fee + energy tax (sum ex-VAT, then VAT applied). E.g. E.ON: (0.2584 + 0.3600) × 1.25 = 0.773 SEK/kWh.</div>
-                  <div><span className="font-medium text-blue-900 dark:text-blue-200">Export Compensation:</span> Per-kWh payment from grid operator (Nätnytta) when selling surplus electricity. Check your energy bill under "Producent/Självfaktura". E.g. E.ON: 0.1988 (19.88 öre/kWh).</div>
-                </div>
-
-                <div className="space-y-2 pt-2 border-t border-blue-200 dark:border-blue-700">
-                  <p className="font-medium text-blue-900 dark:text-blue-200">How the raw spot price is converted:</p>
-                  <p className="pl-2 border-l-2 border-blue-300 dark:border-blue-600"><strong>Buy price:</strong> (raw spot + markup) × VAT multiplier + grid fees{tariffEnabled && ' + hourly grid tariff'}</p>
-                  <p className="pl-2 border-l-2 border-blue-300 dark:border-blue-600"><strong>Sell price:</strong> raw spot + export compensation</p>
-                  <p className="text-gray-500 dark:text-gray-500 italic">Note: Markup is added before VAT (ex-VAT), while grid fees already include VAT.</p>
-                </div>
-              </div>
-            )}
-            <div className="rounded-lg bg-gray-50 dark:bg-gray-700/50 px-4 py-3 text-sm space-y-1.5">
-              <p className="text-xs text-gray-500 dark:text-gray-400">
-                Preview at spot = 1.00
-              </p>
-              <div className="flex justify-between font-medium">
-                <span className="text-gray-700 dark:text-gray-200">Buy price</span>
-                <span className="text-blue-600 dark:text-blue-400">
-                  {previewBuy.toFixed(2)} {currency}/kWh
-                </span>
-              </div>
-              <div className="flex justify-between font-medium">
-                <span className="text-gray-700 dark:text-gray-200">Sell price</span>
-                <span className="text-green-600 dark:text-green-400">
-                  {previewSell.toFixed(2)} {currency}/kWh
-                </span>
-              </div>
-            </div>
-          </>
-        )}
-        {isOctopus && (
+      {!isOctopus ? (
+        <form ref={calculationFormRef} onSubmit={event => event.preventDefault()}>
+          <PriceCalculationCard
+            settings={{
+              area: form.area,
+              spotMultiplier: form.spotMultiplier,
+              markupRate: form.markupRate,
+              vatMultiplier: form.vatMultiplier,
+              additionalCosts: form.additionalCosts,
+              taxReduction: form.taxReduction,
+              exportSpotMultiplier: form.exportSpotMultiplier,
+              exportVatMultiplier: form.exportVatMultiplier ?? 1,
+              exportAdditionalCosts: form.exportAdditionalCosts ?? 0,
+              exportTimeWindows: form.exportTimeWindows ?? [],
+              importTimeWindows: form.importTimeWindows ?? [],
+            }}
+            currency={currency}
+            onChange={updates => onChange({ ...form, ...updates })}
+          />
+        </form>
+      ) : (
+        <SectionCard
+          title="Price Calculation"
+          description="Octopus prices are already final (VAT-inclusive, GBP/kWh). Only tax reduction applies."
+        >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {numField('Tax Reduction', form.taxReduction,
               v => onChange({ ...form, taxReduction: v }),
               { unit: 'GBP/kWh credit on sold energy', min: 0, step: 0.001 })}
           </div>
-        )}
-      </SectionCard>
+        </SectionCard>
+      )}
 
       {!isOctopus && (
         <SectionCard

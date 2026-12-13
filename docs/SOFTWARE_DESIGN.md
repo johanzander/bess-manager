@@ -199,16 +199,14 @@ These resolve to platform-specific entities via the sensor config (e.g. `grid_ch
 **Key Responsibilities**:
 
 - Fetch electricity spot prices for current day and next day (Nordpool or Octopus Energy)
-- Calculate retail buy/sell prices with markup, VAT, additional costs
+- Apply buy and sell adjustments for each period, or use final rates supplied by the provider
 - Support multiple price areas (Nordpool SE1-SE4, Octopus Agile UK)
 - Provide price forecasts for optimization
 
-**Price Calculation**:
-
-```python
-buy_price = (spot_price + markup) * vat_multiplier + additional_costs + grid_tariff[local_hour]
-sell_price = spot_price * export_rate - tax_reduction
-```
+`PriceManager` calculates the prices used by the optimizer from provider data
+and saved settings. The frontend preview uses sample spot prices and does not
+feed results back to the backend. See [Price Calculation](USER_GUIDE.md#price-calculation)
+for the formulas and provider exceptions.
 
 ### PowerMonitor
 
@@ -417,7 +415,11 @@ influxdb:
 All other settings are stored in this file and managed via the settings API. Top-level sections:
 
 - **`battery`**: `total_capacity`, `min_soc`, `max_soc`, `max_charge_power_kw`, `max_discharge_power_kw`, `cycle_cost_per_kwh`, `charging_power_rate`, `efficiency_charge`, `efficiency_discharge`
-- **`electricity_price`**: `area`, `markup_rate`, `vat_multiplier`, `additional_costs`, `tax_reduction`, `spot_multiplier`, `export_spot_multiplier`, `grid_tariff_hourly`, `grid_tariff_summer_hourly` (24 hourly fees each; empty = off), `use_actual_price`
+- **`electricity_price`**: `area`, `markup_rate`, `vat_multiplier`,
+  `additional_costs`, `tax_reduction`, `spot_multiplier`,
+  `export_spot_multiplier`, `export_vat_multiplier`,
+  `export_additional_costs`, `import_time_windows`, `export_time_windows`, `grid_tariff_hourly`,
+  `grid_tariff_summer_hourly` (24 hourly fees each; empty = off), `use_actual_price`
 - **`home`**: `max_fuse_current`, `voltage`, `safety_margin`, `phase_count`, `default_hourly`, `currency`, `consumption_strategy`, `power_monitoring_enabled`
 - **`growatt`**: Inverter device ID and integration settings
 - **`sensors`**: Entity ID mappings for all Home Assistant sensors

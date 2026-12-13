@@ -531,14 +531,15 @@ class TestPatchSettingsExportPricing:
         self, mock_controller: MagicMock, field: str
     ) -> None:
         window = {"start": "17:00", "end": "21:00", "amount": 0.4, "months": [1, 12]}
+        expected = {**window, "spotFactor": 0, "op": "any", "threshold": 0}
         response = _client.patch(
             "/api/settings", json={"electricityPrice": {field: [window]}}
         )
 
         assert response.status_code == 200
-        assert response.json()["electricityPrice"][field] == [window]
+        assert response.json()["electricityPrice"][field] == [expected]
         assert _client.get("/api/settings").json()["electricityPrice"][field] == [
-            window
+            expected
         ]
 
     @pytest.mark.parametrize("field", ["importTimeWindows", "exportTimeWindows"])
@@ -593,7 +594,15 @@ class TestPatchSettingsExportPricing:
         ][0]
         assert stored_window["spot_factor"] == 0.5
         assert response.json()["electricityPrice"]["importTimeWindows"] == [
-            {"start": "06:00", "end": "07:00", "spotFactor": 0.2}
+            {
+                "start": "06:00",
+                "end": "07:00",
+                "spotFactor": 0.2,
+                "amount": 0,
+                "op": "any",
+                "threshold": 0,
+                "months": [],
+            }
         ]
         assert (
             response.json()["electricityPrice"]["exportTimeWindows"][0]["spotFactor"]

@@ -4,7 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import api from '../../lib/api';
 import SetupWizardPage from '../SetupWizardPage';
 
-vi.mock('../../lib/api', () => ({
+vi.mock('../../lib/api', async importOriginal => ({
+  ...await importOriginal<typeof import('../../lib/api')>(),
   default: {
     get: vi.fn(),
     patch: vi.fn(),

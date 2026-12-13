@@ -7,6 +7,7 @@ inversion.
 import logging
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from typing import Any, ClassVar
 from zoneinfo import ZoneInfo
 
@@ -777,7 +778,9 @@ class PriceManager:
             # Normalise to VAT-exclusive spot with the configured multiplier
             # -- the same one _calculate_buy_price re-applies (#903).
             if self.price_source.prices_include_vat:
-                raw_prices = [price / self.vat_multiplier for price in raw_prices]
+                # Binary division can move a decimal tariff across an exact window threshold.
+                vat = Decimal(str(self.vat_multiplier))
+                raw_prices = [float(Decimal(str(price)) / vat) for price in raw_prices]
 
             # Format prices with timestamp and calculations
             price_data = []

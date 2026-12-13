@@ -248,7 +248,7 @@ test.describe('Settings Page', () => {
     expect(savedResponse.status()).toBe(200);
     const saved = await savedResponse.json();
     expect(saved.electricityPrice.importTimeWindows).toEqual([
-      { start: '00:00', end: '00:00', spotFactor: 0, amount: -0.03, op: 'any', threshold: 0 },
+      { start: '00:00', end: '00:00', spotFactor: 0, amount: -0.03, op: 'any', threshold: 0, months: [] },
     ]);
     expect(saved.electricityPrice.exportTimeWindows).toEqual([
       {
@@ -258,6 +258,7 @@ test.describe('Settings Page', () => {
         amount: 0,
         op: 'gt',
         threshold: 0,
+        months: [],
       },
     ]);
     expect(saved.electricityPrice).toMatchObject({

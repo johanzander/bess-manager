@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle, ChevronRight, ChevronLeft, Zap, Eye } from 'lucide-react';
-import api from '../lib/api';
+import api, { getApiErrorMessage } from '../lib/api';
 import { INTEGRATIONS, INVERTER_INTEGRATION_IDS, SHARED_INTEGRATION_IDS, emptyPerPlatformSensors, getActiveSensorsFlat } from '../lib/sensorDefinitions';
 import type { PerPlatformSensors } from '../lib/sensorDefinitions';
 import { HomeFormSection } from '../components/settings/HomeFormSection';
@@ -37,13 +37,6 @@ const PROVIDER_REQUIRED_FIELD: Record<string, keyof PricingForm> = {
   nordpool_hacs: 'nordpoolEntity',
   octopus: 'octopusImportTodayEntity',
   entsoe: 'entsoeEntity',
-};
-
-const getApiErrorMessage = (err: unknown, fallback: string): string => {
-  const detail = (
-    err as { response?: { data?: { detail?: unknown } } } | undefined | null
-  )?.response?.data?.detail;
-  return typeof detail === 'string' ? detail : err instanceof Error ? err.message : fallback;
 };
 
 // ---------------------------------------------------------------------------

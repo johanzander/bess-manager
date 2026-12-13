@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Activity, Battery, Download, Home, Settings, Sun, Zap } from 'lucide-react';
-import api from '../lib/api';
+import api, { getApiErrorMessage } from '../lib/api';
 import { downloadDebugBundle } from '../lib/reportProblem';
 import SystemHealthComponent from '../components/SystemHealth';
 import type { HealthStatus } from '../types';
@@ -29,13 +29,6 @@ interface Toast {
   type: 'success' | 'error';
   message: string;
 }
-
-const getApiErrorMessage = (err: unknown, fallback: string): string => {
-  const detail = (
-    err as { response?: { data?: { detail?: unknown } } } | undefined | null
-  )?.response?.data?.detail;
-  return typeof detail === 'string' ? detail : err instanceof Error ? err.message : fallback;
-};
 
 // ---------------------------------------------------------------------------
 // Empty form defaults

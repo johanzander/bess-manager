@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
+import { PriceNumberField } from './FormHelpers';
 import type { PriceAdjustmentWindow, PriceAdjustmentWindowOperator } from '../../types';
 import { PRICING_MONTHS } from '../../utils/priceCalculation';
 
@@ -18,80 +19,6 @@ const EMPTY_WINDOW: PriceAdjustmentWindow = {
   op: 'any',
   threshold: 0,
 };
-
-function WindowNumberField({
-  label,
-  ariaLabel,
-  value,
-  onChange,
-  unit,
-  hideLabel = false,
-}: {
-  label: string;
-  ariaLabel: string;
-  value: number;
-  onChange: (value: number) => void;
-  unit?: string;
-  hideLabel?: boolean;
-}) {
-  const errorId = useId();
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useState(String(value));
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    setDraft(String(value));
-    setError('');
-  }, [value]);
-
-  useEffect(() => {
-    inputRef.current?.setCustomValidity(error);
-  }, [error]);
-
-  const update = (raw: string) => {
-    setDraft(raw);
-    if (raw.trim() === '' || !Number.isFinite(Number(raw))) {
-      setError('Enter a number.');
-      return;
-    }
-
-    setError('');
-    onChange(Number(raw));
-  };
-
-  return (
-    <label className="block min-w-0">
-      <span className={hideLabel ? 'sr-only' : 'text-xs font-medium text-gray-700 dark:text-gray-300'}>
-        {label}
-        {unit && <span className="text-[10px] text-gray-500 dark:text-gray-400"> ({unit})</span>}
-      </span>
-      <input
-        ref={inputRef}
-        type="text"
-        inputMode="decimal"
-        value={draft}
-        aria-label={ariaLabel}
-        aria-invalid={Boolean(error)}
-        aria-describedby={error ? errorId : undefined}
-        onChange={event => update(event.target.value)}
-        className={`mt-1 block w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${
-          error
-            ? 'border-red-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white'
-            : 'border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white'
-        }`}
-      />
-      {error && (
-        <span
-          id={errorId}
-          role="alert"
-          className="mt-1 block text-xs text-red-600 dark:text-red-400"
-        >
-          {error}
-        </span>
-      )}
-    </label>
-  );
-}
 
 export function PriceAdjustmentWindowsEditor({ direction, windows, currency, onChange }: Props) {
   const price = direction === 'import' ? 'buy' : 'sell';
@@ -183,14 +110,16 @@ export function PriceAdjustmentWindowsEditor({ direction, windows, currency, onC
                 />
                 {!window.end && <span role="alert" className="text-xs text-red-600 dark:text-red-400">Enter an end time.</span>}
               </label>
-              <WindowNumberField
+              <PriceNumberField
+                compact
                 label="+ Spot factor"
                 ariaLabel={`+ Spot factor (window ${number})`}
                 value={window.spotFactor}
                 onChange={spotFactor => updateWindow(index, { spotFactor })}
                 unit="factor"
               />
-              <WindowNumberField
+              <PriceNumberField
+                compact
                 label="+ Amount"
                 ariaLabel={`+ Amount (window ${number})`}
                 value={window.amount}
@@ -222,7 +151,8 @@ export function PriceAdjustmentWindowsEditor({ direction, windows, currency, onC
               </label>
               {window.op !== 'any' && (
                 <div className="w-24 shrink-0">
-                  <WindowNumberField
+                  <PriceNumberField
+                    compact
                     label="Spot price threshold"
                     ariaLabel={`Spot price threshold (window ${number})`}
                     value={window.threshold}

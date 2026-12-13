@@ -54,6 +54,7 @@ from core.bess.settings import (
     PriceSettings,
     canonicalize_consumption_strategy,
     check_settings_update,
+    parse_export_time_windows,
     validate_grid_tariff,
 )
 from core.bess.settings_store import (
@@ -359,6 +360,12 @@ async def get_settings():
         battery["reserved_capacity"] = battery["min_soe_kwh"]
         data["battery"] = battery
 
+        if "electricity_price" in data:
+            price = data["electricity_price"]
+            for field in ("import_time_windows", "export_time_windows"):
+                if field in price:
+                    price[field] = parse_export_time_windows(price[field], field)
+
         # Enrich the inverter section with the domain vendor service calls
         # actually go to, so the UI can show the platform default as a
         # placeholder without duplicating PLATFORM_SERVICE_DOMAIN client-side.
@@ -407,20 +414,7 @@ async def patch_settings(updates: dict):
     from app import bess_controller
 
     try:
-        for camel_key in updates:
-            if camel_key not in _SECTION_MAP:
-                raise HTTPException(
-                    status_code=400, detail=f"Unknown settings section: {camel_key!r}"
-                )
-
-        if "electricityPrice" in updates:
-            price_updates = convert_keys_to_snake_case(updates["electricityPrice"])
-            if not isinstance(price_updates, dict):
-                raise HTTPException(
-                    status_code=422, detail="electricityPrice must be an object"
-                )
-            _check_model_update(bess_controller.system.price_settings, price_updates)
-
+        normalized_updates = {}
         for camel_key, section_data in updates.items():
             store_key = _SECTION_MAP.get(camel_key)
             if store_key is None:
@@ -429,11 +423,28 @@ async def patch_settings(updates: dict):
                 )
 
             # Sensor keys are system identifiers — skip camelCase conversion
-            if store_key == "sensors":
-                snake_data = section_data
-            else:
-                snake_data = convert_keys_to_snake_case(section_data)
+            normalized_updates[store_key] = (
+                section_data
+                if store_key == "sensors"
+                else convert_keys_to_snake_case(section_data)
+            )
 
+        # Validate pricing before any section is written, using the same merged
+        # section that will be persisted and applied to the live system.
+        if "electricity_price" in normalized_updates:
+            price_updates = normalized_updates["electricity_price"]
+            if not isinstance(price_updates, dict):
+                raise HTTPException(
+                    status_code=422, detail="electricityPrice must be an object"
+                )
+            price_section = _deep_merge(
+                bess_controller.settings_store.get_section("electricity_price"),
+                price_updates,
+            )
+            _check_model_update(bess_controller.system.price_settings, price_section)
+            normalized_updates["electricity_price"] = price_section
+
+        for store_key, snake_data in normalized_updates.items():
             # Validate before persisting — sensors need entity ID format checked first.
             if store_key == "sensors":
                 for key, value in snake_data.items():
@@ -498,8 +509,13 @@ async def patch_settings(updates: dict):
             # Read-modify-write: merge into the existing section.
             # Use deep merge so that partial updates to nested sub-dicts (e.g.
             # nordpool_official.config_entry_id) do not erase sibling keys.
-            section = bess_controller.settings_store.get_section(store_key)
-            section = _deep_merge(section, snake_data)
+            section = (
+                snake_data
+                if store_key == "electricity_price"
+                else _deep_merge(
+                    bess_controller.settings_store.get_section(store_key), snake_data
+                )
+            )
 
             # Strip empty-string sensor values so they don't persist as
             # zombie entries.  An empty string means "remove this sensor".
@@ -517,15 +533,6 @@ async def patch_settings(updates: dict):
                 _validate_power_monitoring_sensors(section, effective_sensors)
                 _validate_consumption_strategy(section, effective_sensors)
                 _validate_managed_load_sensors(section)
-
-            if store_key == "electricity_price":
-                try:
-                    validate_grid_tariff(
-                        section.get("grid_tariff_hourly", []),
-                        section.get("grid_tariff_summer_hourly", []),
-                    )
-                except ValueError as e:
-                    raise HTTPException(status_code=422, detail=str(e)) from e
 
             if store_key == "sensors":
                 # A sensor removal (e.g. unmapping a phase-current sensor) can
@@ -646,9 +653,7 @@ async def patch_settings(updates: dict):
         bess_controller.refresh_service_domain()
         bess_controller.refresh_power_polarities()
         _refresh_health(bess_controller)
-        if {"electricity_price", "energy_provider"} & {
-            _SECTION_MAP[name] for name in updates
-        }:
+        if {"electricity_price", "energy_provider"} & normalized_updates.keys():
             _replan_in_background(bess_controller)
         return await get_settings()
 

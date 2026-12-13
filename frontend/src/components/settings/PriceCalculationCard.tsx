@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { SectionCard } from './FormHelpers';
+import { useId, useState } from 'react';
+import { PriceNumberField, SectionCard } from './FormHelpers';
 import { PriceAdjustmentWindowsEditor } from './PriceAdjustmentWindowsEditor';
 import type { ElectricitySettings } from '../../types';
 import {
@@ -37,98 +37,6 @@ interface Props {
   settings: EditablePriceSettings;
   currency: string;
   onChange: (updates: Partial<EditablePriceSettings>) => void;
-}
-
-interface PriceNumberFieldProps {
-  label: string;
-  ariaLabel?: string;
-  value: number;
-  onChange: (value: number) => void;
-  helperText?: string;
-  unit?: string;
-  min?: number;
-  max?: number;
-  displayValue?: number;
-}
-
-export function PriceNumberField({
-  label,
-  ariaLabel,
-  value,
-  onChange,
-  helperText,
-  unit,
-  min,
-  max,
-  displayValue,
-}: PriceNumberFieldProps) {
-  const errorId = useId();
-  const inputRef = useRef<HTMLInputElement>(null);
-  const currentValue = displayValue ?? value;
-  const [draft, setDraft] = useState(String(currentValue));
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    setDraft(String(currentValue));
-    setError('');
-  }, [currentValue]);
-
-  useEffect(() => {
-    inputRef.current?.setCustomValidity(error);
-  }, [error]);
-
-  const handleChange = (raw: string) => {
-    setDraft(raw);
-    if (raw.trim() === '' || !Number.isFinite(Number(raw))) {
-      setError('Enter a number.');
-      return;
-    }
-
-    const parsed = Number(raw);
-    if (min !== undefined && parsed < min) {
-      setError(`Enter a value of at least ${min}.`);
-      return;
-    }
-    if (max !== undefined && parsed > max) {
-      setError(`Enter a value no greater than ${max}.`);
-      return;
-    }
-
-    setError('');
-    onChange(parsed);
-  };
-
-  return (
-    <label className="block">
-      <span className="block text-xs font-medium text-gray-700 dark:text-gray-300 sm:min-h-8 md:min-h-0">
-        {label}
-        {unit && <span className="text-gray-500 dark:text-gray-400"> ({unit})</span>}
-      </span>
-      <input
-        ref={inputRef}
-        type="text"
-        inputMode="decimal"
-        value={draft}
-        aria-label={ariaLabel ?? label}
-        aria-invalid={Boolean(error)}
-        aria-describedby={error ? errorId : undefined}
-        onChange={event => handleChange(event.target.value)}
-        className={`mt-1 block w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${
-          error
-            ? 'border-red-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white'
-            : 'border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white'
-        }`}
-      />
-      {helperText && (
-        <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{helperText}</p>
-      )}
-      {error && (
-        <span id={errorId} role="alert" className="mt-1 block text-xs text-red-600 dark:text-red-400">
-          {error}
-        </span>
-      )}
-    </label>
-  );
 }
 
 function PriceFormulaLabel({ side }: { side: 'buy' | 'sell' }) {
@@ -319,8 +227,7 @@ export function PriceCalculationCard({ settings, currency, onChange }: Props) {
             <PriceNumberField
               label="VAT"
               ariaLabel="Import VAT"
-              value={settings.vatMultiplier}
-              displayValue={Number(vatMultiplierToPercent(settings.vatMultiplier).toFixed(4))}
+              value={Number(vatMultiplierToPercent(settings.vatMultiplier).toFixed(4))}
               onChange={percent => onChange({ vatMultiplier: vatPercentToMultiplier(percent) })}
               unit="%"
               min={0}
@@ -371,8 +278,7 @@ export function PriceCalculationCard({ settings, currency, onChange }: Props) {
             <PriceNumberField
               label="VAT"
               ariaLabel="Export VAT"
-              value={settings.exportVatMultiplier}
-              displayValue={Number(vatMultiplierToPercent(settings.exportVatMultiplier).toFixed(4))}
+              value={Number(vatMultiplierToPercent(settings.exportVatMultiplier).toFixed(4))}
               onChange={percent => onChange({ exportVatMultiplier: vatPercentToMultiplier(percent) })}
               unit="%"
               min={0}

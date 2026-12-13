@@ -133,23 +133,46 @@ const spotMatchesWindow = (spot: number, window: PriceAdjustmentWindow): boolean
   }
 };
 
-const calculatePriceWithWindows = (
-  spot: number,
-  windows: PriceAdjustmentWindow[],
-  multiplier: number,
-  baseAmount: number,
-  vatMultiplier: number,
-  additionalCosts: number,
-): number => {
-  const spotFactor = windows.reduce((total, window) => total + window.spotFactor, 0);
-  const amount = windows.reduce((total, window) => total + window.amount, baseAmount);
+type PriceSide = 'buy' | 'sell';
+type PriceTerms = {
+  multiplier: number;
+  baseAmount: number;
+  vatMultiplier: number;
+  additionalCosts: number;
+};
 
-  return (spot * (multiplier + spotFactor) + amount) * vatMultiplier + additionalCosts;
+const getPriceTerms = (settings: ElectricitySettings, side: PriceSide): PriceTerms =>
+  side === 'buy' ? {
+    multiplier: settings.spotMultiplier,
+    baseAmount: settings.markupRate,
+    vatMultiplier: settings.vatMultiplier,
+    additionalCosts: settings.additionalCosts,
+  } : {
+    multiplier: settings.exportSpotMultiplier,
+    baseAmount: settings.taxReduction,
+    vatMultiplier: settings.exportVatMultiplier,
+    additionalCosts: settings.exportAdditionalCosts,
+  };
+
+const getWindowTerms = ({ multiplier, baseAmount }: PriceTerms, windows: PriceAdjustmentWindow[]) => {
+  const spotFactorAdjustments = windows.map(window => window.spotFactor).filter(factor => factor !== 0);
+  const amountAdjustments = [baseAmount, ...windows.map(window => window.amount)]
+    .filter(amount => amount !== 0);
+  return {
+    spotFactorAdjustments,
+    amountAdjustments,
+    totalSpotMultiplier: multiplier + spotFactorAdjustments.reduce((total, factor) => total + factor, 0),
+    totalAmount: amountAdjustments.reduce((total, amount) => total + amount, 0),
+  };
+};
+
+const calculatePriceWithWindows = (spot: number, terms: PriceTerms, windows: PriceAdjustmentWindow[]): number => {
+  const { totalSpotMultiplier, totalAmount } = getWindowTerms(terms, windows);
+  return (spot * totalSpotMultiplier + totalAmount) * terms.vatMultiplier + terms.additionalCosts;
 };
 
 export const calculateBuyPrice = (spot: number, settings: ElectricitySettings): number =>
-  calculatePriceWithWindows(spot, [], settings.spotMultiplier, settings.markupRate,
-    settings.vatMultiplier, settings.additionalCosts);
+  calculatePriceWithWindows(spot, getPriceTerms(settings, 'buy'), []);
 
 export const calculateSellPrice = (
   spot: number,
@@ -161,8 +184,7 @@ export const calculateSellPrice = (
     (window) => isWindowInMonth(window, localMonth) &&
       isTimeInWindow(localTime, window) && spotMatchesWindow(spot, window),
   );
-  return calculatePriceWithWindows(spot, windows, settings.exportSpotMultiplier,
-    settings.taxReduction, settings.exportVatMultiplier, settings.exportAdditionalCosts);
+  return calculatePriceWithWindows(spot, getPriceTerms(settings, 'sell'), windows);
 };
 
 const minuteBoundaries = (windows: PriceAdjustmentWindow[]): number[] => {
@@ -237,11 +259,8 @@ const getSpotRanges = (windows: PriceAdjustmentWindow[]): SpotRange[] => {
 };
 
 const generateBasePriceFormula = (
-  side: 'buy' | 'sell',
-  multiplier: number,
-  baseAmount: number,
-  vatMultiplier: number,
-  additionalCosts: number,
+  side: PriceSide,
+  { multiplier, baseAmount, vatMultiplier, additionalCosts }: PriceTerms,
 ): BasePriceFormula => {
   const simplifiedSpotMultiplier = multiplier * vatMultiplier;
   const simplifiedAmount = baseAmount * vatMultiplier + additionalCosts;
@@ -261,38 +280,25 @@ const generateBasePriceFormula = (
 };
 
 export const generateBuyFormula = (settings: ElectricitySettings): BasePriceFormula =>
-  generateBasePriceFormula('buy', settings.spotMultiplier, settings.markupRate,
-    settings.vatMultiplier, settings.additionalCosts);
+  generateBasePriceFormula('buy', getPriceTerms(settings, 'buy'));
 
 export const generateSellFormula = (settings: ElectricitySettings): BasePriceFormula =>
-  generateBasePriceFormula('sell', settings.exportSpotMultiplier, settings.taxReduction,
-    settings.exportVatMultiplier, settings.exportAdditionalCosts);
+  generateBasePriceFormula('sell', getPriceTerms(settings, 'sell'));
 
 const generatePriceFormulas = (
-  direction: 'buy' | 'sell',
+  direction: PriceSide,
   blocks: (PriceTimeBlock & { monthLabel?: string })[],
-  multiplier: number,
-  baseAmount: number,
-  vatMultiplier: number,
-  additionalCosts: number,
-): PriceFormulaBlock[] =>
-  blocks.map((block) => ({
+  terms: PriceTerms,
+): PriceFormulaBlock[] => {
+  const { multiplier, vatMultiplier, additionalCosts } = terms;
+  return blocks.map((block) => ({
     ...block,
     ranges: getSpotRanges(block.activeWindows).map(({ condition, sample }) => {
       const matchingWindows = block.activeWindows.filter((window) =>
         spotMatchesWindow(sample, window),
       );
-      const spotFactorAdjustments = matchingWindows
-        .map((window) => window.spotFactor)
-        .filter((factor) => factor !== 0);
-      const amountAdjustments = [
-        baseAmount,
-        ...matchingWindows.map((window) => window.amount),
-      ].filter((amount) => amount !== 0);
-      const totalSpotMultiplier =
-        multiplier +
-        spotFactorAdjustments.reduce((total, factor) => total + factor, 0);
-      const totalAmount = amountAdjustments.reduce((total, amount) => total + amount, 0);
+      const adjustments = getWindowTerms(terms, matchingWindows);
+      const { spotFactorAdjustments, amountAdjustments, totalSpotMultiplier, totalAmount } = adjustments;
       const individualFactors =
         formatNumber(multiplier) +
         spotFactorAdjustments.map((factor) => formatSignedTerm(factor, formatNumber)).join('');
@@ -311,16 +317,14 @@ const generatePriceFormulas = (
 
       return {
         condition,
-        spotFactorAdjustments,
-        amountAdjustments,
-        totalSpotMultiplier,
-        totalAmount,
+        ...adjustments,
         expression: `${direction} = ${calculation} = ${simplifiedExpression}`,
         calculation,
         simplifiedExpression,
       };
     }),
   }));
+};
 
 const getFormulaTimeBlocks = (windows: PriceAdjustmentWindow[]) => {
   const blocks = getPriceTimeBlocks(windows);
@@ -328,36 +332,25 @@ const getFormulaTimeBlocks = (windows: PriceAdjustmentWindow[]) => {
 };
 
 export const generateBuyFormulas = (settings: ElectricitySettings): PriceFormulaBlock[] =>
-  generatePriceFormulas('buy', getFormulaTimeBlocks(settings.importTimeWindows), settings.spotMultiplier,
-    settings.markupRate, settings.vatMultiplier, settings.additionalCosts);
+  generatePriceFormulas('buy', getFormulaTimeBlocks(settings.importTimeWindows), getPriceTerms(settings, 'buy'));
 
 export const generateSellFormulas = (settings: ElectricitySettings): PriceFormulaBlock[] =>
-  generatePriceFormulas('sell', getFormulaTimeBlocks(settings.exportTimeWindows), settings.exportSpotMultiplier,
-    settings.taxReduction, settings.exportVatMultiplier, settings.exportAdditionalCosts);
+  generatePriceFormulas('sell', getFormulaTimeBlocks(settings.exportTimeWindows), getPriceTerms(settings, 'sell'));
 
 export const buildPricePreview = (
   settings: ElectricitySettings,
-  side: 'buy' | 'sell',
+  side: PriceSide,
 ): PricePreview => {
-  const isBuy = side === 'buy';
-  const timeBlocks = getPriceTimeBlocks(isBuy ? settings.importTimeWindows : settings.exportTimeWindows);
-  const calculate = (spot: number, windows: PriceAdjustmentWindow[]) =>
-    calculatePriceWithWindows(
-      spot,
-      windows,
-      isBuy ? settings.spotMultiplier : settings.exportSpotMultiplier,
-      isBuy ? settings.markupRate : settings.taxReduction,
-      isBuy ? settings.vatMultiplier : settings.exportVatMultiplier,
-      isBuy ? settings.additionalCosts : settings.exportAdditionalCosts,
-    );
+  const timeBlocks = getPriceTimeBlocks(side === 'buy' ? settings.importTimeWindows : settings.exportTimeWindows);
+  const terms = getPriceTerms(settings, side);
 
   return {
     timeBlocks,
     rows: PREVIEW_SPOT_PRICES.map((spot) => ({
       spot,
-      basePrice: calculate(spot, []),
+      basePrice: calculatePriceWithWindows(spot, terms, []),
       pricesByTimeBlock: timeBlocks.map(({ activeWindows }) =>
-        calculate(spot, activeWindows.filter(window => spotMatchesWindow(spot, window))),
+        calculatePriceWithWindows(spot, terms, activeWindows.filter(window => spotMatchesWindow(spot, window))),
       ),
     })),
   };

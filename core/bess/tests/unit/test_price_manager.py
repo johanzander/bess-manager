@@ -544,6 +544,40 @@ def _quarterly_array(value: float) -> list[float]:
     return [value] * 96
 
 
+@pytest.mark.parametrize(
+    ("op", "matches"),
+    [
+        ("eq", [False, True, False]),
+        ("ge", [False, True, True]),
+        ("lt", [True, False, False]),
+    ],
+)
+def test_vat_inclusive_spot_respects_exact_window_threshold(
+    op: str, matches: list[bool]
+) -> None:
+    controller = MagicMock()
+    gross_prices = [0.3499999, 0.35, 0.3500001]
+    controller._api_request.return_value = {"attributes": {"today": gross_prices * 32}}
+    window = ExportTimeWindow("00:00", "00:00", amount=0.4, op=op, threshold=0.28)
+    manager = PriceManager(
+        price_source=HomeAssistantSource(controller, entity="sensor.nordpool_test"),
+        markup_rate=0,
+        vat_multiplier=1.25,
+        additional_costs=0,
+        tax_reduction=0,
+        area="SE4",
+        import_time_windows=[window],
+        export_time_windows=[window],
+    )
+
+    entries = manager.get_today_prices()[:3]
+
+    for entry, gross, match in zip(entries, gross_prices, matches, strict=True):
+        adjustment = 0.4 if match else 0.0
+        assert entry["sellPrice"] == pytest.approx(gross / 1.25 + adjustment)
+        assert entry["buyPrice"] == pytest.approx(gross + adjustment * 1.25)
+
+
 def test_home_assistant_source_rejects_premarket_tomorrow_mirror() -> None:
     """Issue #704: a plain ``tomorrow`` array mirroring today must not be used.
 

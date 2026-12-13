@@ -278,6 +278,7 @@ test.describe('Setup Wizard', () => {
           amount: 0,
           op: 'gt',
           threshold: 0,
+          months: [],
         }],
     );
     expect(saved.electricityPrice).toMatchObject({

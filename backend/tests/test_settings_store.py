@@ -641,13 +641,7 @@ class TestSchemaMigration:
         reloaded = SettingsStore()
         reloaded.load({})
         price = reloaded.get_section("electricity_price")
-        assert price == {
-            **legacy,
-            "export_vat_multiplier": 1.0,
-            "export_additional_costs": 0.0,
-            "export_time_windows": [],
-            "import_time_windows": [],
-        }
+        assert price == legacy
 
         model = PriceSettings()
         model.update(**price)

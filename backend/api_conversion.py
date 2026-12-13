@@ -80,8 +80,8 @@ HOME_REQUIRED_FIELDS: frozenset[str] = frozenset(
 # Price settings reach BSM in snake_case unchanged — PriceSettings.update()
 # (core/bess/settings.py) does not translate camelCase, so startup and PATCH
 # both pass the same store field names straight through. PRICE_REQUIRED_FIELDS
-# validates presence at startup. The optional fields are added by settings
-# migration and remain absent from older client payloads. Both sets are kept
+# validates presence at startup. Optional fields use the dataclass defaults
+# when absent from the store at startup. Both sets are kept
 # in sync with the PriceSettings dataclass by TestPriceModelAttrsConsistency.
 PRICE_OPTIONAL_FIELDS: frozenset[str] = frozenset(
     {

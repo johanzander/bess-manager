@@ -415,8 +415,8 @@ class TestModelAttrsConsistency:
 #
 # use_actual_price is excluded: it is an internal algorithm parameter (see
 # core/bess/settings.py module docstring), never read from the settings
-# store or written by the wizard. The export VAT, fees and windows are
-# optional on input because startup migration supplies their neutral defaults.
+# store or written by the wizard. VAT on export, export fees, and price
+# windows are optional at startup because PriceSettings has neutral defaults.
 # ---------------------------------------------------------------------------
 
 

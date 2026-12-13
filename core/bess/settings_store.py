@@ -636,9 +636,7 @@ class SettingsStore:
             BATTERY_DEFAULT_CHARGING_POWER_RATE,
             BATTERY_EFFICIENCY_CHARGE,
             BATTERY_EFFICIENCY_DISCHARGE,
-            EXPORT_ADDITIONAL_COSTS,
             EXPORT_SPOT_MULTIPLIER,
-            EXPORT_VAT_MULTIPLIER,
             FREE_IMPORT_PRICE,
             INVERTER_AC_POWER_MARGIN,
             INVERTER_MAX_AC_POWER_KW,
@@ -731,27 +729,24 @@ class SettingsStore:
             if changed:
                 self.data["home"] = home
 
-        # Older settings keep their tariff; missing pricing options are neutral.
+        # Without backfilling the multipliers and grid tariff profiles,
+        # build_system_settings() would reject older configs at startup.
         price = self.data.get("electricity_price")
         if isinstance(price, dict):
             price_defaults: list[tuple[str, Any]] = [
                 ("spot_multiplier", SPOT_MULTIPLIER),
                 ("export_spot_multiplier", EXPORT_SPOT_MULTIPLIER),
-                ("export_vat_multiplier", EXPORT_VAT_MULTIPLIER),
-                ("export_additional_costs", EXPORT_ADDITIONAL_COSTS),
-                ("export_time_windows", []),
-                ("import_time_windows", []),
                 ("use_actual_price", USE_ACTUAL_PRICE),
                 ("grid_tariff_hourly", []),
                 ("grid_tariff_summer_hourly", []),
             ]
-            for key, migration_default in price_defaults:
+            for key, default in price_defaults:
                 if key not in price:
-                    price[key] = migration_default
+                    price[key] = default
                     logger.info(
                         "Schema migration: added electricity_price.%s = %s",
                         key,
-                        migration_default,
+                        default,
                     )
                     changed = True
 

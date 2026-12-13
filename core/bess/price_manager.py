@@ -646,23 +646,6 @@ class PriceManager:
 
         return spot_factor, amount
 
-    @staticmethod
-    def _validate_window_period_alignment(
-        target_date: date, raw_prices: list, direction: str
-    ) -> None:
-        # A short or partial source response is missing data, not a bad
-        # configuration: callers that tolerate unavailable prices must see it
-        # as such, the same as they would without any windows configured.
-        expected_periods = time_utils.get_period_count(target_date)
-        if len(raw_prices) != expected_periods:
-            raise PriceDataUnavailableError(
-                date=target_date,
-                message=(
-                    f"{direction} time windows for {target_date} require exactly "
-                    f"{expected_periods} periods, got {len(raw_prices)}."
-                ),
-            )
-
     def _calculate_sell_price(
         self,
         base_price: float,
@@ -732,15 +715,6 @@ class PriceManager:
 
             # Check for separate sell/export prices (e.g., Octopus Energy)
             direct_sell_prices = self.price_source.get_sell_prices_for_date(target_date)
-            if not self.price_source.prices_are_final:
-                if self.import_time_windows:
-                    self._validate_window_period_alignment(
-                        target_date, raw_prices, "Import"
-                    )
-                if direct_sell_prices is None and self.export_time_windows:
-                    self._validate_window_period_alignment(
-                        target_date, raw_prices, "Export"
-                    )
 
             # Some import/export tariff combinations project import prices
             # further ahead than export prices, so the sell list can stop short

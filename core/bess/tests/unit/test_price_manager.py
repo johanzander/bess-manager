@@ -327,8 +327,7 @@ def test_export_windows_match_start_inclusive_end_exclusive_and_overnight_ranges
     assert prices[88] == pytest.approx(0.375)
 
 
-def test_export_windows_require_explicit_date_and_aligned_period_data() -> None:
-    day = date(2026, 9, 16)
+def test_export_windows_require_explicit_date() -> None:
     pm = PriceManager(
         price_source=MockSource([0.25] * 96),
         markup_rate=0.0,
@@ -341,9 +340,6 @@ def test_export_windows_require_explicit_date_and_aligned_period_data() -> None:
 
     with pytest.raises(SystemConfigurationError, match="explicit date"):
         pm.get_sell_prices(raw_prices=[0.25] * 96)
-    pm.price_source = MockSource([0.25] * 95)
-    with pytest.raises(PriceDataUnavailableError, match="96 periods"):
-        pm.get_price_data(day)
 
 
 def test_unknown_window_operator_raises_instead_of_matching() -> None:
@@ -364,7 +360,9 @@ def test_unknown_window_operator_raises_instead_of_matching() -> None:
 
 
 @pytest.mark.parametrize("direction", ["import", "export"])
-def test_partial_day_with_windows_reads_as_unavailable_prices(direction: str) -> None:
+def test_partial_day_with_windows_is_priced_like_without_windows(
+    direction: str,
+) -> None:
     window = [PriceAdjustmentWindow("06:00", "22:00", spot_factor=0.5)]
     pm = PriceManager(
         price_source=MockSource([0.25] * 40),
@@ -373,10 +371,11 @@ def test_partial_day_with_windows_reads_as_unavailable_prices(direction: str) ->
         additional_costs=0.0,
         tax_reduction=0.0,
         area="SE4",
-        **{f"{direction}_time_windows": window},
+        import_time_windows=window if direction == "import" else None,
+        export_time_windows=window if direction == "export" else None,
     )
 
-    assert pm.get_tomorrow_prices() == []
+    assert len(pm.get_tomorrow_prices()) == 40
 
 
 @pytest.mark.parametrize(

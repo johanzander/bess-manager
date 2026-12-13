@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { PriceNumberField } from './FormHelpers';
 import type { PriceAdjustmentWindow, PriceAdjustmentWindowOperator } from '../../types';
@@ -26,12 +26,9 @@ export function PriceAdjustmentWindowsEditor({ direction, windows, currency, onC
   const nextRowId = useRef(0);
   const [rowIds, setRowIds] = useState(() => windows.map(() => nextRowId.current++));
 
-  useEffect(() => {
-    setRowIds(current => {
-      if (current.length === windows.length) return current;
-      return windows.map((_, index) => current[index] ?? nextRowId.current++);
-    });
-  }, [windows.length]);
+  if (rowIds.length !== windows.length) {
+    setRowIds(windows.map((_, index) => rowIds[index] ?? nextRowId.current++));
+  }
 
   const updateWindow = (index: number, patch: Partial<PriceAdjustmentWindow>) => {
     onChange(windows.map((window, windowIndex) =>

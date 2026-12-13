@@ -79,13 +79,22 @@ HOME_REQUIRED_FIELDS: frozenset[str] = frozenset(
 
 # Price settings reach BSM in snake_case unchanged — PriceSettings.update()
 # (core/bess/settings.py) does not translate camelCase, so startup and PATCH
-# both pass the same store field names straight through. This set only
-# validates presence at startup; kept in sync with the PriceSettings
-# dataclass by TestPriceModelAttrsConsistency (issue #197). spot_multiplier/
-# export_spot_multiplier are wizard-configurable and store-backed like the
-# other required fields (issue #221); use_actual_price is excluded — it is
-# an internal-only field, never read from the store or written by the
-# wizard.
+# both pass the same store field names straight through. PRICE_REQUIRED_FIELDS
+# validates presence at startup. The optional fields are added by settings
+# migration and remain absent from older client payloads. Both sets are kept
+# in sync with the PriceSettings dataclass by TestPriceModelAttrsConsistency.
+PRICE_OPTIONAL_FIELDS: frozenset[str] = frozenset(
+    {
+        "export_vat_multiplier",
+        "export_additional_costs",
+        "export_time_windows",
+        "import_time_windows",
+    }
+)
+
+# spot_multiplier/export_spot_multiplier are wizard-configurable and required
+# in the store (issue #221); use_actual_price is an internal-only field,
+# never read from the store or written by the wizard.
 PRICE_REQUIRED_FIELDS: frozenset[str] = frozenset(
     {
         "area",

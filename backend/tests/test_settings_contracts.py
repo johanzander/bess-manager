@@ -24,9 +24,7 @@ extended to Battery/Home in #219).
      may omit it): no registry change needed for Battery/Home —
      BATTERY_MODEL_ATTRS/HOME_MODEL_ATTRS are derived live from their
      dataclasses, so a new optional field is picked up automatically. Price
-     currently has no optional-but-store-backed fields; if one is added,
-     give it the same two-set treatment as Battery/Home (see
-     BATTERY_MODEL_ATTRS's comment).
+     uses PRICE_OPTIONAL_FIELDS to document the same distinction.
   2. Update ``_bootstrap_defaults`` in ``settings_store.py`` so it writes
      the new key name (required fields only — optional fields fall back to
      the dataclass default if absent).
@@ -46,6 +44,7 @@ from api_conversion import (
     BATTERY_REQUIRED_FIELDS,
     HOME_MODEL_ATTRS,
     HOME_REQUIRED_FIELDS,
+    PRICE_OPTIONAL_FIELDS,
     PRICE_REQUIRED_FIELDS,
 )
 
@@ -144,6 +143,9 @@ class TestBootstrapFieldConsistency:
                 f"Bootstrap defaults missing required electricity_price key '{key}'. "
                 f"Add it to _bootstrap_defaults() in settings_store.py."
             )
+        assert price["export_vat_multiplier"] == 1.0
+        assert price["export_additional_costs"] == 0.0
+        assert price["export_time_windows"] == []
 
     def test_no_old_field_names_in_battery(self, tmp_path, monkeypatch):
         """Pre-migration field names must not appear after bootstrap/migration."""
@@ -408,14 +410,13 @@ class TestModelAttrsConsistency:
 
 
 # ---------------------------------------------------------------------------
-# 3b. api_conversion.PRICE_REQUIRED_FIELDS must match PriceSettings' store-
-# backed fields.
+# 3b. api_conversion.PRICE_REQUIRED_FIELDS and PRICE_OPTIONAL_FIELDS must
+# account for every PriceSettings store-backed field.
 #
 # use_actual_price is excluded: it is an internal algorithm parameter (see
 # core/bess/settings.py module docstring), never read from the settings
-# store or written by the wizard. If this fails after adding a field to
-# PriceSettings, add it to PRICE_REQUIRED_FIELDS in api_conversion.py
-# (store-backed) or to the exclusion set below (internal-only).
+# store or written by the wizard. The export VAT, fees and windows are
+# optional on input because startup migration supplies their neutral defaults.
 # ---------------------------------------------------------------------------
 
 
@@ -429,11 +430,27 @@ class TestPriceModelAttrsConsistency:
             for f in dataclasses.fields(PriceSettings)
             if f.init and f.name not in internal_only
         )
-        assert PRICE_REQUIRED_FIELDS == expected, (
+        assert PRICE_REQUIRED_FIELDS | PRICE_OPTIONAL_FIELDS == expected, (
             f"PRICE_REQUIRED_FIELDS in api_conversion.py doesn't match PriceSettings.\n"
-            f"Extra:   {PRICE_REQUIRED_FIELDS - expected}\n"
-            f"Missing: {expected - PRICE_REQUIRED_FIELDS}"
+            f"Extra:   {(PRICE_REQUIRED_FIELDS | PRICE_OPTIONAL_FIELDS) - expected}\n"
+            f"Missing: {expected - PRICE_REQUIRED_FIELDS - PRICE_OPTIONAL_FIELDS}"
         )
+        assert PRICE_REQUIRED_FIELDS.isdisjoint(PRICE_OPTIONAL_FIELDS)
+
+    def test_new_price_fields_are_optional_at_startup(self) -> None:
+        from api_conversion import build_system_settings
+
+        assert PRICE_OPTIONAL_FIELDS == {
+            "export_vat_multiplier",
+            "export_additional_costs",
+            "export_time_windows",
+            "import_time_windows",
+        }
+        options = _valid_options()
+        for field in PRICE_OPTIONAL_FIELDS:
+            options["electricity_price"].pop(field, None)
+
+        assert build_system_settings(options)["price"] == options["electricity_price"]
 
 
 # ---------------------------------------------------------------------------
@@ -603,6 +620,18 @@ class TestPriceSettingsRoundTrip:
         price = dict(store.data["electricity_price"])
         price["markup_rate"] = 0.33
         price["tax_reduction"] = 0.15
+        price["export_vat_multiplier"] = 1.21
+        price["export_additional_costs"] = -0.02
+        price["export_time_windows"] = [
+            {
+                "start": "06:00",
+                "end": "22:00",
+                "spot_factor": 0.5,
+                "amount": 0.0,
+                "op": "any",
+                "threshold": 0.0,
+            }
+        ]
         store.data["electricity_price"] = price
 
         startup_system = _apply_startup(store)
@@ -611,6 +640,11 @@ class TestPriceSettingsRoundTrip:
         patch_system = _apply_patch("price", price)
 
         assert startup_system.price_settings == patch_system.price_settings
+        day = date.today()
+        startup_prices = startup_system._price_manager.get_sell_prices(target_date=day)
+        patch_prices = patch_system._price_manager.get_sell_prices(target_date=day)
+        assert startup_prices == patch_prices
+        assert startup_prices[24] == pytest.approx((1.5 + 0.15) * 1.21 - 0.02)
 
 
 # ---------------------------------------------------------------------------

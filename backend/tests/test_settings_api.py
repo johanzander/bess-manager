@@ -23,6 +23,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from core.bess.ha_api_controller import HomeAssistantAPIController
+from core.bess.settings import PriceSettings
 
 # ---------------------------------------------------------------------------
 # Minimal FastAPI app that exercises the router under test
@@ -65,6 +66,9 @@ _DEFAULT_STORE: dict = {
         "vat_multiplier": 1.25,
         "additional_costs": 0.77,
         "tax_reduction": 0.2,
+        "export_vat_multiplier": 1.0,
+        "export_additional_costs": 0.0,
+        "export_time_windows": [],
     },
     "energy_provider": {
         "provider": "nordpool_official",
@@ -100,6 +104,7 @@ def mock_controller():
     ctrl = MagicMock()
     store_data = deepcopy(_DEFAULT_STORE)
     ctrl.settings_store.data = store_data
+    ctrl.system.price_settings = PriceSettings()
 
     # get_section / save_section operate on the live store_data dict so that
     # get_settings() (called at the end of patch_settings) sees the update.
@@ -518,6 +523,188 @@ class TestPatchSettingsMerge:
             c[0][0] for c in mock_controller.settings_store.save_section.call_args_list
         ]
         assert "home" not in saved_sections
+
+
+class TestPatchSettingsExportPricing:
+    @pytest.mark.parametrize("field", ["importTimeWindows", "exportTimeWindows"])
+    def test_window_months_round_trip(
+        self, mock_controller: MagicMock, field: str
+    ) -> None:
+        window = {"start": "17:00", "end": "21:00", "amount": 0.4, "months": [1, 12]}
+        response = _client.patch(
+            "/api/settings", json={"electricityPrice": {field: [window]}}
+        )
+
+        assert response.status_code == 200
+        assert response.json()["electricityPrice"][field] == [window]
+        assert _client.get("/api/settings").json()["electricityPrice"][field] == [
+            window
+        ]
+
+    @pytest.mark.parametrize("field", ["importTimeWindows", "exportTimeWindows"])
+    @pytest.mark.parametrize("months", [[0], [13], [True], [1.5], ["1"], "1"])
+    def test_invalid_window_months_are_rejected(
+        self, field: str, months: object
+    ) -> None:
+        response = _client.patch(
+            "/api/settings",
+            json={
+                "electricityPrice": {
+                    field: [{"start": "17:00", "end": "21:00", "months": months}]
+                }
+            },
+        )
+
+        assert response.status_code == 422
+        assert (
+            "months must be a list of integers from 1 to 12"
+            in response.json()["detail"]
+        )
+
+    def test_export_settings_round_trip_nested_window_keys(
+        self, mock_controller: MagicMock
+    ) -> None:
+        response = _client.patch(
+            "/api/settings",
+            json={
+                "electricityPrice": {
+                    "exportVatMultiplier": 1.21,
+                    "exportAdditionalCosts": -0.02,
+                    "importTimeWindows": [
+                        {"start": "06:00", "end": "07:00", "spotFactor": 0.2}
+                    ],
+                    "exportTimeWindows": [
+                        {
+                            "start": "06:10",
+                            "end": "22:00",
+                            "spotFactor": 0.5,
+                            "amount": -0.01,
+                            "op": "ge",
+                            "threshold": 0.1,
+                        }
+                    ],
+                }
+            },
+        )
+
+        assert response.status_code == 200
+        stored_window = mock_controller.settings_store.data["electricity_price"][
+            "export_time_windows"
+        ][0]
+        assert stored_window["spot_factor"] == 0.5
+        assert response.json()["electricityPrice"]["importTimeWindows"] == [
+            {"start": "06:00", "end": "07:00", "spotFactor": 0.2}
+        ]
+        assert (
+            response.json()["electricityPrice"]["exportTimeWindows"][0]["spotFactor"]
+            == 0.5
+        )
+
+    def test_partial_export_update_preserves_omitted_values(
+        self, mock_controller: MagicMock
+    ) -> None:
+        window = {
+            "start": "06:00",
+            "end": "22:00",
+            "spot_factor": 0.5,
+            "amount": 0.0,
+            "op": "gt",
+            "threshold": 0.1,
+        }
+        mock_controller.settings_store.data["electricity_price"].update(
+            {
+                "export_vat_multiplier": 1.15,
+                "export_additional_costs": -0.02,
+                "export_time_windows": [window],
+            }
+        )
+        mock_controller.system.price_settings.update(
+            export_vat_multiplier=1.15,
+            export_additional_costs=-0.02,
+            export_time_windows=[window],
+        )
+
+        response = _client.patch(
+            "/api/settings",
+            json={"electricityPrice": {"exportVatMultiplier": 1.2}},
+        )
+
+        assert response.status_code == 200
+        saved = mock_controller.settings_store.data["electricity_price"]
+        assert saved["export_vat_multiplier"] == 1.2
+        assert saved["export_additional_costs"] == -0.02
+        assert saved["export_time_windows"] == [window]
+
+    def test_empty_window_list_clears_all_export_windows(
+        self, mock_controller: MagicMock
+    ) -> None:
+        window = {
+            "start": "06:00",
+            "end": "22:00",
+            "spot_factor": 0.5,
+            "amount": 0.0,
+            "op": "any",
+            "threshold": 0.0,
+        }
+        mock_controller.settings_store.data["electricity_price"][
+            "export_time_windows"
+        ] = [window]
+        mock_controller.system.price_settings.update(export_time_windows=[window])
+
+        response = _client.patch(
+            "/api/settings",
+            json={"electricityPrice": {"exportTimeWindows": []}},
+        )
+
+        assert response.status_code == 200
+        assert (
+            mock_controller.settings_store.data["electricity_price"][
+                "export_time_windows"
+            ]
+            == []
+        )
+        assert response.json()["electricityPrice"]["exportTimeWindows"] == []
+
+    @pytest.mark.parametrize(
+        ("key", "value", "field"),
+        [
+            ("exportVatMultiplier", None, "export_vat_multiplier"),
+            ("exportAdditionalCosts", "0.10", "export_additional_costs"),
+        ],
+    )
+    def test_invalid_export_numbers_are_not_persisted(
+        self, mock_controller: MagicMock, key: str, value: str | None, field: str
+    ) -> None:
+        before = deepcopy(mock_controller.settings_store.data)
+        response = _client.patch(
+            "/api/settings", json={"electricityPrice": {key: value}}
+        )
+
+        assert response.status_code == 422
+        assert field in response.json()["detail"]
+        assert mock_controller.settings_store.data == before
+        mock_controller.system.update_settings.assert_not_called()
+
+    def test_invalid_export_window_prevents_all_request_persistence(
+        self, mock_controller: MagicMock
+    ) -> None:
+        before = deepcopy(mock_controller.settings_store.data)
+
+        response = _client.patch(
+            "/api/settings",
+            json={
+                "battery": {"totalCapacity": 40.0},
+                "electricityPrice": {
+                    "exportTimeWindows": [{"start": "99:00", "end": "22:00"}]
+                },
+            },
+        )
+
+        assert response.status_code == 422
+        assert "export_time_windows[0].start" in response.json()["detail"]
+        assert mock_controller.settings_store.data == before
+        mock_controller.settings_store.save_section.assert_not_called()
+        mock_controller.system.update_settings.assert_not_called()
 
 
 # ===========================================================================

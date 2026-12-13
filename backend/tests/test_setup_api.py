@@ -17,7 +17,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from core.bess.ha_api_controller import HomeAssistantAPIController
-from core.bess.settings import POWER_DOWN_EXPORT_KW, POWER_DOWN_EXPORT_MINUTES
+from core.bess.settings import (
+    POWER_DOWN_EXPORT_KW,
+    POWER_DOWN_EXPORT_MINUTES,
+    PriceSettings,
+)
 
 _test_app = FastAPI()
 _test_app.include_router(router)
@@ -104,6 +108,7 @@ def complete_controller():
     ctrl.settings_store.get_section.side_effect = _get_section
     ctrl.settings_store.save_all.side_effect = _save_all
     ctrl.settings_store.get_active_sensors.side_effect = _get_active_sensors
+    ctrl.system.price_settings = PriceSettings()
 
     # Real controller (not a further mock) so ha_controller.sensors is a
     # live view over store_data, exactly like production (#334) — no
@@ -589,6 +594,140 @@ class TestSetupComplete:
         resp = _client.post("/api/setup/complete", json=payload)
         assert resp.status_code == 422
         complete_controller.settings_store.save_all.assert_not_called()
+
+    def test_nonfinite_export_fee_is_not_persisted(
+        self, complete_controller: MagicMock
+    ):
+        response = _client.post(
+            "/api/setup/complete",
+            json=_full_wizard_payload(exportAdditionalCosts="nan"),
+        )
+
+        assert response.status_code == 422
+        assert "export_additional_costs" in response.json()["detail"]
+        complete_controller.settings_store.save_all.assert_not_called()
+
+    def test_price_windows_persist_and_apply_live(
+        self, complete_controller: MagicMock
+    ) -> None:
+        payload = _full_wizard_payload(
+            exportVatMultiplier=1.21,
+            exportAdditionalCosts=-0.02,
+            importTimeWindows=[{"start": "06:00", "end": "07:00", "spotFactor": 0.2}],
+            exportTimeWindows=[
+                {
+                    "start": "06:10",
+                    "end": "22:00",
+                    "spotFactor": 0.5,
+                    "amount": -0.01,
+                    "op": "ge",
+                    "threshold": 0.1,
+                }
+            ],
+        )
+
+        response = _client.post("/api/setup/complete", json=payload)
+
+        assert response.status_code == 200
+        elec = complete_controller.settings_store.save_all.call_args[0][0][
+            "electricity_price"
+        ]
+        assert elec["export_vat_multiplier"] == 1.21
+        assert elec["export_additional_costs"] == -0.02
+        assert elec["export_time_windows"][0]["spot_factor"] == 0.5
+        assert elec["import_time_windows"] == [
+            {"start": "06:00", "end": "07:00", "spot_factor": 0.2}
+        ]
+        live_price = next(
+            call[0][0]["price"]
+            for call in complete_controller.system.update_settings.call_args_list
+            if "price" in call[0][0]
+        )
+        assert live_price["export_vat_multiplier"] == 1.21
+        assert live_price["export_additional_costs"] == -0.02
+        assert live_price["export_time_windows"] == elec["export_time_windows"]
+        assert live_price["import_time_windows"] == elec["import_time_windows"]
+
+    def test_omitted_export_fields_preserve_existing_settings(
+        self, complete_controller: MagicMock
+    ) -> None:
+        window = {
+            "start": "06:00",
+            "end": "22:00",
+            "spot_factor": 0.5,
+            "amount": 0.0,
+            "op": "any",
+            "threshold": 0.0,
+        }
+        complete_controller.settings_store.data["electricity_price"].update(
+            {
+                "export_vat_multiplier": 1.15,
+                "export_additional_costs": -0.02,
+                "export_time_windows": [window],
+            }
+        )
+
+        response = _client.post("/api/setup/complete", json=_full_wizard_payload())
+
+        assert response.status_code == 200
+        elec = complete_controller.settings_store.save_all.call_args[0][0][
+            "electricity_price"
+        ]
+        assert elec["export_vat_multiplier"] == 1.15
+        assert elec["export_additional_costs"] == -0.02
+        assert elec["export_time_windows"] == [window]
+        live_price = next(
+            call[0][0]["price"]
+            for call in complete_controller.system.update_settings.call_args_list
+            if "price" in call[0][0]
+        )
+        assert "export_time_windows" not in live_price
+
+    def test_empty_export_window_list_clears_existing_windows(
+        self, complete_controller: MagicMock
+    ) -> None:
+        complete_controller.settings_store.data["electricity_price"][
+            "export_time_windows"
+        ] = [{"start": "06:00", "end": "22:00"}]
+
+        response = _client.post(
+            "/api/setup/complete",
+            json=_full_wizard_payload(exportTimeWindows=[]),
+        )
+
+        assert response.status_code == 200
+        elec = complete_controller.settings_store.save_all.call_args[0][0][
+            "electricity_price"
+        ]
+        assert elec["export_time_windows"] == []
+        live_price = next(
+            call[0][0]["price"]
+            for call in complete_controller.system.update_settings.call_args_list
+            if "price" in call[0][0]
+        )
+        assert live_price["export_time_windows"] == []
+
+    def test_invalid_export_windows_do_not_partially_persist_setup(
+        self, complete_controller: MagicMock
+    ) -> None:
+        before = deepcopy(complete_controller.settings_store.data)
+
+        response = _client.post(
+            "/api/setup/complete",
+            json=_full_wizard_payload(
+                nordpoolArea="SE4",
+                exportTimeWindows=[
+                    {"start": "06:00", "end": "22:00", "spotFactor": True}
+                ],
+            ),
+        )
+
+        assert response.status_code == 422
+        assert "export_time_windows[0].spot_factor" in response.json()["detail"]
+        assert complete_controller.settings_store.data == before
+        complete_controller.apply_discovered_config.assert_not_called()
+        complete_controller.settings_store.save_all.assert_not_called()
+        complete_controller.system.update_settings.assert_not_called()
 
     def test_price_fields_saved_without_markup_or_vat(self, complete_controller):
         """additionalCosts/taxReduction must be persisted even without markupRate/vatMultiplier."""

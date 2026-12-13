@@ -51,6 +51,7 @@ from core.bess.savings_aggregator import DEFAULT_COUNTS, build_buckets
 from core.bess.settings import (
     BatterySettings,
     HomeSettings,
+    PriceSettings,
     canonicalize_consumption_strategy,
     check_settings_update,
     validate_grid_tariff,
@@ -223,17 +224,15 @@ def _validate_consumption_strategy(home_section: dict, active_sensors: dict) -> 
 
 
 def _check_model_update(
-    current: BatterySettings | HomeSettings, updates: dict[str, Any]
+    current: BatterySettings | HomeSettings | PriceSettings, updates: dict[str, Any]
 ) -> None:
     """Raise HTTPException(422) if the settings model would reject ``updates``.
 
-    Must run before the section is persisted (#917). ``__post_init__`` signals
-    a rejected value with ValueError, AssertionError for phase_count, or
-    TypeError when a value of the wrong type (e.g. null) reaches a comparison.
+    Must run before the section is persisted (#917).
     """
     try:
         check_settings_update(current, updates)
-    except (ValueError, AssertionError, TypeError) as e:
+    except (AttributeError, ValueError, AssertionError, TypeError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
 
 
@@ -408,6 +407,20 @@ async def patch_settings(updates: dict):
     from app import bess_controller
 
     try:
+        for camel_key in updates:
+            if camel_key not in _SECTION_MAP:
+                raise HTTPException(
+                    status_code=400, detail=f"Unknown settings section: {camel_key!r}"
+                )
+
+        if "electricityPrice" in updates:
+            price_updates = convert_keys_to_snake_case(updates["electricityPrice"])
+            if not isinstance(price_updates, dict):
+                raise HTTPException(
+                    status_code=422, detail="electricityPrice must be an object"
+                )
+            _check_model_update(bess_controller.system.price_settings, price_updates)
+
         for camel_key, section_data in updates.items():
             store_key = _SECTION_MAP.get(camel_key)
             if store_key is None:
@@ -3407,6 +3420,39 @@ async def setup_complete(payload: APISetupCompletePayload):
                     ),
                 )
 
+        price_map = {
+            "markupRate": "markup_rate",
+            "vatMultiplier": "vat_multiplier",
+            "additionalCosts": "additional_costs",
+            "taxReduction": "tax_reduction",
+            "spotMultiplier": "spot_multiplier",
+            "exportSpotMultiplier": "export_spot_multiplier",
+            "gridTariffHourly": "grid_tariff_hourly",
+            "gridTariffSummerHourly": "grid_tariff_summer_hourly",
+            "exportVatMultiplier": "export_vat_multiplier",
+            "exportAdditionalCosts": "export_additional_costs",
+        }
+        price_updates = {
+            key: value
+            for field, key in price_map.items()
+            if (value := getattr(payload, field)) is not None
+        }
+        price_updates.update(
+            {
+                field: convert_keys_to_snake_case(windows)
+                for field, windows in (
+                    ("import_time_windows", payload.importTimeWindows),
+                    ("export_time_windows", payload.exportTimeWindows),
+                )
+                if windows is not None
+            }
+        )
+        area = payload.area or payload.nordpoolArea
+        if area:
+            price_updates["area"] = area
+        if price_updates:
+            _check_model_update(bess_controller.system.price_settings, price_updates)
+
         sections: dict = {}
 
         # --- sensors & discovery ---
@@ -3484,25 +3530,9 @@ async def setup_complete(payload: APISetupCompletePayload):
             sections["home"] = home
 
         # --- electricity price ---
-        # area can also come from nordpoolArea (discovery) — handled separately.
-        _PRICE_MAP = {
-            "markupRate": "markup_rate",
-            "vatMultiplier": "vat_multiplier",
-            "additionalCosts": "additional_costs",
-            "taxReduction": "tax_reduction",
-            "spotMultiplier": "spot_multiplier",
-            "exportSpotMultiplier": "export_spot_multiplier",
-            "gridTariffHourly": "grid_tariff_hourly",
-            "gridTariffSummerHourly": "grid_tariff_summer_hourly",
-        }
-        area = payload.area or payload.nordpoolArea
-        if any(getattr(payload, f) is not None for f in _PRICE_MAP) or area:
+        if price_updates:
             elec = bess_controller.settings_store.get_section("electricity_price")
-            if area:
-                elec["area"] = area
-            for field, key in _PRICE_MAP.items():
-                if getattr(payload, field) is not None:
-                    elec[key] = getattr(payload, field)
+            elec.update(price_updates)
             try:
                 validate_grid_tariff(
                     elec.get("grid_tariff_hourly", []),
@@ -3613,21 +3643,7 @@ async def setup_complete(payload: APISetupCompletePayload):
                 }
             )
         if "electricity_price" in sections:
-            # PriceSettings.update() takes snake_case (store field names)
-            # directly — no camelCase translation (issue #197).
-            live_updates["price"] = _nn(
-                {
-                    "area": sections["electricity_price"].get("area"),
-                    "markup_rate": payload.markupRate,
-                    "vat_multiplier": payload.vatMultiplier,
-                    "additional_costs": payload.additionalCosts,
-                    "tax_reduction": payload.taxReduction,
-                    "spot_multiplier": payload.spotMultiplier,
-                    "export_spot_multiplier": payload.exportSpotMultiplier,
-                    "grid_tariff_hourly": payload.gridTariffHourly,
-                    "grid_tariff_summer_hourly": payload.gridTariffSummerHourly,
-                }
-            )
+            live_updates["price"] = price_updates
         # Check the live-model updates against the models' own invariants
         # BEFORE persisting: a value the model rejects must never reach
         # bess_settings.json, or every later startup fails on it (#917).

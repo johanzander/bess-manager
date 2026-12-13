@@ -15,6 +15,9 @@ For production configuration, all user-facing values must be properly configured
 """
 
 import copy
+import math
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any
@@ -33,6 +36,8 @@ TAX_REDUCTION = (
 )
 SPOT_MULTIPLIER = 1.0  # multiplicative factor on spot (1.0 = no adjustment)
 EXPORT_SPOT_MULTIPLIER = 1.0  # multiplicative factor on spot for sell price
+EXPORT_VAT_MULTIPLIER = 1.0
+EXPORT_ADDITIONAL_COSTS = 0.0
 USE_ACTUAL_PRICE = False  # Use raw Nordpool spot prices or include markup, VAT, etc.
 # Time-of-day grid tariff (#861): 24 hourly per-kWh fees incl. VAT, added to the
 # buy price on top of ADDITIONAL_COSTS. Empty = no time-of-day tariff. When a
@@ -121,6 +126,111 @@ def validate_grid_tariff(year_round: list[float], summer: list[float]) -> None:
         )
 
 
+@dataclass(frozen=True)
+class ExportTimeWindow:
+    """A local-time price adjustment with an optional month filter."""
+
+    start: str
+    end: str
+    spot_factor: float = 0.0
+    amount: float = 0.0
+    op: str = "any"
+    threshold: float = 0.0
+    months: tuple[int, ...] = ()
+
+
+_EXPORT_TIME_WINDOW_FIELDS = {
+    "start",
+    "end",
+    "spot_factor",
+    "amount",
+    "op",
+    "threshold",
+    "months",
+}
+_EXPORT_TIME_WINDOW_OPERATORS = {"any", "gt", "ge", "eq", "lt", "le"}
+
+
+def _validate_window_time(value: Any, field: str) -> str:
+    if not isinstance(value, str) or re.fullmatch(r"[0-9]{2}:[0-9]{2}", value) is None:
+        raise ValueError(f"{field} must be a valid HH:MM time")
+    try:
+        datetime.strptime(value, "%H:%M")
+    except ValueError as exc:
+        raise ValueError(f"{field} must be a valid HH:MM time") from exc
+    return value
+
+
+def _validate_price_number(value: Any, field: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field} must be a finite number")
+    try:
+        numeric_value = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{field} must be a finite number") from exc
+    if not math.isfinite(numeric_value):
+        raise ValueError(f"{field} must be a finite number")
+    return numeric_value
+
+
+def parse_export_time_windows(
+    value: Any, field: str = "export_time_windows"
+) -> list[ExportTimeWindow]:
+    """Validate and parse stored/API price-window dictionaries."""
+    if not isinstance(value, list):
+        raise ValueError(f"{field} must be a list")
+
+    windows: list[ExportTimeWindow] = []
+    for index, window in enumerate(value):
+        path = f"{field}[{index}]"
+        if not isinstance(window, Mapping):
+            raise ValueError(f"{path} must be an object")
+
+        unknown_fields = window.keys() - _EXPORT_TIME_WINDOW_FIELDS
+        if unknown_fields:
+            field_name = sorted(unknown_fields, key=str)[0]
+            raise ValueError(f"{path}.{field_name} is not a supported field")
+
+        for field_name in ("start", "end"):
+            if field_name not in window:
+                raise ValueError(f"{path}.{field_name} is required")
+
+        start = _validate_window_time(window["start"], f"{path}.start")
+        end = _validate_window_time(window["end"], f"{path}.end")
+        op = window.get("op", "any")
+        if not isinstance(op, str) or op not in _EXPORT_TIME_WINDOW_OPERATORS:
+            raise ValueError(
+                f"{path}.op must be one of "
+                f"{', '.join(sorted(_EXPORT_TIME_WINDOW_OPERATORS))}"
+            )
+
+        months = window.get("months", [])
+        if not isinstance(months, list) or any(
+            type(month) is not int or not 1 <= month <= 12 for month in months
+        ):
+            raise ValueError(f"{path}.months must be a list of integers from 1 to 12")
+
+        windows.append(
+            ExportTimeWindow(
+                start=start,
+                end=end,
+                spot_factor=_validate_price_number(
+                    window.get("spot_factor", 0.0), f"{path}.spot_factor"
+                ),
+                amount=_validate_price_number(
+                    window.get("amount", 0.0), f"{path}.amount"
+                ),
+                op=op,
+                threshold=_validate_price_number(
+                    window.get("threshold", 0.0), f"{path}.threshold"
+                ),
+                months=tuple(months),
+            )
+        )
+
+    return windows
+
+
 @dataclass
 class PriceSettings:
     """Price settings for electricity costs."""
@@ -132,6 +242,10 @@ class PriceSettings:
     tax_reduction: float = TAX_REDUCTION
     spot_multiplier: float = SPOT_MULTIPLIER
     export_spot_multiplier: float = EXPORT_SPOT_MULTIPLIER
+    export_vat_multiplier: float = EXPORT_VAT_MULTIPLIER
+    export_additional_costs: float = EXPORT_ADDITIONAL_COSTS
+    export_time_windows: list[ExportTimeWindow] = field(default_factory=list)
+    import_time_windows: list[ExportTimeWindow] = field(default_factory=list)
     use_actual_price: bool = USE_ACTUAL_PRICE
     grid_tariff_hourly: list[float] = field(default_factory=list)
     grid_tariff_summer_hourly: list[float] = field(default_factory=list)
@@ -145,9 +259,23 @@ class PriceSettings:
         (issue #197).
         """
         valid_fields = {f.name for f in fields(self)}
-        for key, value in kwargs.items():
+        for key in kwargs:
             if key not in valid_fields:
                 raise AttributeError(f"PriceSettings has no attribute '{key}'")
+
+        normalized_values = kwargs.copy()
+        for field_name in ("export_vat_multiplier", "export_additional_costs"):
+            if field_name in normalized_values:
+                normalized_values[field_name] = _validate_price_number(
+                    normalized_values[field_name], field_name
+                )
+        for field_name in ("import_time_windows", "export_time_windows"):
+            if field_name in normalized_values:
+                normalized_values[field_name] = parse_export_time_windows(
+                    normalized_values[field_name], field_name
+                )
+
+        for key, value in normalized_values.items():
             setattr(self, key, value)
         validate_grid_tariff(self.grid_tariff_hourly, self.grid_tariff_summer_hourly)
 
@@ -341,13 +469,13 @@ class HomeSettings:
 
 
 def check_settings_update(
-    current: BatterySettings | HomeSettings, updates: dict[str, Any]
+    current: BatterySettings | HomeSettings | PriceSettings, updates: dict[str, Any]
 ) -> None:
     """Raise exactly what ``current.update(**updates)`` would raise, without
     modifying ``current``.
 
     Lets a caller reject an update before persisting it. The invariants stay
-    declared only in the model's ``__post_init__``; this runs them on a copy.
+    declared only in the model; this runs them on a copy.
     A value persisted before being checked survives the rejection and makes
     every later startup fail on the same invariant (#917).
     """

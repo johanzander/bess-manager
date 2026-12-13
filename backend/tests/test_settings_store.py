@@ -6,6 +6,7 @@ internally. Tests use a temporary directory so they never touch /data/.
 
 import json
 import os
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,8 @@ from api_dataclasses import (
 from pydantic import ValidationError
 
 import core.bess.settings_store as _sm
+from core.bess.price_manager import MockSource, PriceManager
+from core.bess.settings import PriceSettings
 from core.bess.settings_store import SettingsStore
 
 # ---------------------------------------------------------------------------
@@ -618,6 +621,104 @@ class TestSchemaMigration:
         price = store.get_section("electricity_price")
         assert price["grid_tariff_hourly"] == []
         assert price["grid_tariff_summer_hourly"] == []
+
+    def test_legacy_price_calculation_retains_prices_after_upgrade(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        legacy = {
+            "area": "SE4",
+            "markup_rate": 0.045,
+            "vat_multiplier": 1.234567890123,
+            "additional_costs": 0.08,
+            "tax_reduction": -0.1988,
+            "spot_multiplier": 1.12,
+            "export_spot_multiplier": 0.91,
+            "use_actual_price": False,
+            "grid_tariff_hourly": [0.20] * 24,
+            "grid_tariff_summer_hourly": [0.10] * 24,
+        }
+        self._store_with_data(tmp_path, monkeypatch, {"electricity_price": legacy})
+        reloaded = SettingsStore()
+        reloaded.load({})
+        price = reloaded.get_section("electricity_price")
+        assert price == {
+            **legacy,
+            "export_vat_multiplier": 1.0,
+            "export_additional_costs": 0.0,
+            "export_time_windows": [],
+            "import_time_windows": [],
+        }
+
+        model = PriceSettings()
+        model.update(**price)
+        spot = 0.25
+        manager = PriceManager(
+            MockSource([spot] * 96),
+            markup_rate=model.markup_rate,
+            vat_multiplier=model.vat_multiplier,
+            additional_costs=model.additional_costs,
+            tax_reduction=model.tax_reduction,
+            area=model.area,
+            spot_multiplier=model.spot_multiplier,
+            export_spot_multiplier=model.export_spot_multiplier,
+            grid_tariff_hourly=model.grid_tariff_hourly,
+            grid_tariff_summer_hourly=model.grid_tariff_summer_hourly,
+            export_vat_multiplier=model.export_vat_multiplier,
+            export_additional_costs=model.export_additional_costs,
+            export_time_windows=model.export_time_windows,
+            import_time_windows=model.import_time_windows,
+        )
+
+        winter = manager.get_price_data(date(2026, 1, 15))[0]
+        summer = manager.get_price_data(date(2026, 7, 15))[0]
+        legacy_buy = (spot * 1.12 + 0.045) * 1.234567890123 + 0.08
+        legacy_sell = spot * 0.91 - 0.1988
+        assert winter["buyPrice"] == pytest.approx(legacy_buy + 0.20)
+        assert summer["buyPrice"] == pytest.approx(legacy_buy + 0.10)
+        assert winter["sellPrice"] == pytest.approx(legacy_sell)
+        assert summer["sellPrice"] == pytest.approx(legacy_sell)
+
+    def test_export_fields_are_preserved_and_migration_is_idempotent(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = _settings_path(tmp_path)
+        custom_windows = [
+            {
+                "start": "06:10",
+                "end": "22:00",
+                "spot_factor": 0.5,
+                "amount": -0.02,
+                "op": "ge",
+                "threshold": 0.1,
+            }
+        ]
+        price = {
+            "area": "SE4",
+            "tax_reduction": -0.1988,
+            "export_spot_multiplier": 0.25,
+            "export_vat_multiplier": 1.21,
+            "export_additional_costs": -0.02,
+            "export_time_windows": custom_windows,
+        }
+
+        store = self._store_with_data(
+            tmp_path,
+            monkeypatch,
+            {"electricity_price": price, "home": {"currency": "NOK"}},
+        )
+        migrated = store.get_section("electricity_price")
+        for key, value in price.items():
+            assert migrated[key] == value
+        assert store.get_section("home")["currency"] == "NOK"
+
+        with open(path, encoding="utf-8") as settings_file:
+            persisted = json.load(settings_file)
+        assert persisted["electricity_price"]["export_time_windows"] == custom_windows
+
+        reloaded = SettingsStore()
+        reloaded.load({})
+        assert reloaded.get_section("electricity_price") == migrated
+        assert reloaded.get_section("home")["currency"] == "NOK"
 
     def test_octopus_config_missing_free_import_price_gets_default(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

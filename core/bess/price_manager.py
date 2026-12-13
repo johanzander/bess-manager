@@ -17,6 +17,7 @@ from .free_import_overlay import apply_free_import_windows
 from .settings import (
     FREE_IMPORT_PRICE,
     GRID_TARIFF_SUMMER_MONTHS,
+    ExportTimeWindow,
 )
 
 logger = logging.getLogger(__name__)
@@ -461,6 +462,10 @@ class PriceManager:
         power_down_window_source: (
             Callable[[datetime, datetime], list[CalendarWindow]] | None
         ) = None,
+        export_vat_multiplier: float = 1.0,
+        export_additional_costs: float = 0.0,
+        export_time_windows: list[ExportTimeWindow] | None = None,
+        import_time_windows: list[ExportTimeWindow] | None = None,
     ) -> None:
         """Initialize the price manager.
 
@@ -488,6 +493,11 @@ class PriceManager:
                 are never applied to prices -- BatterySystemManager reads them
                 back through get_power_down_windows() to build the optimizer's
                 export-pulse and session-import-cap inputs.
+            export_vat_multiplier: VAT multiplier applied to calculated export
+                prices.
+            export_additional_costs: Post-VAT export fees per kWh.
+            export_time_windows: Local-time adjustments to calculated export prices.
+            import_time_windows: Local-time adjustments to calculated buy prices.
         """
         self.price_source = price_source
         self.markup_rate = markup_rate
@@ -499,6 +509,10 @@ class PriceManager:
         self.export_spot_multiplier = export_spot_multiplier
         self.grid_tariff_hourly = list(grid_tariff_hourly or [])
         self.grid_tariff_summer_hourly = list(grid_tariff_summer_hourly or [])
+        self.export_vat_multiplier = export_vat_multiplier
+        self.export_additional_costs = export_additional_costs
+        self.export_time_windows = list(export_time_windows or [])
+        self.import_time_windows = list(import_time_windows or [])
         self.free_import_price = free_import_price
         self._free_import_window_source = free_import_window_source
         self._power_down_window_source = power_down_window_source
@@ -535,18 +549,35 @@ class PriceManager:
         self._tomorrow_prices = None
         self._tomorrow_date = None
 
-    def _calculate_buy_price(self, base_price: float, grid_tariff: float) -> float:
+    def _calculate_buy_price(
+        self,
+        base_price: float,
+        grid_tariff: float,
+        target_date: date | None = None,
+        period_index: int | None = None,
+    ) -> float:
         """Calculate retail buy price from Nordpool base price.
 
         Args:
             base_price: Raw Nordpool price (VAT-exclusive)
             grid_tariff: Time-of-day grid fee for this period (VAT-inclusive)
+            target_date: Date of the pricing period when applying windows
+            period_index: Period within the date when applying windows
 
         Returns:
             Calculated retail price
         """
+        spot_factor, amount = self._window_adjustments(
+            self.import_time_windows if not self.price_source.prices_are_final else [],
+            "Import",
+            base_price,
+            target_date,
+            period_index,
+        )
         result = (
-            base_price * self.spot_multiplier + self.markup_rate
+            base_price * (self.spot_multiplier + spot_factor)
+            + self.markup_rate
+            + amount
         ) * self.vat_multiplier
         return result + self.additional_costs + grid_tariff
 
@@ -565,7 +596,94 @@ class PriceManager:
             return self.grid_tariff_summer_hourly[start.hour]
         return self.grid_tariff_hourly[start.hour]
 
-    def _calculate_sell_price(self, base_price: float) -> float:
+    @staticmethod
+    def _window_adjustments(
+        windows: list[ExportTimeWindow],
+        direction: str,
+        base_price: float,
+        target_date: date | None,
+        period_index: int | None,
+    ) -> tuple[float, float]:
+        if not windows:
+            return 0.0, 0.0
+        if target_date is None or period_index is None:
+            raise SystemConfigurationError(
+                message=f"{direction} time-window calculations require an explicit date."
+            )
+
+        period_count = time_utils.get_period_count(target_date)
+        if period_index < 0 or period_index >= period_count:
+            raise SystemConfigurationError(
+                message=(
+                    f"{direction} time-window period index {period_index} is invalid "
+                    f"for {target_date} ({period_count} periods)."
+                )
+            )
+
+        local_start = time_utils.period_start(target_date, period_index)
+        local_minute = local_start.hour * 60 + local_start.minute
+        spot_factor = 0.0
+        amount = 0.0
+
+        for window in windows:
+            if window.months and local_start.month not in window.months:
+                continue
+
+            start_minute = int(window.start[:2]) * 60 + int(window.start[3:])
+            end_minute = int(window.end[:2]) * 60 + int(window.end[3:])
+            if start_minute == end_minute:
+                matches_time = True
+            elif start_minute < end_minute:
+                matches_time = start_minute <= local_minute < end_minute
+            else:
+                matches_time = local_minute >= start_minute or local_minute < end_minute
+
+            if not matches_time:
+                continue
+
+            if window.op == "any":
+                matches_spot = True
+            elif window.op == "gt":
+                matches_spot = base_price > window.threshold
+            elif window.op == "ge":
+                matches_spot = base_price >= window.threshold
+            elif window.op == "eq":
+                matches_spot = base_price == window.threshold
+            elif window.op == "lt":
+                matches_spot = base_price < window.threshold
+            else:
+                matches_spot = base_price <= window.threshold
+
+            if matches_spot:
+                spot_factor += window.spot_factor
+                amount += window.amount
+
+        return spot_factor, amount
+
+    @staticmethod
+    def _validate_window_period_alignment(
+        target_date: date | None, raw_prices: list, direction: str
+    ) -> None:
+        if target_date is None:
+            raise SystemConfigurationError(
+                message=f"{direction} time-window calculations from raw prices require an explicit date."
+            )
+
+        expected_periods = time_utils.get_period_count(target_date)
+        if len(raw_prices) != expected_periods:
+            raise SystemConfigurationError(
+                message=(
+                    f"{direction} time windows for {target_date} require exactly "
+                    f"{expected_periods} periods, got {len(raw_prices)}."
+                )
+            )
+
+    def _calculate_sell_price(
+        self,
+        base_price: float,
+        target_date: date | None = None,
+        period_index: int | None = None,
+    ) -> float:
         """Calculate sell-back price from Nordpool base price.
 
         Args:
@@ -574,7 +692,17 @@ class PriceManager:
         Returns:
             Calculated sell-back price
         """
-        return base_price * self.export_spot_multiplier + self.tax_reduction
+        if self.price_source.prices_are_final:
+            return base_price * self.export_spot_multiplier + self.tax_reduction
+
+        spot_factor, amount = self._window_adjustments(
+            self.export_time_windows, "Export", base_price, target_date, period_index
+        )
+        return (
+            base_price * (self.export_spot_multiplier + spot_factor)
+            + self.tax_reduction
+            + amount
+        ) * self.export_vat_multiplier + self.export_additional_costs
 
     def get_price_data(self, target_date: date | None = None) -> list:
         """Get formatted price data for the specified date.
@@ -619,6 +747,15 @@ class PriceManager:
 
             # Check for separate sell/export prices (e.g., Octopus Energy)
             direct_sell_prices = self.price_source.get_sell_prices_for_date(target_date)
+            if not self.price_source.prices_are_final:
+                if self.import_time_windows:
+                    self._validate_window_period_alignment(
+                        target_date, raw_prices, "Import"
+                    )
+                if direct_sell_prices is None and self.export_time_windows:
+                    self._validate_window_period_alignment(
+                        target_date, raw_prices, "Export"
+                    )
 
             # Some import/export tariff combinations project import prices
             # further ahead than export prices, so the sell list can stop short
@@ -653,13 +790,16 @@ class PriceManager:
                 if direct_sell_prices is not None:
                     sell_price = direct_sell_prices[index]
                 else:
-                    sell_price = self._calculate_sell_price(price)
+                    sell_price = self._calculate_sell_price(price, target_date, index)
 
                 buy_price = (
                     price
                     if self.price_source.prices_are_final
                     else self._calculate_buy_price(
-                        price, self._grid_tariff_for_period(target_date, index)
+                        price,
+                        self._grid_tariff_for_period(target_date, index),
+                        target_date,
+                        index,
                     )
                 )
 
@@ -884,14 +1024,19 @@ class PriceManager:
             List of buy prices
         """
         if raw_prices is not None:
-            # Calculate buy prices directly from the provided raw prices.
-            # They carry no date, so a time-of-day tariff cannot be placed.
             if self.grid_tariff_hourly:
                 raise ValueError(
                     "raw_prices cannot be priced with a grid tariff profile; "
                     "pass target_date instead"
                 )
-            return [self._calculate_buy_price(price, 0.0) for price in raw_prices]
+            if self.import_time_windows and not self.price_source.prices_are_final:
+                self._validate_window_period_alignment(
+                    target_date, raw_prices, "Import"
+                )
+            return [
+                self._calculate_buy_price(price, 0.0, target_date, index)
+                for index, price in enumerate(raw_prices)
+            ]
         else:
             # Get buy prices from the price data for the specified date
             price_data = self.get_price_data(target_date)
@@ -912,8 +1057,14 @@ class PriceManager:
             List of sell prices
         """
         if raw_prices is not None:
-            # Calculate sell prices directly from the provided raw prices
-            return [self._calculate_sell_price(price) for price in raw_prices]
+            if self.export_time_windows and not self.price_source.prices_are_final:
+                self._validate_window_period_alignment(
+                    target_date, raw_prices, "Export"
+                )
+            return [
+                self._calculate_sell_price(price, target_date, index)
+                for index, price in enumerate(raw_prices)
+            ]
         else:
             # Get sell prices from the price data for the specified date
             price_data = self.get_price_data(target_date)

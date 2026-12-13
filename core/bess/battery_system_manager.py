@@ -298,6 +298,10 @@ class BatterySystemManager:
             export_spot_multiplier=self.price_settings.export_spot_multiplier,
             grid_tariff_hourly=self.price_settings.grid_tariff_hourly,
             grid_tariff_summer_hourly=self.price_settings.grid_tariff_summer_hourly,
+            export_vat_multiplier=self.price_settings.export_vat_multiplier,
+            export_additional_costs=self.price_settings.export_additional_costs,
+            export_time_windows=self.price_settings.export_time_windows,
+            import_time_windows=self.price_settings.import_time_windows,
             free_import_price=self._configured_free_import_price(),
             free_import_window_source=self._fetch_free_import_windows,
             power_down_window_source=self._fetch_power_down_windows,
@@ -5284,6 +5288,18 @@ class BatterySystemManager:
                 )
                 self._price_manager.grid_tariff_summer_hourly = list(
                     self.price_settings.grid_tariff_summer_hourly
+                )
+                self._price_manager.export_vat_multiplier = (
+                    self.price_settings.export_vat_multiplier
+                )
+                self._price_manager.export_additional_costs = (
+                    self.price_settings.export_additional_costs
+                )
+                self._price_manager.export_time_windows = (
+                    self.price_settings.export_time_windows
+                )
+                self._price_manager.import_time_windows = (
+                    self.price_settings.import_time_windows
                 )
                 self._price_manager.clear_cache()
 

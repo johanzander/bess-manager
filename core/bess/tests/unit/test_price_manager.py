@@ -6,15 +6,18 @@ from datetime import date, datetime, timedelta
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from core.bess import time_utils
 from core.bess.calendar_windows import CalendarWindow
-from core.bess.exceptions import PriceDataUnavailableError
+from core.bess.exceptions import PriceDataUnavailableError, SystemConfigurationError
 from core.bess.price_manager import (
     HomeAssistantSource,
     MockSource,
     PriceManager,
     PriceSource,
 )
+from core.bess.settings import ExportTimeWindow, PriceSettings
 
 
 def test_direct_price_initialization() -> None:
@@ -79,6 +82,304 @@ def test_spot_multiplier_defaults_to_no_adjustment() -> None:
 
     assert pm.buy_prices[0] == (1.0 + 0.1) * 1.25 + 0.5
     assert pm.sell_prices[0] == 1.0 + 0.2
+
+
+def test_export_pricing_defaults_preserve_legacy_sell_formula() -> None:
+    pm = PriceManager(
+        price_source=MockSource([0.25]),
+        markup_rate=0.08,
+        vat_multiplier=1.25,
+        additional_costs=0.773,
+        tax_reduction=0.1988,
+        area="SE4",
+    )
+
+    assert pm._calculate_sell_price(0.25) == 0.4488
+
+
+def test_export_formula_applies_vat_and_post_vat_fees() -> None:
+    pm = PriceManager(
+        price_source=MockSource([0.25] * 96),
+        markup_rate=0.0,
+        vat_multiplier=1.0,
+        additional_costs=0.0,
+        tax_reduction=-0.01,
+        area="SE4",
+        export_spot_multiplier=1.0,
+        export_vat_multiplier=1.21,
+        export_additional_costs=-0.02,
+        export_time_windows=[
+            ExportTimeWindow(
+                start="06:00",
+                end="22:00",
+                spot_factor=0.5,
+                op="gt",
+                threshold=0.0,
+            )
+        ],
+    )
+
+    prices = pm.get_sell_prices(target_date=date(2026, 9, 16), raw_prices=[0.25] * 96)
+
+    assert prices[24] == pytest.approx(0.42165)
+
+
+def test_import_windows_adjust_only_matching_buy_prices_before_vat() -> None:
+    day = date(2026, 9, 16)
+    raw_prices = [0.25] * 96
+    raw_prices[25] = 0.1
+    pm = PriceManager(
+        price_source=MockSource(raw_prices),
+        markup_rate=0.1,
+        vat_multiplier=1.2,
+        additional_costs=0.05,
+        tax_reduction=0.0,
+        area="SE4",
+        import_time_windows=[
+            ExportTimeWindow("06:00", "07:00", 0.5, -0.02, "gt", 0.1),
+            ExportTimeWindow("06:00", "07:00", amount=0.01, op="eq", threshold=0.25),
+        ],
+    )
+
+    prices = pm.get_price_data(day)
+    assert prices[23]["buyPrice"] == pytest.approx(0.47)
+    assert prices[24]["buyPrice"] == pytest.approx(0.608)
+    assert prices[24]["sellPrice"] == pytest.approx(0.25)
+    assert prices[25]["buyPrice"] == pytest.approx(0.29)
+    assert prices[28]["buyPrice"] == pytest.approx(0.47)
+    assert pm.get_buy_prices(day, raw_prices)[24] == pytest.approx(0.608)
+
+
+def test_seasonal_windows_use_the_local_month_of_each_period() -> None:
+    settings = PriceSettings()
+    settings.update(
+        import_time_windows=[
+            {"start": "22:00", "end": "06:00", "amount": 0.4, "months": [9]},
+            {"start": "00:00", "end": "00:00", "amount": 0.08},
+        ],
+        export_time_windows=[
+            {"start": "22:00", "end": "06:00", "amount": 0.2, "months": [9]},
+            {"start": "00:00", "end": "00:00", "amount": 0.05},
+        ],
+    )
+    raw_prices = [1.0] * 96
+    pm = PriceManager(
+        price_source=MockSource(raw_prices),
+        markup_rate=0.0,
+        vat_multiplier=1.25,
+        additional_costs=0.0,
+        tax_reduction=0.0,
+        area="SE4",
+        import_time_windows=settings.import_time_windows,
+        export_time_windows=settings.export_time_windows,
+    )
+
+    september = date(2026, 9, 30)
+    october = date(2026, 10, 1)
+    assert pm.get_price_data(september)[-1]["buyPrice"] == pytest.approx(1.85)
+    assert pm.get_price_data(october)[0]["buyPrice"] == pytest.approx(1.35)
+    assert pm.get_price_data(september)[-1]["sellPrice"] == pytest.approx(1.25)
+    assert pm.get_price_data(october)[0]["sellPrice"] == pytest.approx(1.05)
+    assert pm.get_buy_prices(september, raw_prices)[-1] == pytest.approx(1.85)
+    assert pm.get_buy_prices(october, raw_prices)[0] == pytest.approx(1.35)
+    assert pm.get_sell_prices(september, raw_prices)[-1] == pytest.approx(1.25)
+    assert pm.get_sell_prices(october, raw_prices)[0] == pytest.approx(1.05)
+
+
+def test_approved_export_pricing_examples() -> None:
+    day = date(2026, 9, 16)
+    pm = PriceManager(
+        price_source=MockSource([0.25] * 96),
+        markup_rate=0.0,
+        vat_multiplier=1.0,
+        additional_costs=0.0,
+        tax_reduction=-0.01,
+        area="SE4",
+        export_time_windows=[
+            ExportTimeWindow(
+                start="06:00",
+                end="22:00",
+                spot_factor=0.5,
+                op="gt",
+                threshold=0.0,
+            )
+        ],
+    )
+    examples = [
+        (23, 0.25, 0.24),
+        (24, 0.25, 0.365),
+        (87, 0.25, 0.365),
+        (88, 0.25, 0.24),
+        (48, 0.0, -0.01),
+        (48, -0.1, -0.11),
+    ]
+
+    for period_index, spot, expected in examples:
+        raw_prices = [spot] * 96
+        prices = pm.get_sell_prices(target_date=day, raw_prices=raw_prices)
+
+        assert prices[period_index] == pytest.approx(expected)
+
+
+def test_price_data_applies_export_windows_and_keeps_buy_formula_unchanged() -> None:
+    pm = PriceManager(
+        price_source=MockSource([0.25] * 96),
+        markup_rate=0.08,
+        vat_multiplier=1.25,
+        additional_costs=0.773,
+        tax_reduction=-0.01,
+        area="SE4",
+        export_time_windows=[
+            ExportTimeWindow("06:00", "22:00", spot_factor=0.5, op="gt")
+        ],
+    )
+
+    price_data = pm.get_price_data(time_utils.today())
+
+    assert price_data[24]["buyPrice"] == pytest.approx((0.25 + 0.08) * 1.25 + 0.773)
+    assert price_data[24]["sellPrice"] == pytest.approx(0.25 * 1.5 - 0.01)
+
+
+@pytest.mark.parametrize(
+    ("op", "spot", "expected_factor"),
+    [
+        ("any", 0.1, 0.5),
+        ("gt", 0.1, 0.0),
+        ("ge", 0.1, 0.5),
+        ("eq", 0.1, 0.5),
+        ("eq", 0.09, 0.0),
+        ("eq", 0.11, 0.0),
+        ("lt", 0.1, 0.0),
+        ("le", 0.1, 0.5),
+    ],
+)
+def test_export_window_conditions_compare_raw_spot_including_threshold_equality(
+    op: str, spot: float, expected_factor: float
+) -> None:
+    pm = PriceManager(
+        price_source=MockSource([spot] * 96),
+        markup_rate=0.0,
+        vat_multiplier=1.0,
+        additional_costs=0.0,
+        tax_reduction=0.0,
+        area="SE4",
+        export_time_windows=[
+            ExportTimeWindow(
+                start="00:00",
+                end="00:00",
+                spot_factor=0.5,
+                amount=0.02,
+                op=op,
+                threshold=0.1,
+            )
+        ],
+    )
+
+    prices = pm.get_sell_prices(target_date=date(2026, 9, 16), raw_prices=[spot] * 96)
+
+    assert prices[0] == pytest.approx(
+        spot * (1.0 + expected_factor) + (0.02 if expected_factor else 0)
+    )
+
+
+def test_overlapping_export_windows_add_their_factors_and_amounts() -> None:
+    pm = PriceManager(
+        price_source=MockSource([0.25] * 96),
+        markup_rate=0.0,
+        vat_multiplier=1.0,
+        additional_costs=0.0,
+        tax_reduction=-0.01,
+        area="SE4",
+        export_time_windows=[
+            ExportTimeWindow("06:00", "12:00", spot_factor=0.5, amount=0.01),
+            ExportTimeWindow("10:00", "22:00", spot_factor=0.25, amount=-0.02),
+        ],
+    )
+
+    prices = pm.get_sell_prices(target_date=date(2026, 9, 16), raw_prices=[0.25] * 96)
+
+    assert prices[44] == pytest.approx(0.25 * 1.75 - 0.02)
+
+
+def test_export_windows_match_start_inclusive_end_exclusive_and_overnight_ranges() -> (
+    None
+):
+    pm = PriceManager(
+        price_source=MockSource([0.25] * 96),
+        markup_rate=0.0,
+        vat_multiplier=1.0,
+        additional_costs=0.0,
+        tax_reduction=0.0,
+        area="SE4",
+        export_time_windows=[
+            ExportTimeWindow("22:00", "06:00", spot_factor=0.5),
+            ExportTimeWindow("06:10", "07:00", spot_factor=0.25),
+        ],
+    )
+
+    prices = pm.get_sell_prices(target_date=date(2026, 9, 16), raw_prices=[0.25] * 96)
+
+    assert prices[23] == pytest.approx(0.375)
+    assert prices[24] == 0.25
+    assert prices[25] == pytest.approx(0.3125)
+    assert prices[26] == pytest.approx(0.3125)
+    assert prices[27] == pytest.approx(0.3125)
+    assert prices[28] == 0.25
+    assert prices[88] == pytest.approx(0.375)
+
+
+def test_export_windows_require_explicit_date_and_aligned_period_data() -> None:
+    day = date(2026, 9, 16)
+    pm = PriceManager(
+        price_source=MockSource([0.25] * 96),
+        markup_rate=0.0,
+        vat_multiplier=1.0,
+        additional_costs=0.0,
+        tax_reduction=0.0,
+        area="SE4",
+        export_time_windows=[ExportTimeWindow("06:00", "22:00", spot_factor=0.5)],
+    )
+
+    with pytest.raises(SystemConfigurationError, match="explicit date"):
+        pm.get_sell_prices(raw_prices=[0.25] * 96)
+    with pytest.raises(SystemConfigurationError, match="96 periods"):
+        pm.get_sell_prices(target_date=day, raw_prices=[0.25] * 95)
+
+
+@pytest.mark.parametrize(
+    ("day", "expected_period_count", "should_match"),
+    [
+        (date(2026, 10, 25), 100, True),
+        (date(2026, 3, 29), 92, False),
+    ],
+)
+def test_export_windows_follow_dst_aware_local_period_starts(
+    day: date, expected_period_count: int, should_match: bool
+) -> None:
+    period_count = time_utils.get_period_count(day)
+    assert period_count == expected_period_count
+    pm = PriceManager(
+        price_source=MockSource([0.25] * period_count),
+        markup_rate=0.0,
+        vat_multiplier=1.0,
+        additional_costs=0.0,
+        tax_reduction=0.0,
+        area="SE4",
+        export_time_windows=[ExportTimeWindow("02:00", "03:00", spot_factor=0.5)],
+    )
+
+    prices = pm.get_sell_prices(target_date=day, raw_prices=[0.25] * period_count)
+    matching = [
+        index
+        for index in range(period_count)
+        if time_utils.period_start(day, index).hour == 2
+    ]
+
+    assert bool(matching) is should_match
+    assert all(prices[index] == pytest.approx(0.375) for index in matching)
+    assert all(
+        prices[index] == 0.25 for index in range(period_count) if index not in matching
+    )
 
 
 def test_controller_price_fetching() -> None:

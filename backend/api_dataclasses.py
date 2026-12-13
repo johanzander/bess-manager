@@ -6,6 +6,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, field_validator
 
@@ -1201,6 +1202,10 @@ class APISetupCompletePayload(BaseModel):
     exportSpotMultiplier: float | None = None
     gridTariffHourly: list[float] | None = None
     gridTariffSummerHourly: list[float] | None = None
+    exportVatMultiplier: float | None = None
+    exportAdditionalCosts: float | None = None
+    exportTimeWindows: list[dict[str, Any]] | None = None
+    importTimeWindows: list[dict[str, Any]] | None = None
     # Energy provider
     provider: str | None = None
     # Nordpool HACS entity (required when provider == "nordpool_hacs")

@@ -561,7 +561,7 @@ class TestPatchSettingsExportPricing:
     @pytest.mark.parametrize("field", ["importTimeWindows", "exportTimeWindows"])
     @pytest.mark.parametrize("months", [[0], [13], [True], [1.5], ["1"], "1"])
     def test_invalid_window_months_are_rejected(
-        self, field: str, months: object
+        self, mock_controller: MagicMock, field: str, months: object
     ) -> None:
         response = _client.patch(
             "/api/settings",

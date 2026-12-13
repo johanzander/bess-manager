@@ -60,6 +60,7 @@ from . import time_utils
 from .battery_system_manager import BatterySystemManager
 from .debug_findings import build_key_findings
 from .health_check import run_system_health_checks
+from .settings import PRICE_SETTINGS_WINDOW_FIELDS
 
 logger = logging.getLogger(__name__)
 
@@ -597,7 +598,7 @@ class DebugDataAggregator:
         """
         try:
             settings = asdict(self.system.price_settings)
-            for window_key in ("import_time_windows", "export_time_windows"):
+            for window_key in PRICE_SETTINGS_WINDOW_FIELDS:
                 for window in settings[window_key]:
                     months = window.pop("months")
                     if months:

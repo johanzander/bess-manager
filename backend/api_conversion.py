@@ -18,7 +18,11 @@ import re
 from dataclasses import asdict, is_dataclass
 from typing import Any
 
-from core.bess.settings import BatterySettings, HomeSettings
+from core.bess.settings import (
+    PRICE_SETTINGS_WINDOW_FIELDS,
+    BatterySettings,
+    HomeSettings,
+)
 
 # ---------------------------------------------------------------------------
 # Canonical settings field requirements
@@ -87,8 +91,7 @@ PRICE_OPTIONAL_FIELDS: frozenset[str] = frozenset(
     {
         "export_vat_multiplier",
         "export_additional_costs",
-        "export_time_windows",
-        "import_time_windows",
+        *PRICE_SETTINGS_WINDOW_FIELDS,
     }
 )
 

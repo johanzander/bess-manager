@@ -49,6 +49,7 @@ from core.bess.models import PeriodData
 from core.bess.performance_hindsight import PeriodKind
 from core.bess.savings_aggregator import DEFAULT_COUNTS, build_buckets
 from core.bess.settings import (
+    PRICE_SETTINGS_WINDOW_FIELDS,
     BatterySettings,
     HomeSettings,
     PriceSettings,
@@ -250,7 +251,7 @@ def _complete_price_windows(price_updates: dict[str, Any]) -> dict[str, Any]:
             {**dataclasses.asdict(window), "months": list(window.months)}
             for window in parse_price_adjustment_windows(price_updates[field], field)
         ]
-        for field in ("import_time_windows", "export_time_windows")
+        for field in PRICE_SETTINGS_WINDOW_FIELDS
         if field in price_updates
     }
 

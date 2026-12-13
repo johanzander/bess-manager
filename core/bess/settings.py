@@ -241,6 +241,9 @@ def parse_price_adjustment_windows(
     return windows
 
 
+PRICE_SETTINGS_WINDOW_FIELDS = ("import_time_windows", "export_time_windows")
+
+
 @dataclass
 class PriceSettings:
     """Price settings for electricity costs."""
@@ -286,7 +289,7 @@ class PriceSettings:
             raise ValueError(
                 "export_vat_multiplier must be at least 1.0 (VAT cannot be negative)"
             )
-        for field_name in ("import_time_windows", "export_time_windows"):
+        for field_name in PRICE_SETTINGS_WINDOW_FIELDS:
             if field_name in normalized_values:
                 normalized_values[field_name] = parse_price_adjustment_windows(
                     normalized_values[field_name], field_name

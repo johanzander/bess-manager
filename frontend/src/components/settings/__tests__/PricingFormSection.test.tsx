@@ -3,12 +3,12 @@ import { render, screen, fireEvent, within } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { PricingFormSection } from '../PricingFormSection';
 import type { PricingForm } from '../PricingFormSection';
-import type { ExportTimeWindow } from '../../../types';
+import type { PriceAdjustmentWindow } from '../../../types';
 
 type ExtendedPricingForm = PricingForm & {
   exportVatMultiplier: number;
   exportAdditionalCosts: number;
-  exportTimeWindows: ExportTimeWindow[];
+  exportTimeWindows: PriceAdjustmentWindow[];
 };
 
 const BASE_FORM: ExtendedPricingForm = {
@@ -105,7 +105,7 @@ describe('PricingFormSection', () => {
       />,
     );
 
-    const editor = screen.getByTestId('export-time-windows-editor');
+    const editor = screen.getByTestId('export-price-adjustment-windows-editor');
     expect(within(editor).getByRole('heading', { name: 'Time window adjustments' })).toBeInTheDocument();
     const window = within(editor).getByRole('group', { name: 'Export window 1' });
     expect(within(window).getByLabelText('From (window 1)')).toHaveValue('06:00');
@@ -435,7 +435,7 @@ describe('PricingFormSection', () => {
 
   it('adds, edits, and removes export time windows without enabling adjustments', () => {
     render(<StatefulPricingForm />);
-    const editor = within(screen.getByTestId('export-time-windows-editor'));
+    const editor = within(screen.getByTestId('export-price-adjustment-windows-editor'));
 
     fireEvent.click(editor.getByRole('button', { name: /add time window/i }));
     expect(screen.getByLabelText('+ Spot factor (window 1)')).toHaveValue('0');
@@ -461,7 +461,7 @@ describe('PricingFormSection', () => {
 
   it('shows a threshold only when an export window uses a price comparison', () => {
     render(<StatefulPricingForm />);
-    const editor = within(screen.getByTestId('export-time-windows-editor'));
+    const editor = within(screen.getByTestId('export-price-adjustment-windows-editor'));
     fireEvent.click(editor.getByRole('button', { name: /add time window/i }));
 
     expect(screen.queryByLabelText('Spot price threshold (window 1)')).not.toBeInTheDocument();
@@ -505,7 +505,7 @@ describe('PricingFormSection', () => {
       <StatefulPricingForm />,
     );
 
-    const buyEditor = within(screen.getByTestId('import-time-windows-editor'));
+    const buyEditor = within(screen.getByTestId('import-price-adjustment-windows-editor'));
     const sellFormulas = screen.getByTestId('sell-formula');
     const initialSellCalculation = sellFormulas.textContent;
     const sellPreview = screen.getByRole('table', { name: /sell price preview/i });

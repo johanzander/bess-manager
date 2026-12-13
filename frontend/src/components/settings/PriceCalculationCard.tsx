@@ -15,8 +15,8 @@ import {
   isWindowInMonth,
   vatMultiplierToPercent,
   vatPercentToMultiplier,
-} from '../../utils/exportPricing';
-import type { BasePriceFormula, PriceFormulaBlock } from '../../utils/exportPricing';
+} from '../../utils/priceCalculation';
+import type { BasePriceFormula, PriceFormulaBlock } from '../../utils/priceCalculation';
 
 type EditablePriceSettings = Pick<
   ElectricitySettings,

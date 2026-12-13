@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ElectricitySettingsForm, ExportTimeWindow } from '../../types'
+import type { ElectricitySettingsForm, PriceAdjustmentWindow } from '../../types'
 import {
   PREVIEW_SPOT_PRICES,
   buildPricePreview,
@@ -8,10 +8,10 @@ import {
   formatPriceForDisplay,
   generateBuyFormula,
   generateSellFormulas,
-  getExportTimeBlocks,
+  getPriceTimeBlocks,
   vatMultiplierToPercent,
   vatPercentToMultiplier,
-} from '../exportPricing'
+} from '../priceCalculation'
 
 const makeSettings = (
   overrides: Partial<ElectricitySettingsForm> = {},
@@ -30,7 +30,7 @@ const makeSettings = (
   ...overrides,
 })
 
-const window = (overrides: Partial<ExportTimeWindow> = {}): ExportTimeWindow => ({
+const window = (overrides: Partial<PriceAdjustmentWindow> = {}): PriceAdjustmentWindow => ({
   start: '00:00',
   end: '00:00',
   spotFactor: 0,
@@ -130,7 +130,7 @@ describe('export pricing previews', () => {
       window({ start: '06:10', end: '07:00', amount: 0.02 }),
     ]
 
-    expect(getExportTimeBlocks(windows).map(({ start, end, activeWindows }) => [
+    expect(getPriceTimeBlocks(windows).map(({ start, end, activeWindows }) => [
       start,
       end,
       activeWindows.length,
@@ -144,10 +144,10 @@ describe('export pricing previews', () => {
   })
 
   it('supports overnight and all-day windows', () => {
-    const overnight = getExportTimeBlocks([
+    const overnight = getPriceTimeBlocks([
       window({ start: '22:00', end: '06:00', amount: -0.1 }),
     ])
-    const allDay = getExportTimeBlocks([
+    const allDay = getPriceTimeBlocks([
       window({ start: '08:00', end: '08:00', amount: -0.1 }),
     ])
 

@@ -1,16 +1,16 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import type { ExportTimeWindow, ExportTimeWindowOperator } from '../../types';
-import { PRICING_MONTHS } from '../../utils/exportPricing';
+import type { PriceAdjustmentWindow, PriceAdjustmentWindowOperator } from '../../types';
+import { PRICING_MONTHS } from '../../utils/priceCalculation';
 
 interface Props {
   direction: 'import' | 'export';
-  windows: ExportTimeWindow[];
+  windows: PriceAdjustmentWindow[];
   currency: string;
-  onChange: (windows: ExportTimeWindow[]) => void;
+  onChange: (windows: PriceAdjustmentWindow[]) => void;
 }
 
-const EMPTY_WINDOW: ExportTimeWindow = {
+const EMPTY_WINDOW: PriceAdjustmentWindow = {
   start: '00:00',
   end: '00:00',
   spotFactor: 0,
@@ -106,7 +106,7 @@ export function PriceAdjustmentWindowsEditor({ direction, windows, currency, onC
     });
   }, [windows.length]);
 
-  const updateWindow = (index: number, patch: Partial<ExportTimeWindow>) => {
+  const updateWindow = (index: number, patch: Partial<PriceAdjustmentWindow>) => {
     onChange(windows.map((window, windowIndex) =>
       windowIndex === index ? { ...window, ...patch } : window,
     ));
@@ -124,7 +124,7 @@ export function PriceAdjustmentWindowsEditor({ direction, windows, currency, onC
 
   return (
     <div
-      data-testid={`${direction}-time-windows-editor`}
+      data-testid={`${direction}-price-adjustment-windows-editor`}
       className="overflow-hidden rounded-lg border border-gray-200 dark:border-gray-600"
     >
       <div className="space-y-1 px-3 py-3">
@@ -208,7 +208,7 @@ export function PriceAdjustmentWindowsEditor({ direction, windows, currency, onC
                   aria-label={`Only when spot is (window ${number})`}
                   value={window.op}
                   onChange={event =>
-                    updateWindow(index, { op: event.target.value as ExportTimeWindowOperator })
+                    updateWindow(index, { op: event.target.value as PriceAdjustmentWindowOperator })
                   }
                   className="mt-1 block w-full min-w-0 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 >

@@ -1,12 +1,12 @@
-import type { ElectricitySettings, ExportTimeWindow } from '../types';
+import type { ElectricitySettings, PriceAdjustmentWindow } from '../types';
 
 export const PREVIEW_SPOT_PRICES = [-0.1, 0, 0.05, 0.1, 0.25] as const;
 export const PRICING_DISPLAY_PRECISION = 4;
 
-export interface ExportTimeBlock {
+export interface PriceTimeBlock {
   start: string;
   end: string;
-  activeWindows: ExportTimeWindow[];
+  activeWindows: PriceAdjustmentWindow[];
 }
 
 export interface BasePriceFormula {
@@ -28,13 +28,13 @@ export interface PriceFormulaRange {
   simplifiedExpression: string;
 }
 
-export interface PriceFormulaBlock extends ExportTimeBlock {
+export interface PriceFormulaBlock extends PriceTimeBlock {
   ranges: PriceFormulaRange[];
   monthLabel?: string;
 }
 
 export interface PricePreview {
-  timeBlocks: ExportTimeBlock[];
+  timeBlocks: PriceTimeBlock[];
   rows: Array<{
     spot: number;
     basePrice: number;
@@ -47,10 +47,10 @@ export const PRICING_MONTHS = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ] as const;
 
-export const isWindowInMonth = (window: ExportTimeWindow, month: number): boolean =>
+export const isWindowInMonth = (window: PriceAdjustmentWindow, month: number): boolean =>
   !window.months?.length || window.months.includes(month);
 
-export const hasSeasonalWindows = (windows: ExportTimeWindow[]): boolean =>
+export const hasSeasonalWindows = (windows: PriceAdjustmentWindow[]): boolean =>
   windows.some(window => PRICING_MONTHS.some((_, index) => !isWindowInMonth(window, index + 1)));
 
 const formatMonthGroup = (months: number[]): string => {
@@ -70,9 +70,9 @@ const formatMonthGroup = (months: number[]): string => {
   return ranges.join(', ');
 };
 
-const groupFormulaMonths = (blocks: ExportTimeBlock[]) =>
+const groupFormulaMonths = (blocks: PriceTimeBlock[]) =>
   blocks.flatMap(block => {
-    const groups = new Map<string, { activeWindows: ExportTimeWindow[]; months: number[] }>();
+    const groups = new Map<string, { activeWindows: PriceAdjustmentWindow[]; months: number[] }>();
     PRICING_MONTHS.forEach((_, index) => {
       const month = index + 1;
       const matchingIndexes = block.activeWindows.flatMap((window, windowIndex) =>
@@ -106,7 +106,7 @@ const timeFromMinutes = (minutes: number): string => {
   return `${String(hours).padStart(2, '0')}:${String(remainingMinutes).padStart(2, '0')}`;
 };
 
-const isTimeInWindow = (time: string, window: ExportTimeWindow): boolean => {
+const isTimeInWindow = (time: string, window: PriceAdjustmentWindow): boolean => {
   const timeMinutes = minutesFromTime(time);
   const start = minutesFromTime(window.start);
   const end = minutesFromTime(window.end);
@@ -116,7 +116,7 @@ const isTimeInWindow = (time: string, window: ExportTimeWindow): boolean => {
   return timeMinutes >= start || timeMinutes < end;
 };
 
-const spotMatchesWindow = (spot: number, window: ExportTimeWindow): boolean => {
+const spotMatchesWindow = (spot: number, window: PriceAdjustmentWindow): boolean => {
   switch (window.op) {
     case 'any':
       return true;
@@ -135,7 +135,7 @@ const spotMatchesWindow = (spot: number, window: ExportTimeWindow): boolean => {
 
 const calculatePriceWithWindows = (
   spot: number,
-  windows: ExportTimeWindow[],
+  windows: PriceAdjustmentWindow[],
   multiplier: number,
   baseAmount: number,
   vatMultiplier: number,
@@ -165,7 +165,7 @@ export const calculateSellPrice = (
     settings.taxReduction, settings.exportVatMultiplier, settings.exportAdditionalCosts);
 };
 
-const minuteBoundaries = (windows: ExportTimeWindow[]): number[] => {
+const minuteBoundaries = (windows: PriceAdjustmentWindow[]): number[] => {
   const boundaries = new Set([0, 1440]);
   windows.forEach((window) => {
     if (window.start !== window.end) {
@@ -176,7 +176,7 @@ const minuteBoundaries = (windows: ExportTimeWindow[]): number[] => {
   return [...boundaries].sort((a, b) => a - b);
 };
 
-export const getExportTimeBlocks = (windows: ExportTimeWindow[]): ExportTimeBlock[] => {
+export const getPriceTimeBlocks = (windows: PriceAdjustmentWindow[]): PriceTimeBlock[] => {
   const boundaries = minuteBoundaries(windows);
   return boundaries.slice(0, -1).map((start, index) => {
     const end = boundaries[index + 1];
@@ -205,7 +205,7 @@ const formatSignedPrice = (value: number): string =>
     formatPriceForDisplay(absoluteValue, PRICING_DISPLAY_PRECISION),
   );
 
-const getSpotRanges = (windows: ExportTimeWindow[]): SpotRange[] => {
+const getSpotRanges = (windows: PriceAdjustmentWindow[]): SpotRange[] => {
   const thresholds = [...new Set(
     windows
       .filter((window) => window.op !== 'any')
@@ -270,7 +270,7 @@ export const generateSellFormula = (settings: ElectricitySettings): BasePriceFor
 
 const generatePriceFormulas = (
   direction: 'buy' | 'sell',
-  blocks: (ExportTimeBlock & { monthLabel?: string })[],
+  blocks: (PriceTimeBlock & { monthLabel?: string })[],
   multiplier: number,
   baseAmount: number,
   vatMultiplier: number,
@@ -322,8 +322,8 @@ const generatePriceFormulas = (
     }),
   }));
 
-const getFormulaTimeBlocks = (windows: ExportTimeWindow[]) => {
-  const blocks = getExportTimeBlocks(windows);
+const getFormulaTimeBlocks = (windows: PriceAdjustmentWindow[]) => {
+  const blocks = getPriceTimeBlocks(windows);
   return hasSeasonalWindows(windows) ? groupFormulaMonths(blocks) : blocks;
 };
 
@@ -340,8 +340,8 @@ export const buildPricePreview = (
   side: 'buy' | 'sell',
 ): PricePreview => {
   const isBuy = side === 'buy';
-  const timeBlocks = getExportTimeBlocks(isBuy ? settings.importTimeWindows : settings.exportTimeWindows);
-  const calculate = (spot: number, windows: ExportTimeWindow[]) =>
+  const timeBlocks = getPriceTimeBlocks(isBuy ? settings.importTimeWindows : settings.exportTimeWindows);
+  const calculate = (spot: number, windows: PriceAdjustmentWindow[]) =>
     calculatePriceWithWindows(
       spot,
       windows,

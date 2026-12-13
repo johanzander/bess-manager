@@ -115,7 +115,7 @@ test.describe('Settings Page', () => {
     await page.goto('/settings?tab=pricing');
     await expect(page.getByText('Loading settings')).not.toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('heading', { name: 'Price Calculation' })).toBeVisible();
-    await page.getByTestId('export-time-windows-editor').getByRole('button', { name: 'Add time window' }).click();
+    await page.getByTestId('export-price-adjustment-windows-editor').getByRole('button', { name: 'Add time window' }).click();
 
     for (const width of [640, 650, 767, 768, 980]) {
       await page.setViewportSize({ width, height: 900 });
@@ -154,7 +154,7 @@ test.describe('Settings Page', () => {
       importTimeWindows: [],
     });
 
-    await page.setViewportSize({ width: 390, height: 844 });
+    await page.setViewportSize({ width: 375, height: 844 });
     await page.goto('/settings?tab=pricing');
     await expect(page.getByText('Loading settings')).not.toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('heading', { name: 'Price Calculation' })).toBeVisible();
@@ -178,10 +178,12 @@ test.describe('Settings Page', () => {
     await expect(page.getByRole('heading', { name: 'Price Calculation' })).toBeVisible();
     await themeToggle.click();
     await expect(themeToggle).toHaveAttribute('title', /^Switch to dark mode/);
-    await expect(page.getByTestId('export-time-windows-editor').getByRole('button', { name: 'Add time window' })).toBeVisible();
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
-    ).toBe(true);
+    await expect(page.getByTestId('export-price-adjustment-windows-editor').getByRole('button', { name: 'Add time window' })).toBeVisible();
+    const { pageWidth, viewportWidth } = await page.evaluate(() => ({
+      pageWidth: document.documentElement.scrollWidth,
+      viewportWidth: document.documentElement.clientWidth,
+    }));
+    expect(pageWidth).toBeLessThanOrEqual(viewportWidth);
 
     const afterOpenResponse = await page.request.get('/api/settings');
     expect(afterOpenResponse.status()).toBe(200);
@@ -203,7 +205,7 @@ test.describe('Settings Page', () => {
     await page.goto('/settings?tab=pricing');
     await expect(page.getByText('Loading settings')).not.toBeVisible({ timeout: 15_000 });
 
-    const sellEditor = page.getByTestId('export-time-windows-editor');
+    const sellEditor = page.getByTestId('export-price-adjustment-windows-editor');
     const addWindow = sellEditor.getByRole('button', { name: 'Add time window' });
     await addWindow.focus();
     await page.keyboard.press('Enter');
@@ -216,7 +218,7 @@ test.describe('Settings Page', () => {
     await page.getByLabel('Only when spot is (window 1)').selectOption('gt');
     await page.getByLabel('Spot price threshold (window 1)').fill('0');
 
-    const buyEditor = page.getByTestId('import-time-windows-editor');
+    const buyEditor = page.getByTestId('import-price-adjustment-windows-editor');
     await buyEditor.getByRole('button', { name: 'Add time window' }).click();
     await buyEditor.getByLabel('+ Amount (window 1)').fill('-0.03');
     await expect(page.getByTestId('buy-formulas')).toContainText('- 0.0300');

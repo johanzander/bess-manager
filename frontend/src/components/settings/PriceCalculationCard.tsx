@@ -37,6 +37,7 @@ type EditablePriceSettings = Pick<
 interface Props {
   settings: EditablePriceSettings;
   currency: string;
+  hasHourlyGridTariff: boolean;
   onChange: (updates: Partial<EditablePriceSettings>) => void;
 }
 
@@ -48,9 +49,10 @@ function PriceFormulaLabel({ side }: { side: 'buy' | 'sell' }) {
   );
 }
 
-function CompactPriceFormula({ side, formula }: {
+function CompactPriceFormula({ side, formula, hasHourlyGridTariff }: {
   side: 'buy' | 'sell';
   formula: BasePriceFormula;
+  hasHourlyGridTariff?: boolean;
 }) {
   return (
     <div className="flex gap-4 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/70 px-3 py-2 text-xs">
@@ -59,15 +61,16 @@ function CompactPriceFormula({ side, formula }: {
         data-testid={`${side}-formula`}
         className="min-w-0 font-mono text-gray-700 dark:text-gray-300 break-words [overflow-wrap:anywhere]"
       >
-        {formula.calculation}
+        {formula.calculation}{hasHourlyGridTariff && ' + hourly grid tariff'}
       </p>
     </div>
   );
 }
 
-function PriceFormulaBreakdown({ side, formulas }: {
+function PriceFormulaBreakdown({ side, formulas, hasHourlyGridTariff }: {
   side: 'buy' | 'sell';
   formulas: PriceFormulaBlock[];
+  hasHourlyGridTariff?: boolean;
 }) {
   return (
     <div
@@ -97,7 +100,7 @@ function PriceFormulaBreakdown({ side, formulas }: {
             {block.ranges.map(range => (
               <p key={range.condition} className="break-words [overflow-wrap:anywhere]">
                 {range.condition !== 'all spot prices' && `${range.condition}: `}
-                {range.calculation}
+                {range.calculation}{hasHourlyGridTariff && ' + hourly grid tariff'}
               </p>
             ))}
           </div>
@@ -107,10 +110,11 @@ function PriceFormulaBreakdown({ side, formulas }: {
   );
 }
 
-function PricePreviewTable({ settings, currency, side }: {
+function PricePreviewTable({ settings, currency, side, hasHourlyGridTariff }: {
   settings: EditablePriceSettings;
   currency: string;
   side: 'buy' | 'sell';
+  hasHourlyGridTariff: boolean;
 }) {
   const [previewMonth, setPreviewMonth] = useState(() => new Date().getMonth() + 1);
   const previewMonthLabelId = useId();
@@ -189,11 +193,16 @@ function PricePreviewTable({ settings, currency, side }: {
           </tbody>
         </table>
       </div>
+      {side === 'buy' && hasHourlyGridTariff && (
+        <p className="text-xs text-gray-500 dark:text-gray-400">
+          Preview excludes the hourly grid tariff; the applicable local-hour rate is added to each 15-minute buy price.
+        </p>
+      )}
     </section>
   );
 }
 
-export function PriceCalculationCard({ settings, currency, onChange }: Props) {
+export function PriceCalculationCard({ settings, currency, hasHourlyGridTariff, onChange }: Props) {
   const previewSettings = {
     ...settings,
     importTimeWindows: settings.importTimeWindows.filter(window => isPriceWindowTime(window.start) && isPriceWindowTime(window.end)),
@@ -249,11 +258,11 @@ export function PriceCalculationCard({ settings, currency, onChange }: Props) {
             onChange={importTimeWindows => onChange({ importTimeWindows })}
           />
           {previewSettings.importTimeWindows.length > 0 ? (
-            <PriceFormulaBreakdown side="buy" formulas={generateBuyFormulas(previewSettings)} />
+            <PriceFormulaBreakdown side="buy" formulas={generateBuyFormulas(previewSettings)} hasHourlyGridTariff={hasHourlyGridTariff} />
           ) : (
-            <CompactPriceFormula side="buy" formula={generateBuyFormula(settings)} />
+            <CompactPriceFormula side="buy" formula={generateBuyFormula(settings)} hasHourlyGridTariff={hasHourlyGridTariff} />
           )}
-          <PricePreviewTable settings={previewSettings} currency={currency} side="buy" />
+          <PricePreviewTable settings={previewSettings} currency={currency} side="buy" hasHourlyGridTariff={hasHourlyGridTariff} />
         </section>
 
         <section className="space-y-3 border-t border-gray-200 dark:border-gray-700 pt-5">
@@ -304,7 +313,7 @@ export function PriceCalculationCard({ settings, currency, onChange }: Props) {
           ) : (
             <CompactPriceFormula side="sell" formula={generateSellFormula(settings)} />
           )}
-          <PricePreviewTable settings={previewSettings} currency={currency} side="sell" />
+          <PricePreviewTable settings={previewSettings} currency={currency} side="sell" hasHourlyGridTariff={hasHourlyGridTariff} />
         </section>
       </div>
     </SectionCard>

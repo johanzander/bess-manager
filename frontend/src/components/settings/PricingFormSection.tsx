@@ -255,6 +255,7 @@ export function PricingFormSection({ form, onChange, calculationFormRef, powerDo
               importTimeWindows: form.importTimeWindows ?? [],
             }}
             currency={currency}
+            hasHourlyGridTariff={tariffEnabled}
             onChange={updates => onChange({ ...form, ...updates })}
           />
         </form>

@@ -349,6 +349,42 @@ describe('PricingFormSection', () => {
     expect(buyPreview.getByRole('row', { name: /^0 1\.03 1\.03$/ })).toBeInTheDocument();
   });
 
+  it('shows the hourly grid tariff in buy formulas and notes that the preview excludes it', () => {
+    render(
+      <PricingFormSection
+        form={{
+          ...BASE_FORM,
+          gridTariffHourly: Array(24).fill(0.15),
+        }}
+        onChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('buy-formula')).toHaveTextContent(
+      /^\(spot × 1 \+ 0\) × 1\.25 \+ 0 \+ hourly grid tariff$/,
+    );
+    expect(screen.getByText(/Preview excludes the hourly grid tariff/)).toBeInTheDocument();
+  });
+
+  it('includes the hourly grid tariff in buy formulas with time-window adjustments', () => {
+    render(
+      <PricingFormSection
+        form={{
+          ...BASE_FORM,
+          gridTariffHourly: Array(24).fill(0.15),
+          importTimeWindows: [
+            { start: '14:15', end: '16:15', spotFactor: 0, amount: 5, op: 'any', threshold: 0 },
+          ],
+        }}
+        onChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('buy-formulas')).toHaveTextContent('+ 5');
+    expect(screen.getByTestId('buy-formulas')).toHaveTextContent('hourly grid tariff');
+    expect(screen.getByText(/Preview excludes the hourly grid tariff/)).toBeInTheDocument();
+  });
+
   it('shows time-block sell formulas as bare time ranges with only the adjusted calculation', () => {
     render(
       <PricingFormSection

@@ -176,3 +176,16 @@ def test_a_pass_that_keeps_failing_is_not_bought_every_hour(tmp_path: Path) -> N
     assert "GAVE UP" in (gate.state / "gate.log").read_text()
     gate.run(_rhythm("PR #939 rework_review", "PR #961 request_review"))
     assert len(gate.passes()) == 3, "a new action is worth trying again"
+
+
+def test_an_unknown_tooling_freshness_is_logged_not_fast_forwarded(
+    tmp_path: Path,
+) -> None:
+    """Only a behind-count triggers the fetch + fast-forward; a check that
+    could not run is surfaced in the log instead."""
+    gate = Gate(tmp_path)
+    line = "  TOOLING freshness unknown -- gh api could not list main commits"
+    gate.run(f"RHYTHM: nothing due.\n  WIP 1/3\n{line}\n")
+    log = (gate.state / "gate.log").read_text()
+    assert line in log
+    assert "fast-forwarded" not in log and "STALE TOOLING" not in log

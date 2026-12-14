@@ -4,11 +4,16 @@ All notable changes to BESS Battery Manager will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [11.3.0] - 2026-12-14
+## [Unreleased]
 
 ### Added
 
 - **Configurable buy and sell pricing** — preview both prices, add seasonal time windows, and configure export VAT and fees. ([#855](https://github.com/johanzander/bess-manager/issues/855))
+
+## [11.3.0] - 2026-12-14
+
+### Added
+
 - **Huawei: Solar Export periods send PV surplus to the grid** — BESS sets the battery's "Excess PV energy use in TOU" select per period, so planned export no longer charges the battery. ([#931](https://github.com/johanzander/bess-manager/pull/931), [#925](https://github.com/johanzander/bess-manager/issues/925))
 - **HA Statistics consumption forecast works without a load sensor** — on platforms with no load register (e.g. Huawei without EMMA), the load history is derived from the lifetime solar, grid and battery counters, with full history immediately. ([#940](https://github.com/johanzander/bess-manager/issues/940))
 - **Planned Consumption Changes: grid-only blocks** — mark a block `grid_only: true` and BESS plans no battery discharge during it, so declared EV charging works alongside discharge inhibit. ([#936](https://github.com/johanzander/bess-manager/issues/936))

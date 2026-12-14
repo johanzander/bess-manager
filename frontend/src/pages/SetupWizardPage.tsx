@@ -59,6 +59,7 @@ const SetupWizardPage: React.FC = () => {
   // fuse-protection auto-enable below so re-running the wizard on an
   // already-configured system never overrides an explicit user choice.
   const wizardNeededRef = useRef<boolean>(false);
+  const importVatEditedRef = useRef(false);
 
   const [batteryForm, setBatteryForm] = useState<BatteryForm>({
     totalCapacity: 30.0,
@@ -180,15 +181,18 @@ const SetupWizardPage: React.FC = () => {
         // install. A re-run keeps the saved values even when discovery
         // switches provider: they describe the user's contract (e.g. a real
         // Luminus vs. non-Luminus ENTSO-e multiplier), not the provider.
-        // Within a new install, seed only when the detected provider changes,
-        // so a rescan never overwrites values already edited in this wizard.
+        // Within a new install, provider defaults reseed only when the
+        // detected provider changes (replacing edits made for the old
+        // provider); the discovered VAT never replaces a VAT edited here.
         ...(wizardNeededRef.current && autoProvider && autoProvider !== f.provider
           ? (d.pricingDefaults ?? {})
           : {}),
         ...(autoProvider ? { provider: autoProvider } : {}),
         ...(d.currency ? { currency: d.currency } : {}),
         ...(autoArea ? { area: autoArea } : {}),
-        ...(wizardNeededRef.current && d.vatMultiplier ? { vatMultiplier: d.vatMultiplier } : {}),
+        ...(wizardNeededRef.current && !importVatEditedRef.current && d.vatMultiplier != null
+          ? { vatMultiplier: d.vatMultiplier }
+          : {}),
         ...(d.nordpoolConfigEntryId ? { nordpoolConfigEntryId: d.nordpoolConfigEntryId } : {}),
         ...(d.nordpoolCustomEntity ? { nordpoolEntity: d.nordpoolCustomEntity } : {}),
         ...(d.octopusEntities?.importToday ? { octopusImportTodayEntity: d.octopusEntities.importToday } : {}),
@@ -454,10 +458,10 @@ const SetupWizardPage: React.FC = () => {
         exportSpotMultiplier: pricingForm.exportSpotMultiplier,
         gridTariffHourly: pricingForm.gridTariffHourly,
         gridTariffSummerHourly: pricingForm.gridTariffSummerHourly,
-        exportVatMultiplier: pricingForm.exportVatMultiplier ?? 1.0,
-        exportAdditionalCosts: pricingForm.exportAdditionalCosts ?? 0,
-        exportTimeWindows: pricingForm.exportTimeWindows ?? [],
-        importTimeWindows: pricingForm.importTimeWindows ?? [],
+        exportVatMultiplier: pricingForm.exportVatMultiplier,
+        exportAdditionalCosts: pricingForm.exportAdditionalCosts,
+        exportTimeWindows: pricingForm.exportTimeWindows,
+        importTimeWindows: pricingForm.importTimeWindows,
         // Nordpool HACS entity
         nordpoolEntity: pricingForm.nordpoolEntity || undefined,
         // Octopus Energy entity IDs
@@ -719,7 +723,10 @@ const SetupWizardPage: React.FC = () => {
 
             <PricingFormSection
               form={pricingForm}
-              onChange={setPricingForm}
+              onChange={form => {
+                if (form.vatMultiplier !== pricingForm.vatMultiplier) importVatEditedRef.current = true;
+                setPricingForm(form);
+              }}
               calculationFormRef={calculationFormRef}
               powerDownCalendarDisabledBy={discovery?.octopusEntities?.powerDownCalendarDisabledBy}
             />

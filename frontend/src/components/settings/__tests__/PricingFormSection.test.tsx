@@ -3,15 +3,8 @@ import { render, screen, fireEvent, within } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { PricingFormSection } from '../PricingFormSection';
 import type { PricingForm } from '../PricingFormSection';
-import type { PriceAdjustmentWindow } from '../../../types';
 
-type ExtendedPricingForm = PricingForm & {
-  exportVatMultiplier: number;
-  exportAdditionalCosts: number;
-  exportTimeWindows: PriceAdjustmentWindow[];
-};
-
-const BASE_FORM: ExtendedPricingForm = {
+const BASE_FORM: PricingForm = {
   currency: 'SEK',
   provider: 'nordpool_official',
   nordpoolConfigEntryId: '',
@@ -40,9 +33,10 @@ const BASE_FORM: ExtendedPricingForm = {
   exportVatMultiplier: 1.0,
   exportAdditionalCosts: 0,
   exportTimeWindows: [],
+  importTimeWindows: [],
 };
 
-function StatefulPricingForm({ initialForm = BASE_FORM }: { initialForm?: ExtendedPricingForm }) {
+function StatefulPricingForm({ initialForm = BASE_FORM }: { initialForm?: PricingForm }) {
   const [form, setForm] = useState<PricingForm>(initialForm);
   return <PricingFormSection form={form} onChange={setForm} />;
 }

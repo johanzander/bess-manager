@@ -31,10 +31,10 @@ export interface PricingForm {
   gridTariffHourly: number[];
   /** 24 hourly fees used Apr–Sep instead of gridTariffHourly; [] = unused. */
   gridTariffSummerHourly: number[];
-  exportVatMultiplier?: number;
-  exportAdditionalCosts?: number;
-  exportTimeWindows?: ElectricitySettings['exportTimeWindows'];
-  importTimeWindows?: ElectricitySettings['importTimeWindows'];
+  exportVatMultiplier: number;
+  exportAdditionalCosts: number;
+  exportTimeWindows: ElectricitySettings['exportTimeWindows'];
+  importTimeWindows: ElectricitySettings['importTimeWindows'];
 }
 
 const TARIFF_HOURS = Array.from({ length: 24 }, (_, h) => h);
@@ -249,10 +249,10 @@ export function PricingFormSection({ form, onChange, calculationFormRef, powerDo
               additionalCosts: form.additionalCosts,
               taxReduction: form.taxReduction,
               exportSpotMultiplier: form.exportSpotMultiplier,
-              exportVatMultiplier: form.exportVatMultiplier ?? 1,
-              exportAdditionalCosts: form.exportAdditionalCosts ?? 0,
-              exportTimeWindows: form.exportTimeWindows ?? [],
-              importTimeWindows: form.importTimeWindows ?? [],
+              exportVatMultiplier: form.exportVatMultiplier,
+              exportAdditionalCosts: form.exportAdditionalCosts,
+              exportTimeWindows: form.exportTimeWindows,
+              importTimeWindows: form.importTimeWindows,
             }}
             currency={currency}
             hasHourlyGridTariff={tariffEnabled}

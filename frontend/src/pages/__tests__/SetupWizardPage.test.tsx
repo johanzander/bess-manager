@@ -138,6 +138,34 @@ describe('SetupWizardPage export pricing', () => {
     ));
   });
 
+  it('preserves edited import VAT when a new setup rescans', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({ data: { wizardNeeded: true } });
+    vi.mocked(api.post).mockResolvedValue({
+      data: {
+        ...discovery,
+        octopusFound: false,
+        nordpoolFound: true,
+        nordpoolConfigEntryId: 'discovered-nordpool-entry',
+      },
+    });
+
+    render(
+      <MemoryRouter>
+        <SetupWizardPage />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Next: Electricity Pricing' }));
+    const vat = screen.getByLabelText('Import VAT');
+    expect(vat).toHaveValue('5');
+    fireEvent.change(vat, { target: { value: '17' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Re-scan' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Next: Electricity Pricing' }));
+
+    expect(screen.getByLabelText('Import VAT')).toHaveValue('17');
+  });
+
   it('stays on pricing until invalid numbers are corrected', async () => {
     render(
       <MemoryRouter>

@@ -312,7 +312,7 @@ def test_export_windows_match_start_inclusive_end_exclusive_and_overnight_ranges
         area="SE4",
         export_time_windows=[
             PriceAdjustmentWindow("22:00", "06:00", spot_factor=0.5),
-            PriceAdjustmentWindow("06:10", "07:00", spot_factor=0.25),
+            PriceAdjustmentWindow("06:15", "07:00", spot_factor=0.25),
         ],
     )
 

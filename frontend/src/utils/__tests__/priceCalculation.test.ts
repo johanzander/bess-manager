@@ -116,18 +116,18 @@ describe('export pricing previews', () => {
 
   it('matches the start boundary inclusively and the end boundary exclusively', () => {
     const settings = makeSettings({
-      exportTimeWindows: [window({ start: '06:10', end: '07:00', spotFactor: 0.5 })],
+      exportTimeWindows: [window({ start: '06:15', end: '07:00', spotFactor: 0.5 })],
     })
 
-    expect(calculateSellPrice(0.25, settings, '06:10', 4)).toBeCloseTo(0.375, 12)
-    expect(calculateSellPrice(0.25, settings, '06:59', 4)).toBeCloseTo(0.375, 12)
+    expect(calculateSellPrice(0.25, settings, '06:15', 4)).toBeCloseTo(0.375, 12)
+    expect(calculateSellPrice(0.25, settings, '06:45', 4)).toBeCloseTo(0.375, 12)
     expect(calculateSellPrice(0.25, settings, '07:00', 4)).toBe(0.25)
   })
 
-  it('splits the day at minute-based boundaries and marks matching windows', () => {
+  it('splits the day at window boundaries and marks matching windows', () => {
     const windows = [
       window({ start: '06:00', end: '22:00', amount: 0.01 }),
-      window({ start: '06:10', end: '07:00', amount: 0.02 }),
+      window({ start: '06:15', end: '07:00', amount: 0.02 }),
     ]
 
     expect(getPriceTimeBlocks(windows).map(({ start, end, activeWindows }) => [
@@ -136,8 +136,8 @@ describe('export pricing previews', () => {
       activeWindows.length,
     ])).toEqual([
       ['00:00', '06:00', 0],
-      ['06:00', '06:10', 1],
-      ['06:10', '07:00', 2],
+      ['06:00', '06:15', 1],
+      ['06:15', '07:00', 2],
       ['07:00', '22:00', 1],
       ['22:00', '24:00', 0],
     ])

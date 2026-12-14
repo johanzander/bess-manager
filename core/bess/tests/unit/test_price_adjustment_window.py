@@ -15,7 +15,7 @@ from core.bess.settings import (
         ("06:00", "22:00"),
         ("22:00", "06:00"),
         ("00:00", "00:00"),
-        ("06:10", "07:00"),
+        ("06:15", "07:45"),
     ],
 )
 def test_parses_valid_window_ranges(start: str, end: str) -> None:
@@ -68,6 +68,22 @@ def test_rejects_malformed_window_with_index_and_field(
 def test_rejects_non_object_window_with_index() -> None:
     with pytest.raises(ValueError, match=r"export_time_windows\[0\]"):
         parse_price_adjustment_windows([42])
+
+
+@pytest.mark.parametrize(
+    ("field", "start", "end", "endpoint"),
+    [
+        ("import_time_windows", "07:05", "07:10", "start"),
+        ("export_time_windows", "07:00", "07:10", "end"),
+    ],
+)
+def test_rejects_off_quarter_window_endpoints(
+    field: str, start: str, end: str, endpoint: str
+) -> None:
+    with pytest.raises(
+        ValueError, match=rf"{field}\[0\]\.{endpoint} must be on a quarter hour"
+    ):
+        parse_price_adjustment_windows([{"start": start, "end": end}], field)
 
 
 def test_each_price_settings_instance_gets_an_independent_window_list() -> None:

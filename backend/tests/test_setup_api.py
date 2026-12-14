@@ -597,7 +597,7 @@ class TestSetupComplete:
 
     def test_nonfinite_export_fee_is_not_persisted(
         self, complete_controller: MagicMock
-    ):
+    ) -> None:
         response = _client.post(
             "/api/setup/complete",
             json=_full_wizard_payload(exportAdditionalCosts="nan"),
@@ -616,7 +616,7 @@ class TestSetupComplete:
             importTimeWindows=[{"start": "06:00", "end": "07:00", "spotFactor": 0.2}],
             exportTimeWindows=[
                 {
-                    "start": "06:10",
+                    "start": "06:15",
                     "end": "22:00",
                     "spotFactor": 0.5,
                     "amount": -0.01,

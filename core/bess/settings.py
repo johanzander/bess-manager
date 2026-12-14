@@ -23,6 +23,7 @@ from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any
 
+from .time_utils import INTERVAL_MINUTES
 from .vpp_load_tracking import VPP_LOAD_TRACKING_TICK_SECONDS
 
 # Price settings defaults
@@ -165,9 +166,11 @@ def _validate_window_time(value: Any, field: str) -> str:
     if not isinstance(value, str) or re.fullmatch(r"[0-9]{2}:[0-9]{2}", value) is None:
         raise ValueError(f"{field} must be a valid HH:MM time")
     try:
-        datetime.strptime(value, "%H:%M")
+        parsed_time = datetime.strptime(value, "%H:%M")
     except ValueError as exc:
         raise ValueError(f"{field} must be a valid HH:MM time") from exc
+    if parsed_time.minute % INTERVAL_MINUTES:
+        raise ValueError(f"{field} must be on a quarter hour")
     return value
 
 

@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { PriceNumberField } from './FormHelpers';
 import type { PriceAdjustmentWindow, PriceAdjustmentWindowOperator } from '../../types';
-import { PRICING_MONTHS } from '../../utils/priceCalculation';
+import { PRICING_MONTHS, PRICE_WINDOW_STEP_SECONDS, isPriceWindowTime } from '../../utils/priceCalculation';
 
 interface Props {
   direction: 'import' | 'export';
@@ -68,6 +68,8 @@ export function PriceAdjustmentWindowsEditor({ direction, windows, currency, onC
       )}
       {windows.map((window, index) => {
         const number = index + 1;
+        const validStart = isPriceWindowTime(window.start);
+        const validEnd = isPriceWindowTime(window.end);
         const selectedMonths = window.months ?? [];
         const selectedMonthNames = PRICING_MONTHS.filter((_, i) => selectedMonths.includes(i + 1));
         const monthSummary = selectedMonthNames.length === 0 || selectedMonthNames.length === PRICING_MONTHS.length
@@ -80,32 +82,40 @@ export function PriceAdjustmentWindowsEditor({ direction, windows, currency, onC
             className="min-w-0 space-y-3 border-t border-gray-200 dark:border-gray-700 p-3"
           >
             <legend className="sr-only">{windowLabel} {number}</legend>
-            <div className="grid grid-cols-1 sm:grid-cols-4 items-end gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-4 items-start gap-2">
               <label className="block min-w-0">
                 <span className="text-xs font-medium text-gray-700 dark:text-gray-300">From</span>
                 <input
                   type="time"
+                  min="00:00"
+                  step={PRICE_WINDOW_STEP_SECONDS}
                   required
                   aria-label={`From (window ${number})`}
-                  aria-invalid={!window.start}
+                  aria-invalid={!validStart}
                   value={window.start}
                   onChange={event => updateWindow(index, { start: event.target.value })}
                   className="mt-1 block w-full min-w-0 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
-                {!window.start && <span role="alert" className="text-xs text-red-600 dark:text-red-400">Enter a start time.</span>}
+                {!validStart && <span role="alert" className="text-xs text-red-600 dark:text-red-400">
+                  {window.start ? 'Start time must be on a quarter hour.' : 'Enter a start time.'}
+                </span>}
               </label>
               <label className="block min-w-0">
                 <span className="text-xs font-medium text-gray-700 dark:text-gray-300">Until</span>
                 <input
                   type="time"
+                  min="00:00"
+                  step={PRICE_WINDOW_STEP_SECONDS}
                   required
                   aria-label={`Until (window ${number})`}
-                  aria-invalid={!window.end}
+                  aria-invalid={!validEnd}
                   value={window.end}
                   onChange={event => updateWindow(index, { end: event.target.value })}
                   className="mt-1 block w-full min-w-0 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
-                {!window.end && <span role="alert" className="text-xs text-red-600 dark:text-red-400">Enter an end time.</span>}
+                {!validEnd && <span role="alert" className="text-xs text-red-600 dark:text-red-400">
+                  {window.end ? 'End time must be on a quarter hour.' : 'Enter an end time.'}
+                </span>}
               </label>
               <PriceNumberField
                 compact

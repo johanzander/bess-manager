@@ -12,6 +12,7 @@ import {
   generateSellFormula,
   generateSellFormulas,
   hasSeasonalWindows,
+  isPriceWindowTime,
   isWindowInMonth,
   vatMultiplierToPercent,
   vatPercentToMultiplier,
@@ -195,8 +196,8 @@ function PricePreviewTable({ settings, currency, side }: {
 export function PriceCalculationCard({ settings, currency, onChange }: Props) {
   const previewSettings = {
     ...settings,
-    importTimeWindows: settings.importTimeWindows.filter(window => window.start && window.end),
-    exportTimeWindows: settings.exportTimeWindows.filter(window => window.start && window.end),
+    importTimeWindows: settings.importTimeWindows.filter(window => isPriceWindowTime(window.start) && isPriceWindowTime(window.end)),
+    exportTimeWindows: settings.exportTimeWindows.filter(window => isPriceWindowTime(window.start) && isPriceWindowTime(window.end)),
   };
   return (
     <SectionCard

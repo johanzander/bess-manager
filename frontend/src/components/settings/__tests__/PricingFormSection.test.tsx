@@ -215,6 +215,37 @@ describe('PricingFormSection', () => {
     expect(spotRow().getByRole('cell', { name: adjusted })).toBeInTheDocument();
   });
 
+  it('flags off-quarter window drafts and previews them only after correction', () => {
+    render(
+      <StatefulPricingForm initialForm={{
+        ...BASE_FORM,
+        importTimeWindows: [{
+          start: '07:05', end: '07:10', spotFactor: 0, amount: 1, op: 'any', threshold: 0,
+        }],
+      }} />,
+    );
+
+    const window = within(screen.getByRole('group', { name: 'Import window 1' }));
+    const from = window.getByLabelText('From (window 1)');
+    const until = window.getByLabelText('Until (window 1)');
+    const preview = within(screen.getByRole('region', { name: 'Buy price preview' }));
+    const timeHeaders = () => preview.getAllByRole('columnheader').slice(2).map(header => header.textContent);
+    expect(from).toBeInvalid();
+    expect(until).toBeInvalid();
+    expect(window.getAllByRole('alert').map(alert => alert.textContent)).toEqual([
+      'Start time must be on a quarter hour.',
+      'End time must be on a quarter hour.',
+    ]);
+    expect(timeHeaders()).toEqual(['00:00 – 24:00']);
+
+    fireEvent.change(from, { target: { value: '07:00' } });
+    expect(timeHeaders()).toEqual(['00:00 – 24:00']);
+    fireEvent.change(until, { target: { value: '07:15' } });
+    expect(from).toBeValid();
+    expect(until).toBeValid();
+    expect(preview.getByRole('columnheader', { name: '07:00 – 07:15' })).toBeInTheDocument();
+  });
+
   it.each([
     { price: 'Buy', windowLabel: 'Import', formulasId: 'buy-formulas', windowsKey: 'importTimeWindows' },
     { price: 'Sell', windowLabel: 'Export', formulasId: 'sell-formulas', windowsKey: 'exportTimeWindows' },

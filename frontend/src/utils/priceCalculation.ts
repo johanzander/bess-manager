@@ -2,6 +2,8 @@ import type { ElectricitySettings, PriceAdjustmentWindow } from '../types';
 
 export const PREVIEW_SPOT_PRICES = [-0.1, 0, 0.05, 0.1, 0.25] as const;
 export const PRICING_DISPLAY_PRECISION = 4;
+const PRICE_WINDOW_INTERVAL_MINUTES = 15;
+export const PRICE_WINDOW_STEP_SECONDS = PRICE_WINDOW_INTERVAL_MINUTES * 60;
 
 export interface PriceTimeBlock {
   start: string;
@@ -98,6 +100,10 @@ const minutesFromTime = (time: string): number => {
   const [hours, minutes] = time.split(':').map(Number);
   return hours * 60 + minutes;
 };
+
+export const isPriceWindowTime = (time: string): boolean =>
+  /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(time)
+  && minutesFromTime(time) % PRICE_WINDOW_INTERVAL_MINUTES === 0;
 
 const timeFromMinutes = (minutes: number): string => {
   if (minutes === 1440) return '24:00';

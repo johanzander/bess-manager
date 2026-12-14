@@ -592,7 +592,7 @@ class TestPatchSettingsExportPricing:
                     ],
                     "exportTimeWindows": [
                         {
-                            "start": "06:10",
+                            "start": "06:15",
                             "end": "22:00",
                             "spotFactor": 0.5,
                             "amount": -0.01,

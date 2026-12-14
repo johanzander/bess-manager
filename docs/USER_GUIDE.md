@@ -315,8 +315,9 @@ The formulas are:
   VAT multiplier + export additional costs
 
 **Time windows** match the period's local start time and raw spot price, before
-any adjustments. **From** is inclusive and **Until** is exclusive. A later start
-crosses midnight; equal times mean all day. Select all months or none for
+any adjustments. Set **From** and **Until** on quarter-hour boundaries
+(`:00`, `:15`, `:30`, or `:45`). **From** is inclusive and **Until** is exclusive.
+A later start crosses midnight; equal times mean all day. Select all months or none for
 year-round use. Overnight windows check each period's own month. If several
 windows match, their **+ Spot factor** and **+ Amount** values are summed before
 VAT. At the exact threshold, “equal to” and the inclusive comparisons match;

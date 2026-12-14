@@ -227,6 +227,31 @@ class TestGetSettings:
         resp = _client.get("/api/settings")
         assert resp.json()["realtimeFuseGuardSupported"] is True
 
+    @pytest.mark.parametrize(
+        ("store_field", "api_field"),
+        [
+            ("import_time_windows", "importTimeWindows"),
+            ("export_time_windows", "exportTimeWindows"),
+        ],
+    )
+    def test_get_completes_valid_stored_windows_without_rewriting_them(
+        self, mock_controller: MagicMock, store_field: str, api_field: str
+    ) -> None:
+        sparse = {"start": "07:00", "end": "22:00", "amount": 0.4}
+        invalid = {"start": "7:00", "end": "22:00", "months": [13]}
+        stored_pricing = mock_controller.settings_store.data["electricity_price"]
+        stored_pricing[store_field] = [sparse, invalid]
+        original_pricing = deepcopy(stored_pricing)
+
+        resp = _client.get("/api/settings")
+
+        assert resp.status_code == 200
+        assert resp.json()["electricityPrice"][api_field] == [
+            {**sparse, "spotFactor": 0, "op": "any", "threshold": 0, "months": []},
+            invalid,
+        ]
+        assert stored_pricing == original_pricing
+
     def test_unparseable_stored_window_still_loads_for_correction(
         self, mock_controller: MagicMock
     ) -> None:

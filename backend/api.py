@@ -241,10 +241,8 @@ def _check_model_update(
 def _complete_price_windows(price_updates: dict[str, Any]) -> dict[str, Any]:
     """Expand the price windows in ``price_updates`` to every field.
 
-    Windows are persisted complete so GET /api/settings can return them
-    without parsing: a stored entry that no longer parses must not stop the
-    Settings page from loading, or the user could never correct it there.
-    Call only after _check_model_update has accepted ``price_updates``.
+    Used when persisting windows supplied through the API. Call only after
+    _check_model_update has accepted ``price_updates``.
     """
     return {
         field: [
@@ -359,7 +357,7 @@ _SECTION_MAP: dict[str, str] = {
 
 @router.get("/api/settings")
 async def get_settings():
-    """Return all settings enriched with computed battery fields.
+    """Return all settings with computed battery fields and price window defaults.
 
     Sensor keys are system identifiers (snake_case) and are intentionally
     not converted to camelCase — all other sections use camelCase field names.
@@ -370,6 +368,22 @@ async def get_settings():
 
     try:
         data = deepcopy(bess_controller.settings_store.data)
+
+        pricing = data.get("electricity_price", {})
+        for field in PRICE_SETTINGS_WINDOW_FIELDS:
+            windows = pricing.get(field)
+            if not isinstance(windows, list):
+                continue
+            for index, window in enumerate(windows):
+                try:
+                    windows[index] = parse_price_adjustment_windows([window], field)[0]
+                except ValueError:
+                    # Keep the original entry available for correction in Settings.
+                    logger.warning(
+                        "Leaving invalid %s[%d] unchanged in settings response",
+                        field,
+                        index,
+                    )
 
         # Enrich battery section with computed kWh fields derived from SOC limits
         battery = data.get("battery", {})

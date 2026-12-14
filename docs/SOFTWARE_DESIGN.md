@@ -420,6 +420,9 @@ All other settings are stored in this file and managed via the settings API. Top
   `export_spot_multiplier`, `export_vat_multiplier`,
   `export_additional_costs`, `import_time_windows`, `export_time_windows`, `grid_tariff_hourly`,
   `grid_tariff_summer_hourly` (24 hourly fees each; empty = off), `use_actual_price`
+  For valid time windows, `GET /api/settings` fills omitted fields with the same
+  defaults pricing uses: zero spot factor, amount, and threshold, any spot price,
+  and all months. Reading settings does not rewrite the stored windows.
 - **`home`**: `max_fuse_current`, `voltage`, `safety_margin`, `phase_count`, `default_hourly`, `currency`, `consumption_strategy`, `power_monitoring_enabled`
 - **`growatt`**: Inverter device ID and integration settings
 - **`sensors`**: Entity ID mappings for all Home Assistant sensors

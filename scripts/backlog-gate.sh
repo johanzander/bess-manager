@@ -100,7 +100,9 @@ if [ -z "$new" ]; then
 fi
 
 printf '%s new: %s\n' "$(stamp)" "$(printf '%s' "$new" | tr '\n' ',')" >> "$log"
-if "$claude_bin" -p "/backlog" --model "$model" --permission-mode auto \
+# `unattended` tells the skill nobody reads the transcript's questions: it
+# executes every action the skill authorises and reports the rest as a table.
+if "$claude_bin" -p "/backlog unattended" --model "$model" --permission-mode auto \
         --max-budget-usd "$budget" >> "$state/runs.log" 2>&1; then
     record_current
     echo "$(stamp) pass ok" >> "$log"

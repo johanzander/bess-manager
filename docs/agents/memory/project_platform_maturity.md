@@ -6,9 +6,22 @@ file) is the stability flag for this codebase — see `feature-lifecycle` skill.
 
 ## Experimental / not yet real-world validated
 
-- **Growatt VPP control mode** (`inverter.control_mode="vpp"`, on top of the
-  `solax_modbus_growatt_min` (GEN4) and `solax_modbus_growatt_sph` (GEN3)
-  platforms) — shipped per issue
+- **Growatt VPP control mode on GEN3** (`solax_modbus_growatt_sph`,
+  `inverter.control_mode="vpp"`, the only control path for GEN3) — no tester
+  has confirmed it on real GEN3/SPH hardware yet. solax_modbus only exposes
+  the VPP entities when the inverter reports VPP protocol ≥ 2.05 (register
+  30099), so GEN3 support depends on firmware. GEN4 VPP graduated — see below.
+- `solax_modbus_growatt_sph` (GEN3) — monitoring-only, schedule control not implemented.
+- `solax_modbus_native` (SolaX VPP).
+
+## Real-world validated
+
+(Populate as platforms/providers graduate through `feature-lifecycle` Stage 6.
+Candidates not yet formally tracked here: Growatt cloud MIN/SPH, GEN4 Growatt
+TOU via solax_modbus — all in production use prior to this file's creation.)
+
+- **Growatt VPP control mode on GEN4** (`inverter.control_mode="vpp"` on
+  `solax_modbus_growatt_min`) — shipped per issue
   [#118](https://github.com/johanzander/bess-manager/issues/118). Confirmed
   writing real VPP commands to hardware by multiple testers (`nholmgaard`,
   `ridax67`, `jdungen`), and several real bugs found in the field have been
@@ -23,20 +36,8 @@ file) is the stability flag for this codebase — see `feature-lifecycle` skill.
   ([#479](https://github.com/johanzander/bess-manager/issues/479)). A
   real-world regression scenario built from `ridax67`'s live config is
   locked in as `ci-wizard-growatt-vpp-ridax-118` (backend discovery test +
-  Playwright wizard E2E). Still marked experimental: the most recent fix
-  (#479) has only shipped in the beta channel (`v10.1.0b4`) so far, not yet
-  in a stable/prod release, and no tester has given a clean "this now works
-  end-to-end" confirmation since it landed. Move to the validated list below
-  once both happen (`feature-lifecycle` Stage 5/6).
-- `solax_modbus_growatt_sph` (GEN3) — monitoring-only, schedule control not implemented.
-- `solax_modbus_native` (SolaX VPP).
-
-## Real-world validated
-
-(Populate as platforms/providers graduate through `feature-lifecycle` Stage 6.
-Candidates not yet formally tracked here: Growatt cloud MIN/SPH, GEN4 Growatt
-TOU via solax_modbus — all in production use prior to this file's creation.)
-
+  Playwright wizard E2E). In production use on GEN4 (MIN/MID) for a long time;
+  graduated 2026-12-11 by maintainer decision. GEN3 stays experimental (above).
 - `solis_modbus` (Solis hybrid via Pho3niX90/solis_modbus, added for issue
   [#130](https://github.com/johanzander/bess-manager/issues/130)) — confirmed
   working against real Solis installations by two beta testers

@@ -125,6 +125,21 @@ class DailyViewStore:
 
         return self.update_day(day, replace_closing_row)
 
+    def fingerprint(self, days: list[date]) -> tuple:
+        """Identify the stored content of these days, to know when it changed."""
+        marks: list[tuple[str, int, int] | None] = []
+        for day in days:
+            path = self._persist_dir / f"{day.isoformat()}.json"
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                # Never saved, or purged since: one stat, so no window between
+                # checking for the file and reading it.
+                marks.append(None)
+                continue
+            marks.append((day.isoformat(), stat.st_mtime_ns, stat.st_size))
+        return (str(self._persist_dir), *marks)
+
     def load_day(self, day: date) -> DailyView | None:
         """Load the persisted view for a specific day, or None if not saved."""
         path = self._persist_dir / f"{day.isoformat()}.json"

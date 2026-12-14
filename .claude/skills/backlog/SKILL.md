@@ -304,11 +304,11 @@ nothing needs a second `gh project item-list` call. Act on each mismatch:
 | PR `CONFLICTING`, not a draft | hand to `sweep-prs` |
 | worktree whose PR merged | prune via `sweep-prs` |
 | issue closed, card not *Done* | move the card |
-| *Analysis*/`reporter` quiet 14 days | nudge once; park to *Backlog* at 28 |
+| *Analysis*/`reporter` quiet 14 days | warn once (`nudge_reporter`); close as not planned when the warning sits unanswered 14 more days (`close_stale`) |
 | *Analysis*/`discussion` quiet 14 days | summarise the thread, put the open question to the maintainer |
 | open issue, comment activity, no labels | file into *Analysis*, assign a sub-state, apply labels |
 
-Never auto-park an active conversation, and never chase a reporter for
+Never auto-close an active conversation, and never chase a reporter for
 something an upstream vendor owns.
 
 Also review the digest's `orphans` list — worktrees with no matching open
@@ -352,7 +352,7 @@ skips just the network call; `RHYTHM_TOOLING_REF` overrides the ref.
 
 Why it exists: every follow-up rule in this skill had been written down and
 **none had ever fired.** They each needed a model to notice them and nothing
-scheduled one, so the 14-day chase, the 28-day park and the reporter-replied
+scheduled one, so the 14-day chase, the stale close and the reporter-replied
 re-check were decoration.
 
 Actions are ranked (rightmost-column-first — see **Verb: next** below) rather
@@ -366,7 +366,7 @@ than sorted alphabetically, and printed in that order. Who does what:
 | `mark_ready` | Route through `/advance-pr <n>` — its `draft, APPROVED, green` row runs exactly `gh pr ready <n>`, then report it. APPROVED, green, still a draft: the loop stopped one command short. **The one action no board decision can defer**, because it is a pipeline failure, not a priority call |
 | `awaiting_maintainer` | nothing; report it. Out of draft **and its last verdict is an APPROVED on the current head commit** is the finish line — the maintainer's merge is all that is left |
 | `request_review` | out of draft and unreviewed: never reviewed, or commits landed after the last verdict (an APPROVED or CHANGES_REQUESTED covers the commit it was given on; a later merge of main is not new code, the same call as advance-pr's push-after-approval rule). **Fire it without asking** — see Autonomous spend. Same-repo PRs: `scripts/request-pr-review.sh <n>`. Fork PRs: the bot refuses them, so run `/code-review <n>` locally and post the verdict as a **formal review**, `scripts/gh-agent.sh --as dev pr review <n> --approve` or `--request-changes` with the findings, never a plain comment, which the next pass cannot read. **Never report an unreviewed PR as ready to merge** — the draft flag is not a review |
-| `rework_review` | out of draft, changes requested on the current head. Same-repo: hand back to `/implement-issue <n>` (the linked issue) to address them. Fork: nothing — only the contributor can push to their branch, and their next push turns this into `request_review` |
+| `rework_review` | changes requested on the current head. Same-repo (out of draft): hand back to `/implement-issue <n>` (the linked issue) to address them. Fork, **draft or not**: nothing — only the contributor can push to their branch, no session of ours holds its context, and once they push and take it out of draft it turns into `request_review`. A fork is never `resume_implementation`, even when an issue it mentions is on the board (#879) |
 | `resolve_conflict` | `CONFLICTING`, which also means the PR produced **no CI run at all**. A conflicted **draft** routes to `/advance-pr <n>` — only it performs the board write that records a semantic-conflict escalation, where `sweep-prs` would only report into a chat transcript and write nothing. A conflicted **non-draft** PR has already left the review loop, so it still goes to `sweep-prs`, or resolve directly if the diff is ours |
 | `undiffable_pr` | `gh pr diff` failed for this PR, so the in-flight file set is incomplete. Dispatch is held **fleet-wide** until it clears — not just for this PR's own issue. Re-run the digest; if it recurs, the PR itself needs attention (deleted fork head, rate limit) |
 | `resume_implementation` | One action name, three shapes, routed to the cheapest tool that is actually safe. A **live worktree with no PR** (a session died mid-issue — and `stale_worktree` is false; a dead branch is `prune_worktree`, not this) is `/implement-issue <n>` — a real session, because the implementation itself is unfinished, and Step 0 resumes the branch from the earliest incomplete step. A **draft PR whose next step is mechanical** — no review yet, a review still in flight, or an approved draft with checks not yet green — is `/advance-pr <n>` directly: request the review, resolve a conflict, or flip it ready, in one cheap step, no session. A **draft PR carrying `CHANGES_REQUESTED`** is `/implement-issue <n>` — the one PR shape that stays there, because only that session holds the Step 2 diagnosis and Step 3 scope assessment needed to tell a real review finding apart from a decision Step 3 already made and rejected on purpose; `advance-pr` itself always hands a `CHANGES_REQUESTED` draft straight back to `/implement-issue <n>` too, whatever caller invoked it, so dispatching there directly from here just skips the redundant round trip through `advance-pr`. Never restart any of the three, the branch commits are the only copy |
@@ -378,9 +378,9 @@ than sorted alphabetically, and printed in that order. Who does what:
 | `cluster` | dispatch the named items as **one** unit of work — one branch, one PR. Two Ready items that predict overlapping files cost less merged into one dispatch than as two PRs plus a conflict |
 | `needs_touch_set` | *Ready for Dev* but no predicted touch-set. **There is currently no board field or digest computation that carries `predicted_files`** — `backlog-digest.sh` never emits it, so this fires unconditionally for every `Ready for Dev` item today, and `dispatchable`/`queued_behind`/`cluster` cannot fire until that plumbing exists. Name the files from the Stage 2 analysis (or the issue text) in your dispatch proposal by hand rather than trusting this action to clear on its own |
 | `recheck_ready` | the reporter answered: re-check Definition of Ready, clear `Awaiting` if satisfied |
-| `surface_discussion` | summarise the thread, put the open question to the maintainer. **Never auto-park an open conversation** |
-| `nudge_reporter` | one nudge, as the PO identity |
-| `park` | move to *Backlog* — the chase went unanswered |
+| `surface_discussion` | read the thread, then post a summary with the open question as a PO comment (`gh-agent.sh --as po`) ending in the line `<!-- bess:discussion-summary -->`, and list it under *Needs you*. The marker makes it fire once — without it the pass re-posts every fortnight. **Never auto-close an open conversation** |
+| `nudge_reporter` | the stale warning, once, as the PO identity (`gh-agent.sh --as po issue comment`): restate what we still need from them, say the issue will be closed in 14 days without a reply, and end the body with the line `<!-- bess:stale-warning -->`. **The close keys off that marker** — a PO comment without it (a plain request for a log) never starts the grace period, so nobody is closed without being told |
+| `close_stale` | the PO's marked warning went unanswered for the grace period (`RHYTHM_CLOSE_GRACE_DAYS`, default 14). **Read the thread first** ("Verify before a public write", rule 1) — if the ball is really with us, set `Awaiting` right instead. Otherwise comment as the PO — closing for lack of response; if it still applies, open a new issue with the requested information and link this one (the digest reads open issues only, so never promise a reopen) — then `scripts/gh-agent.sh --as po issue close <n> --reason "not planned"`. The card follows on the next pass as `move_card` |
 | `autonomous_analyze` | the tier-1 carve-out, computed from evidence not the board field: post `@claude-bot analyze` as the PO (`scripts/gh-agent.sh --as po issue comment <n> --body "@claude-bot analyze"`). The no-prior-analyze check is now **in the script** (`last_analyze_comment`) — this fires only when the issue has *never* been analyzed; a stalled prior run is `refire_analyze` instead. Fires even when a stale `Awaiting` would otherwise quiet the item, because `ready-for-analysis` already proves the log is in; stands down when the item has Stage 2 history (`analyzed` / `needs-human-review`), the card holds `Awaiting: maintainer` (see Autonomous spend), or the Analysis column is at its WIP limit (`analysis_deferred`) |
 | `set_awaiting` / `set_priority` / `triage_labels` | grooming debt: write the board field or label. **A label-implied `reporter` wait must be checked against the thread first — see "Verify before a public write", rule 1.** `set_awaiting` also fires when the board field still reads `analysis` but a Stage 2 label (`analyzed` / `needs-human-review`) is on — a stale "needs Stage 2" placeholder that no other rule contradicts, so it pins the item in *Analysis* until you re-point `Awaiting` at the real wait or clear it |
 | `add_card` | open issue, no card on the board at all — add it to Project #1 first, **then** set `Priority`; until both exist it is unrankable and invisible to every board pass |
@@ -405,6 +405,60 @@ session, and nobody spends one of those to run a single command. `gh pr ready`
 is a terminal action, not a loop — naming it here, routed through `advance-pr`
 rather than run by hand, duplicates nothing and keeps the one copy of the loop
 the one place that flips the flag.
+
+## Unattended: act, then report
+
+The gate starts the pass as `/backlog unattended` — a headless run with nobody
+reading the transcript until later. **A question in that transcript is a dead
+end: nobody can answer it, so the action never happens.** The 2026-12-12
+passes listed a fork review and a mechanical `/advance-pr` as "say if you want
+it" and did neither, although the table above authorises both. So, unattended:
+
+- **Execute** every action whose row says what to do and that needs no
+  maintainer decision: `request_review` (a fork's local `/code-review` too —
+  see Autonomous spend), `mark_ready`, `resume_implementation` when its detail
+  is `/advance-pr <n>`, `resolve_conflict`, `prune_worktree`,
+  `autonomous_analyze`, `refire_analyze`, `announce_verification`,
+  `recheck_ready`, `surface_discussion`, `nudge_reporter`, `close_stale`, and
+  the grooming actions (`add_card`, `set_priority`, `set_awaiting`,
+  `triage_labels`, `move_card`, `archive_pr_card`). Each row's guard rails
+  still apply — "Verify before a public write" means *read the thread, then
+  write*, never *skip the write*.
+- **Report, do not start**: anything that needs a decision or a full session
+  — `escalated*`, `awaiting_maintainer`, `resume_implementation` /
+  `rework_review` whose detail is `/implement-issue`, and dispatch
+  (`dispatchable`, `cluster`, `needs_touch_set`).
+- **Nothing to do**: a fork's `rework_review`, `queued_behind`,
+  `analysis_deferred` — list them under *Waiting on others*, not as asks.
+
+If the budget runs short, work in rank order and list what is left as *Not
+reached*. Never end with a question.
+
+**Report format.** End the pass with exactly these tables, one row per item,
+so it reads without opening anything. Title is the issue/PR title, trimmed to
+~50 characters:
+
+```
+**Done**
+| # | Title | Status | What I did |
+|---|---|---|---|
+| PR #123 | Add Octopus Agile tariff support | draft, unreviewed | `/advance-pr`: requested Stage 4 review |
+
+**Needs you**
+| # | Title | Status | Decision needed |
+|---|---|---|---|
+
+**Waiting on others**
+| # | Title | Status | Waiting for |
+|---|---|---|---|
+
+**Not reached**
+| # | Title | Action |
+|---|---|---|
+```
+
+Omit an empty section. Group identical rows (`needs_touch_set` on six items)
+into one row listing the numbers.
 
 ## Deferring an issue — how a decision gets recorded once
 
@@ -624,9 +678,18 @@ Serialise, do not stack:
 
 ## Autonomous spend
 
-Two actions cost money without asking: reviewing a non-draft PR
-(`request_review`, below) and firing Stage 2 (`@claude-bot analyze`,
-~$0.50–2).
+Three actions cost money without asking: reviewing a non-draft PR
+(`request_review`, below), the review request a mechanical draft's
+`/advance-pr <n>` makes (`resume_implementation` with that detail, below), and
+firing Stage 2 (`@claude-bot analyze`, ~$0.50–2).
+
+**Mechanical draft — `/advance-pr <n>`.** A draft with no review yet, or
+commits after its last verdict, has finished its implementation session; its
+next step is one Stage 4 round (~$0.5–1), and nobody spends a session to run
+it. The bound is the same script cap as any draft: three `CHANGES_REQUESTED`
+rounds with no `APPROVED` and the rhythm reports `escalated`, not this. A
+draft carrying `CHANGES_REQUESTED` is never this — it is
+`/implement-issue`, which the unattended pass reports and does not start.
 
 **`request_review` — up to 3 verdicts per PR.** A non-draft PR that is
 unreviewed — never reviewed, or with commits after its last verdict — gets its
@@ -636,9 +699,9 @@ review fired by the pass, not proposed: Stage 4 via
 `gh-agent.sh --as dev pr review` for a fork. The bound is in the script: once
 a PR carries 3 verdicts (`APPROVED` or `CHANGES_REQUESTED`; `COMMENTED` decides
 nothing and does not count), more commits produce `escalated_new_commits`, not another
-`request_review`. Drafts are out of scope: a draft belongs to its
-`implement-issue` session's own Step 11 loop, or is a contributor saying "not
-done yet".
+`request_review`. Drafts are out of scope *here*: a draft's review goes
+through `/advance-pr` (above), never this command, and a fork draft is a
+contributor saying "not done yet".
 
 **Stage 2: post it as the PO, never as the maintainer:**
 
@@ -667,7 +730,7 @@ whose card still said `Awaiting: reporter`, and the old carve-out, evaluated
 only on items the pass surfaced, never saw it. The carve-out overrides the
 stale wait values (`reporter`, `upstream`, `discussion`) but stands down on
 `Awaiting: maintainer`, where the loop is deliberately held for your
-decision; and the same evidence makes the `park` / `nudge_reporter` /
+decision; and the same evidence makes the `close_stale` / `nudge_reporter` /
 `surface_discussion` chases stand down, so the pass never tells the PO to
 bury what it just un-hid.
 

@@ -410,7 +410,14 @@ jq -n \
         # "Reporter replied" is the actionable case: they are answering us, so
         # a wait on them may now be satisfied.
         is_reporter: (($c.author.login // "") == $author),
-        is_bot: ((bot_authors | index($c.author.login // "")) != null)
+        is_bot: ((bot_authors | index($c.author.login // "")) != null),
+        # The `<!-- bess:NAME -->` tag our own automation stamps on a comment
+        # whose follow-up keys off it (stale-warning, discussion-summary).
+        # Read from bot authors only: a human pasting the tag must not start
+        # a stale close.
+        marker: (if (bot_authors | index($c.author.login // "")) != null
+                 then ([($c.body // "") | capture("<!-- bess:(?<m>[a-z-]+) -->")?] | first | .m)
+                 else null end)
       }
       end;
 

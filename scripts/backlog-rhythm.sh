@@ -3,7 +3,7 @@
 # The Product Owner's Rhythm pass: decide what grooming is DUE right now.
 #
 # This exists because none of the follow-up rules in .claude/skills/backlog
-# had ever fired. The 14-day reporter chase, the 28-day park, the
+# had ever fired. The 14-day reporter chase, the stale close, the
 # reporter-replied re-check and the stale-worktree handoff were all written
 # down and none of them ran, because nothing scheduled them and every rule
 # needed a model to notice it.
@@ -33,11 +33,12 @@ fi
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-# Thresholds. NUDGE_DAYS/PARK_DAYS mirror the skill's board table (nudge once
-# at 14 days, park at 28); they are variables so the tests can drive the
-# boundaries without waiting a fortnight.
+# Thresholds. NUDGE_DAYS/CLOSE_GRACE_DAYS mirror the skill's board table (warn
+# once at 14 quiet days, close 14 days after the warning went unanswered); they
+# are variables so the tests can drive the boundaries without waiting a
+# fortnight.
 NUDGE_DAYS="${RHYTHM_NUDGE_DAYS:-14}"
-PARK_DAYS="${RHYTHM_PARK_DAYS:-28}"
+CLOSE_GRACE_DAYS="${RHYTHM_CLOSE_GRACE_DAYS:-14}"
 
 # FLOW POLICY: the WIP limit. 3 is deliberately aggressive -- with 7 in flight
 # it keeps dispatch shut until the fleet drains to 2, which is the point. A
@@ -151,7 +152,7 @@ fi
 
 actions=$(printf '%s' "$digest" | jq \
     --argjson nudge "$NUDGE_DAYS" \
-    --argjson park "$PARK_DAYS" \
+    --argjson grace "$CLOSE_GRACE_DAYS" \
     --argjson wip_limit "$WIP_LIMIT" \
     --argjson analysis_wip_limit "$ANALYSIS_WIP_LIMIT" \
     --argjson analyze_stale_hours "$ANALYZE_STALE_HOURS" \
@@ -254,26 +255,26 @@ actions=$(printf '%s' "$digest" | jq \
              detail: "re-check Definition of Ready; clear Awaiting if satisfied"}
        else empty end),
 
-    # Chase once, then park. `is_reporter` false means the last word was ours,
-    # so the ball is still with them.
+    # Warn once, then close -- the Home Assistant stale-bot shape. The PO
+    # nudge IS the warning (it says the issue closes after the grace period,
+    # and carries the stale-warning marker), so the close keys off that
+    # warning being the last word -- not any PO comment, since the PO also
+    # asks reporters for logs without warning of a close. An issue is
+    # never closed out of the blue, however long it has been quiet, because a
+    # quiet issue whose last word is anyone else gets the warning first.
+    # `is_reporter` false means the last word was not theirs, so the ball is
+    # still with them.
     #
-    # AN OPEN PR SUPPRESSES BOTH, and that is not a nicety -- parking one
-    # OSCILLATES. `park` says move the card to Backlog; the column derivation
-    # says an item with an open PR is In Review; so the next pass reports
-    # `move_card` to put it back, and the pass after that parks it again,
-    # forever. #162 did exactly this: parked at 55 quiet days, immediately
-    # reported as a mis-placed card, restored, parked again.
-    #
-    # The rule is right underneath the loop, too. An issue with a PR in flight
-    # is not a reporter chase whatever its `Awaiting` says: the work exists,
-    # and the wait that matters is the PR review, which the PR half of this
-    # pass already reports. Nudging the reporter of a 46-day-stale conflicted
-    # PR asks the wrong person about the wrong thing.
+    # AN OPEN PR SUPPRESSES BOTH. An issue with a PR in flight is not a
+    # reporter chase whatever its `Awaiting` says: the work exists, and the
+    # wait that matters is the PR review, which the PR half of this pass
+    # already reports. (The `park` this replaced also OSCILLATED there --
+    # #162 bounced between Backlog and In Review.)
     #
     # A TIER-1 BUG SUPPRESSES THEM TOO, for the opposite reason. When triage
     # has stamped `ready-for-analysis`, the ball is not with the reporter: the
     # debug log is attached and the item is waiting on analysis, not on them.
-    # Chasing or parking it would bury the exact bug the autonomous carve-out
+    # Chasing or closing it would bury the exact bug the autonomous carve-out
     # exists to surface (#681/#680) -- the stale `Awaiting` field and the
     # evidence contradict, and the evidence wins. `tier1_ready` is the same
     # check the carve-out uses, so the carve-out and the chases can never
@@ -281,18 +282,19 @@ actions=$(printf '%s' "$digest" | jq \
     (if (.prs | length) > 0 then empty
      elif .awaiting == "reporter"
         and (tier1_ready | not)
-        and ((.last_comment.is_reporter // false) | not)
-        and quiet_days >= $park
-     then {issue: .number, action: "park",
-           why: "awaiting reporter, quiet \(quiet_days)d (>= \($park))",
-           detail: "move to Backlog; the chase has gone unanswered"}
+        and ((.last_comment.marker // null) == "stale-warning")
+        and quiet_days >= $grace
+     then {issue: .number, action: "close_stale",
+           why: "awaiting reporter; the PO warning has gone unanswered \(quiet_days)d (>= \($grace))",
+           detail: "comment as the PO, then close as not planned -- a reply reopens it"}
      elif .awaiting == "reporter"
         and (tier1_ready | not)
         and ((.last_comment.is_reporter // false) | not)
+        and ((.last_comment.marker // null) != "stale-warning")
         and quiet_days >= $nudge
      then {issue: .number, action: "nudge_reporter",
            why: "awaiting reporter, quiet \(quiet_days)d (>= \($nudge))",
-           detail: "nudge once, as the PO identity"}
+           detail: "warn once as the PO: the issue closes in \($grace) days without a reply"}
      else empty end),
 
     # A discussion nobody has advanced is a question for the maintainer, not a
@@ -300,7 +302,11 @@ actions=$(printf '%s' "$digest" | jq \
     # the same as an unanswered chase. A tier-1 bug is never this -- putting an
     # open question to the maintainer contradicts spending on analysing it in
     # the same pass, so the carve-out suppresses it.
+    # Once only: the summary carries the discussion-summary marker and resets
+    # the quiet clock, so without this the pass re-posts it every fortnight
+    # while the maintainer is busy.
     (if .awaiting == "discussion" and (tier1_ready | not) and quiet_days >= $nudge
+        and ((.last_comment.marker // null) != "discussion-summary")
      then {issue: .number, action: "surface_discussion",
            why: "discussion stalled \(quiet_days)d",
            detail: "summarise the thread and put the open question to the maintainer"}
@@ -781,7 +787,16 @@ actions=$(printf '%s' "$digest" | jq \
               | ((.reviewDecision == "CHANGES_REQUESTED")
                  or (.reviewDecision == "" and $draft_verdict == "CHANGES_REQUESTED")
                  or (.reviewDecision == null and $draft_verdict == "CHANGES_REQUESTED")) as $draft_changes_requested
-              | (if $draft_changes_requested
+              | (if $draft_changes_requested and .isCrossRepository
+                 # A FORK REWORK BELONGS TO ITS CONTRIBUTOR, draft or not -- the
+                 # same rule as the out-of-draft branch above. Only they can
+                 # push to the fork, and no session of ours holds its Step 2/3
+                 # context. #879 was routed to `/implement-issue 952` because
+                 # its body mentions #952.
+                 then {pr: .number, issue: $issue_no, action: "rework_review",
+                       why: "fork draft carrying CHANGES_REQUESTED",
+                       detail: "nothing to do -- the contributor owns the fix on their fork; it becomes due for review once they take it out of draft"}
+                 elif $draft_changes_requested
                  then {pr: .number, issue: $issue_no, action: "resume_implementation",
                        why: "draft PR carrying CHANGES_REQUESTED",
                        # DRAFT, CHANGES_REQUESTED STAYS ON implement-issue. Only that
@@ -845,7 +860,7 @@ actions=$(printf '%s' "$digest" | jq \
        # the other Analysis-column actions. (A given item is either this or
        # autonomous_analyze, never both -- a prior analyze comment decides.)
        elif .action == "recheck_ready" or .action == "surface_discussion"
-            or .action == "nudge_reporter" or .action == "park"
+            or .action == "nudge_reporter" or .action == "close_stale"
             or .action == "refire_analyze"
             or .action == "autonomous_analyze" then 5
        elif .action == "set_awaiting" or .action == "add_card"

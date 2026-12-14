@@ -499,7 +499,7 @@ export function SensorConfigSection({ sensors, onChange, inverterForm, onInverte
                 {inverterForm.inverterPlatform === 'solax_modbus_growatt_min' && (
                   <div className="mt-3">
                     <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                      Control Mode <span className="text-[9px] text-orange-500 dark:text-orange-400 font-medium">(VPP experimental)</span>
+                      Control Mode
                     </span>
                     <div className="flex flex-wrap items-center gap-2 mt-1">
                       {([

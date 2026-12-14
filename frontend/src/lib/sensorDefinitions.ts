@@ -299,7 +299,7 @@ export const INTEGRATIONS: IntegrationDef[] = [
         ],
       },
       {
-        name: 'VPP Control (experimental — alternative to TOU Schedule)',
+        name: 'VPP Control (alternative to TOU Schedule)',
         sensors: [
           { key: 'growatt_vpp_status', label: 'VPP Status', required: false },
           { key: 'growatt_vpp_remote_control', label: 'VPP Remote Control', required: false },

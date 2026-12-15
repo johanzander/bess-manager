@@ -1487,14 +1487,77 @@ def test_grooming_actions_rank_together_after_dispatchable(tmp_path: Path) -> No
 # --- tooling freshness ---------------------------------------------------
 
 
+# The remote side is read through `gh api`, never `git fetch`: git transport to
+# github.com is denied inside the Claude Code sandbox, and the swallowed fetch
+# left every in-session pass comparing against a stale origin/main and saying
+# nothing. A fake `gh` on PATH stands in for the API; `RHYTHM_TOOLING_ROOT`
+# names the checkout to compare under the digest seam.
+
+
 def test_tooling_freshness_check_is_inert_under_the_test_seam(tmp_path: Path) -> None:
-    """`RHYTHM_DIGEST_FILE` is set here, so the fetch + behind-count is skipped
-    entirely -- `behind` is null and no TOOLING line can print. This pins that
-    `--argjson tooling_behind null` round-trips and the every-path print stays
-    guarded; the live behind-count is exercised by the git plumbing, not here
-    (it would need a network fetch)."""
+    """`RHYTHM_DIGEST_FILE` is set and `RHYTHM_TOOLING_ROOT` is not, so the
+    behind-count is skipped entirely -- `behind` is null, there is no error, and
+    no TOOLING line can print. This pins that `--argjson tooling_behind null`
+    round-trips and the every-path print stays guarded."""
     result = _run(tmp_path, [_item(1, labels=["bug"], last_comment=_comment(1))])
-    assert result["tooling"] == {"behind": None, "ref": "origin/main"}
+    assert result["tooling"] == {"behind": None, "ref": "origin/main", "error": None}
+
+
+def _fake_gh(tmp_path: Path, body: str) -> str:
+    """A `gh` that runs `body`; returns a PATH with it first."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    gh = bin_dir / "gh"
+    gh.write_text("#!/bin/bash\n" + body)
+    gh.chmod(0o755)
+    return f"{bin_dir}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"
+
+
+def _tooling_run(tmp_path: Path, gh_body: str) -> dict:
+    """Checkout at commit A, while the fake remote also has B on top of it.
+    `$A` and `$B` in `gh_body` are those commits' shas."""
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "A")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "B")
+    b, a = subprocess.run(
+        ["git", "-C", str(repo), "rev-list", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    _git(repo, "checkout", "-q", a)
+    items = tmp_path / "items"
+    items.mkdir()
+    path = _fake_gh(tmp_path, f"A={a}\nB={b}\n{gh_body}")
+    tooling: dict = _run(items, [], PATH=path, RHYTHM_TOOLING_ROOT=str(repo))["tooling"]
+    return tooling
+
+
+def test_tooling_behind_counts_remote_commits_not_in_head(tmp_path: Path) -> None:
+    # Every tooling path lists both commits: B counts once, A is in HEAD.
+    tooling = _tooling_run(tmp_path, 'printf "%s\\n" "$B" "$A"\n')
+    assert tooling == {"behind": 1, "ref": "origin/main", "error": None}
+
+
+def test_a_fresh_checkout_prints_no_tooling_line(tmp_path: Path) -> None:
+    assert _tooling_run(tmp_path, 'echo "$A"\n')["behind"] == 0
+
+
+def test_a_commit_never_fetched_counts_as_behind(tmp_path: Path) -> None:
+    """The point of reading via the API: HEAD's repo has never seen it."""
+    tooling = _tooling_run(tmp_path, 'printf "%s\\n" "$B" "$A" ' + "f" * 40 + "\n")
+    assert tooling["behind"] == 2
+
+
+def test_a_tooling_check_that_cannot_run_says_so(tmp_path: Path) -> None:
+    """An unverified checkout must never read as a fresh one."""
+    tooling = _tooling_run(
+        tmp_path, 'echo "error connecting to api.github.com" >&2\nexit 1\n'
+    )
+    assert tooling["behind"] is None
+    assert "error connecting to api.github.com" in tooling["error"]
 
 
 def _rhythm_beside_failing_digest(root: Path) -> Path:
@@ -1546,6 +1609,12 @@ def test_a_failing_digest_still_prints_the_tooling_line(tmp_path: Path) -> None:
     _git(tmp_path, "checkout", "-qb", "ahead")
     (tmp_path / "scripts" / "backlog-digest.sh").write_text("#!/bin/bash\necho '{}'\n")
     _git(tmp_path, "commit", "-qam", "fix the digest")
+    fix = subprocess.run(
+        ["git", "-C", str(tmp_path), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
     _git(tmp_path, "checkout", "-q", "main")
 
     proc = subprocess.run(
@@ -1553,14 +1622,13 @@ def test_a_failing_digest_still_prints_the_tooling_line(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         env={
-            "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-            "RHYTHM_SKIP_FETCH": "1",
-            "RHYTHM_TOOLING_REF": "ahead",
+            "PATH": _fake_gh(tmp_path / "gh", f"echo {fix}\n"),
+            "RHYTHM_TOOLING_REF": "origin/ahead",
         },
     )
     assert proc.returncode != 0
     assert "backlog-digest.sh failed" in proc.stderr
-    assert "TOOLING 1 commit(s) behind ahead" in proc.stderr
+    assert "TOOLING 1 commit(s) behind origin/ahead" in proc.stderr
 
 
 # --- the WIP limit --------------------------------------------------------
@@ -2177,3 +2245,10 @@ def test_a_main_merge_after_three_rounds_is_not_a_new_action(tmp_path: Path) -> 
         ],
     )
     assert _actions_for(_run(tmp_path, [], [merged]), 939) == {"escalated"}
+
+
+def test_a_gh_warning_on_success_is_not_counted_as_a_commit(tmp_path: Path) -> None:
+    tooling = _tooling_run(
+        tmp_path, 'echo "A new release of gh is available" >&2\necho "$A"\n'
+    )
+    assert tooling == {"behind": 0, "ref": "origin/main", "error": None}

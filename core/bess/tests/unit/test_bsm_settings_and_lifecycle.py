@@ -707,7 +707,7 @@ class TestRefreshHealthCheck:
                 return_value=healthy_result,
             ),
             patch.object(
-                system, "update_battery_schedule", return_value=True
+                system, "_update_battery_schedule", return_value=True
             ) as mock_update,
         ):
             system.refresh_health_check()
@@ -725,7 +725,7 @@ class TestRefreshHealthCheck:
                 "core.bess.battery_system_manager.run_system_health_checks",
                 return_value=healthy_result,
             ),
-            patch.object(system, "update_battery_schedule") as mock_update,
+            patch.object(system, "_update_battery_schedule") as mock_update,
         ):
             system.refresh_health_check()
 
@@ -758,7 +758,7 @@ class TestRefreshHealthCheck:
                 "core.bess.battery_system_manager.run_system_health_checks",
                 return_value=healthy_result,
             ),
-            patch.object(system, "update_battery_schedule") as mock_update,
+            patch.object(system, "_update_battery_schedule") as mock_update,
         ):
             system._run_health_check()
 

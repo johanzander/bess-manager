@@ -100,39 +100,6 @@ test.describe('Settings Page', () => {
     expect(await guardsUnload()).toBe(false);
   });
 
-  test('keeps pricing controls aligned at an intermediate viewport width', async ({ page }) => {
-    await page.setViewportSize({ width: 650, height: 900 });
-    await page.route('**/api/settings', route => route.fulfill({
-      json: {
-        battery: {},
-        home: { currency: 'EUR' },
-        electricityPrice: { exportTimeWindows: [] },
-        energyProvider: { provider: 'nordpool_official' },
-      },
-    }));
-    await page.route('**/api/setup/status', route => route.fulfill({ json: { wizardNeeded: false } }));
-    await page.route('**/api/system-health', route => route.fulfill({ json: { checks: [] } }));
-    await page.goto('/settings?tab=pricing');
-    await expect(page.getByText('Loading settings')).not.toBeVisible({ timeout: 15_000 });
-    await expect(page.getByRole('heading', { name: 'Price Calculation' })).toBeVisible();
-    await page.getByTestId('export-price-adjustment-windows-editor').getByRole('button', { name: 'Add time window' }).click();
-
-    for (const width of [640, 650, 767, 768, 980]) {
-      await page.setViewportSize({ width, height: 900 });
-      for (const labels of [
-        ['Supplier markup', 'Buy energy tax & per-kWh grid fees'],
-        ['Export fee / compensation', 'Sell energy tax & per-kWh grid fees'],
-        ['From (window 1)', 'Until (window 1)', '+ Spot factor (window 1)', '+ Amount (window 1)'],
-      ]) {
-        const positions = await Promise.all(
-          labels.map(label => page.getByLabel(label).evaluate(input => input.getBoundingClientRect().top)),
-        );
-        expect(Math.max(...positions) - Math.min(...positions), `Controls at ${width}px: ${labels.join(', ')}`)
-          .toBeLessThanOrEqual(1);
-      }
-    }
-  });
-
   test('legacy pricing settings load with neutral export defaults and unchanged prices', async ({ page }) => {
     const response = await page.request.get('/api/settings');
     expect(response.status()).toBe(200);

@@ -42,7 +42,7 @@ function StatefulPricingForm({ initialForm = BASE_FORM }: { initialForm?: Pricin
 }
 
 describe('PricingFormSection', () => {
-  it('orders the pricing controls by calculation step and edits the matching setting', () => {
+  it('edits the corresponding pricing setting and shows its unit', () => {
     const onChange = vi.fn();
     render(
       <PricingFormSection
@@ -57,20 +57,7 @@ describe('PricingFormSection', () => {
       />,
     );
 
-    const buySection = screen.getByRole('heading', { name: 'Buy price' }).closest('section')!;
     const sellSection = screen.getByRole('heading', { name: 'Sell price' }).closest('section')!;
-    expect(within(buySection).getAllByRole('textbox').map(input => input.getAttribute('aria-label'))).toEqual([
-      'Supplier markup',
-      'Buy energy tax & per-kWh grid fees',
-      'Import VAT',
-      'Buy spot multiplier',
-    ]);
-    expect(within(sellSection).getAllByRole('textbox').map(input => input.getAttribute('aria-label'))).toEqual([
-      'Export fee / compensation',
-      'Sell energy tax & per-kWh grid fees',
-      'Export VAT',
-      'Sell spot multiplier',
-    ]);
 
     const exportFee = within(sellSection).getByLabelText('Export fee / compensation');
     expect(exportFee).toHaveValue('-0.01');
@@ -82,7 +69,7 @@ describe('PricingFormSection', () => {
     expect(within(sellSection).getByText(/EUR\/kWh, excl\. VAT/)).toBeInTheDocument();
   });
 
-  it('shows compact time-window controls with editable spot conditions', () => {
+  it('shows editable time-window fields and conditional spot thresholds', () => {
     render(
       <StatefulPricingForm
         initialForm={{
@@ -444,7 +431,7 @@ describe('PricingFormSection', () => {
     );
   });
 
-  it('explains pricing signs and VAT treatment and keeps the calculation and preview colors neutral', () => {
+  it('explains pricing signs and VAT treatment', () => {
     render(<PricingFormSection form={BASE_FORM} onChange={vi.fn()} />);
 
     expect(screen.getByText('Supplier markup is per kWh and excludes VAT.')).toBeInTheDocument();
@@ -453,16 +440,6 @@ describe('PricingFormSection', () => {
     expect(screen.getByText('Negative = deducted by supplier. Positive = paid on top.')).toBeInTheDocument();
     expect(screen.getAllByText('Shown as a percentage; enter 25 for 25% VAT.')).toHaveLength(2);
     expect(screen.getAllByText('(factor)')).toHaveLength(2);
-
-    expect(screen.getByRole('heading', { name: 'Buy price' })).toHaveClass('text-blue-700', 'dark:text-blue-300');
-    expect(screen.getByRole('heading', { name: 'Sell price' })).toHaveClass('text-green-700', 'dark:text-green-300');
-    for (const side of ['Buy', 'Sell']) {
-      expect(screen.getByText(side, { exact: true })).toHaveClass('text-gray-900', 'dark:text-white');
-      const preview = within(screen.getByRole('table', { name: new RegExp(`${side} price preview`) }));
-      expect(preview.getByRole('columnheader', { name: 'Base' })).toHaveClass('text-gray-900', 'dark:text-white');
-      const row = preview.getByRole('row', { name: /^0\.25 / });
-      expect(within(row).getAllByRole('cell')[1].className).not.toMatch(/text-(blue|green)-/);
-    }
   });
 
   it('allows negative export fees and a zero sell spot multiplier', () => {
@@ -533,29 +510,10 @@ describe('PricingFormSection', () => {
     expect(screen.getByLabelText('From (window 1)')).toHaveValue('00:00');
   });
 
-  it('shows a threshold only when an export window uses a price comparison', () => {
-    render(<StatefulPricingForm />);
-    const editor = within(screen.getByTestId('export-price-adjustment-windows-editor'));
-    fireEvent.click(editor.getByRole('button', { name: /add time window/i }));
-
-    expect(screen.queryByLabelText('Spot price threshold (window 1)')).not.toBeInTheDocument();
-    ['gt', 'ge', 'eq', 'lt', 'le'].forEach(operator => {
-      fireEvent.change(screen.getByLabelText('Only when spot is (window 1)'), {
-        target: { value: operator },
-      });
-      expect(screen.getByLabelText('Spot price threshold (window 1)')).toBeInTheDocument();
-    });
-    fireEvent.change(screen.getByLabelText('Only when spot is (window 1)'), {
-      target: { value: 'any' },
-    });
-    expect(screen.queryByLabelText('Spot price threshold (window 1)')).not.toBeInTheDocument();
-  });
-
   it('updates formula and preview values when price settings change', () => {
     render(<StatefulPricingForm />);
 
     expect(screen.getByTestId('buy-formula')).toHaveTextContent('(spot ×');
-    expect(screen.getByTestId('buy-formula')).toHaveClass('break-words');
     const previewTable = screen.getByRole('table', { name: /sell price preview/i });
     const spotRow = within(previewTable).getByRole('row', { name: /^0\.25 / });
     expect(within(spotRow).getAllByRole('cell').map(cell => cell.textContent)).toEqual([

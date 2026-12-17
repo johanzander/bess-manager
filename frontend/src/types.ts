@@ -145,13 +145,36 @@ export interface BatterySettings {
   useActualPrice?: boolean;     // use actual vs estimated prices
 }
 
-export interface ElectricitySettings {
+export type PriceAdjustmentWindowOperator = 'any' | 'gt' | 'ge' | 'eq' | 'lt' | 'le';
+
+export interface PriceAdjustmentWindow {
+  start: string;
+  end: string;
+  spotFactor: number;
+  amount: number;
+  op: PriceAdjustmentWindowOperator;
+  threshold: number;
+  /** Local calendar months, 1–12; omitted or empty means all year. */
+  months?: number[];
+}
+
+export interface APIPriceSettings {
+  area: string;
   markupRate: number;
   vatMultiplier: number;
   additionalCosts: number;
   taxReduction: number;
-  area: string;
+  spotMultiplier: number;
+  exportSpotMultiplier: number;
+  exportVatMultiplier: number;
+  exportAdditionalCosts: number;
+  exportTimeWindows: PriceAdjustmentWindow[];
+  importTimeWindows: PriceAdjustmentWindow[];
 }
+
+export type ElectricitySettings = APIPriceSettings;
+
+export type ElectricitySettingsForm = APIPriceSettings;
 
 export interface ScheduleData {
   hourlyData: HourlyData[];

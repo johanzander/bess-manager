@@ -536,7 +536,9 @@ class SettingsStore:
             BATTERY_STORAGE_SIZE_KWH,
             DEFAULT_AREA,
             DEFAULT_CURRENCY,
+            EXPORT_ADDITIONAL_COSTS,
             EXPORT_SPOT_MULTIPLIER,
+            EXPORT_VAT_MULTIPLIER,
             FREE_IMPORT_PRICE,
             HOME_HOURLY_CONSUMPTION_KWH,
             HOUSE_MAX_FUSE_CURRENT_A,
@@ -579,6 +581,10 @@ class SettingsStore:
                 "area": DEFAULT_AREA,
                 "spot_multiplier": SPOT_MULTIPLIER,
                 "export_spot_multiplier": EXPORT_SPOT_MULTIPLIER,
+                "export_vat_multiplier": EXPORT_VAT_MULTIPLIER,
+                "export_additional_costs": EXPORT_ADDITIONAL_COSTS,
+                "export_time_windows": [],
+                "import_time_windows": [],
                 "use_actual_price": USE_ACTUAL_PRICE,
                 "grid_tariff_hourly": [],
                 "grid_tariff_summer_hourly": [],
@@ -723,11 +729,8 @@ class SettingsStore:
             if changed:
                 self.data["home"] = home
 
-        # --- electricity_price: spot_multiplier / export_spot_multiplier /
-        #     use_actual_price / grid_tariff_hourly / grid_tariff_summer_hourly ---
-        # Added after these fields were introduced on PriceSettings; without a
-        # default, build_system_settings() would raise ValueError at startup
-        # for any config written before this migration existed.
+        # Without backfilling the multipliers and grid tariff profiles,
+        # build_system_settings() would reject older configs at startup.
         price = self.data.get("electricity_price")
         if isinstance(price, dict):
             price_defaults: list[tuple[str, Any]] = [

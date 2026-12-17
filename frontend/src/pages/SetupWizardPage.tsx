@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle, ChevronRight, ChevronLeft, Zap, Eye } from 'lucide-react';
-import api from '../lib/api';
+import api, { getApiErrorMessage } from '../lib/api';
 import { INTEGRATIONS, INVERTER_INTEGRATION_IDS, SHARED_INTEGRATION_IDS, emptyPerPlatformSensors, getActiveSensorsFlat } from '../lib/sensorDefinitions';
 import type { PerPlatformSensors } from '../lib/sensorDefinitions';
 import { HomeFormSection } from '../components/settings/HomeFormSection';
@@ -52,12 +52,14 @@ const SetupWizardPage: React.FC = () => {
   const [sensors, setSensors] = useState<PerPlatformSensors>(emptyPerPlatformSensors());
   const [completing, setCompleting] = useState(false);
   const [completeError, setCompleteError] = useState<string | null>(null);
+  const calculationFormRef = useRef<HTMLFormElement>(null);
   const [controlMode, setControlMode] = useState<'demo' | 'live' | null>(null);
   const existingSensorsRef = useRef<PerPlatformSensors>(emptyPerPlatformSensors());
   // Only true on a genuinely new install (no prior setup) -- gates the
   // fuse-protection auto-enable below so re-running the wizard on an
   // already-configured system never overrides an explicit user choice.
   const wizardNeededRef = useRef<boolean>(false);
+  const importVatEditedRef = useRef(false);
 
   const [batteryForm, setBatteryForm] = useState<BatteryForm>({
     totalCapacity: 30.0,
@@ -133,6 +135,10 @@ const SetupWizardPage: React.FC = () => {
     exportSpotMultiplier: 1.0,
     gridTariffHourly: [],
     gridTariffSummerHourly: [],
+    exportVatMultiplier: 1.0,
+    exportAdditionalCosts: 0,
+    exportTimeWindows: [],
+    importTimeWindows: [],
   });
 
   const handleScan = useCallback(async () => {
@@ -171,16 +177,22 @@ const SetupWizardPage: React.FC = () => {
       const autoArea = hasOfficialNordpool ? d.nordpoolArea : d.nordpoolCustomArea;
       setPricingForm(f => ({
         ...f,
-        // Only seed spot-multiplier defaults when the provider is newly
-        // auto-detected (changing) — never on a re-scan of an already
-        // configured provider, or this would clobber a saved custom
-        // contract-specific value (e.g. a real Luminus vs. non-Luminus
-        // ENTSO-e multiplier) every time the wizard mounts or rescans.
-        ...(autoProvider && autoProvider !== f.provider ? (d.pricingDefaults ?? {}) : {}),
+        // Provider pricing defaults (and the discovered VAT) seed only a new
+        // install. A re-run keeps the saved values even when discovery
+        // switches provider: they describe the user's contract (e.g. a real
+        // Luminus vs. non-Luminus ENTSO-e multiplier), not the provider.
+        // Within a new install, provider defaults reseed only when the
+        // detected provider changes (replacing edits made for the old
+        // provider); the discovered VAT never replaces a VAT edited here.
+        ...(wizardNeededRef.current && autoProvider && autoProvider !== f.provider
+          ? (d.pricingDefaults ?? {})
+          : {}),
         ...(autoProvider ? { provider: autoProvider } : {}),
         ...(d.currency ? { currency: d.currency } : {}),
         ...(autoArea ? { area: autoArea } : {}),
-        ...(d.vatMultiplier ? { vatMultiplier: d.vatMultiplier } : {}),
+        ...(wizardNeededRef.current && !importVatEditedRef.current && d.vatMultiplier != null
+          ? { vatMultiplier: d.vatMultiplier }
+          : {}),
         ...(d.nordpoolConfigEntryId ? { nordpoolConfigEntryId: d.nordpoolConfigEntryId } : {}),
         ...(d.nordpoolCustomEntity ? { nordpoolEntity: d.nordpoolCustomEntity } : {}),
         ...(d.octopusEntities?.importToday ? { octopusImportTodayEntity: d.octopusEntities.importToday } : {}),
@@ -351,6 +363,10 @@ const SetupWizardPage: React.FC = () => {
         exportSpotMultiplier:  elec.exportSpotMultiplier            ?? f.exportSpotMultiplier,
         gridTariffHourly:      elec.gridTariffHourly                ?? f.gridTariffHourly,
         gridTariffSummerHourly: elec.gridTariffSummerHourly         ?? f.gridTariffSummerHourly,
+        exportVatMultiplier:   elec.exportVatMultiplier              ?? f.exportVatMultiplier,
+        exportAdditionalCosts: elec.exportAdditionalCosts            ?? f.exportAdditionalCosts,
+        exportTimeWindows:     elec.exportTimeWindows                ?? f.exportTimeWindows,
+        importTimeWindows:     elec.importTimeWindows                ?? f.importTimeWindows,
         // Restore saved config entry IDs so manual entries survive a wizard re-run
         nordpoolConfigEntryId: ep.nordpoolOfficial?.configEntryId ?? f.nordpoolConfigEntryId,
         nordpoolEntity:        ep.nordpoolHacs?.entity           ?? f.nordpoolEntity,
@@ -442,6 +458,10 @@ const SetupWizardPage: React.FC = () => {
         exportSpotMultiplier: pricingForm.exportSpotMultiplier,
         gridTariffHourly: pricingForm.gridTariffHourly,
         gridTariffSummerHourly: pricingForm.gridTariffSummerHourly,
+        exportVatMultiplier: pricingForm.exportVatMultiplier,
+        exportAdditionalCosts: pricingForm.exportAdditionalCosts,
+        exportTimeWindows: pricingForm.exportTimeWindows,
+        importTimeWindows: pricingForm.importTimeWindows,
         // Nordpool HACS entity
         nordpoolEntity: pricingForm.nordpoolEntity || undefined,
         // Octopus Energy entity IDs
@@ -463,7 +483,7 @@ const SetupWizardPage: React.FC = () => {
       window.dispatchEvent(new Event('bess:demo-mode-changed'));
       setStep(6);
     } catch (err: unknown) {
-      setCompleteError(err instanceof Error ? err.message : 'Setup failed');
+      setCompleteError(getApiErrorMessage(err, 'Setup failed'));
     } finally {
       setCompleting(false);
     }
@@ -703,7 +723,11 @@ const SetupWizardPage: React.FC = () => {
 
             <PricingFormSection
               form={pricingForm}
-              onChange={setPricingForm}
+              onChange={form => {
+                if (form.vatMultiplier !== pricingForm.vatMultiplier) importVatEditedRef.current = true;
+                setPricingForm(form);
+              }}
+              calculationFormRef={calculationFormRef}
               powerDownCalendarDisabledBy={discovery?.octopusEntities?.powerDownCalendarDisabledBy}
             />
 
@@ -724,7 +748,9 @@ const SetupWizardPage: React.FC = () => {
                 className="flex items-center space-x-1 px-4 py-2 text-gray-600 dark:text-gray-300 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700">
                 <ChevronLeft className="h-4 w-4" /><span>Back</span>
               </button>
-              <button onClick={() => setStep(3)}
+              <button onClick={() => {
+                if (!calculationFormRef.current || calculationFormRef.current.reportValidity()) setStep(3);
+              }}
                 disabled={!pricingReady}
                 className="flex items-center space-x-2 px-6 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 font-medium disabled:opacity-40 disabled:cursor-not-allowed">
                 <span>Next: Battery</span><ChevronRight className="h-4 w-4" />

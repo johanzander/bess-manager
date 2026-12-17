@@ -49,10 +49,13 @@ from core.bess.models import PeriodData
 from core.bess.performance_hindsight import PeriodKind
 from core.bess.savings_aggregator import DEFAULT_COUNTS, build_buckets
 from core.bess.settings import (
+    PRICE_SETTINGS_WINDOW_FIELDS,
     BatterySettings,
     HomeSettings,
+    PriceSettings,
     canonicalize_consumption_strategy,
     check_settings_update,
+    parse_price_adjustment_windows,
     validate_grid_tariff,
 )
 from core.bess.settings_store import (
@@ -223,18 +226,32 @@ def _validate_consumption_strategy(home_section: dict, active_sensors: dict) -> 
 
 
 def _check_model_update(
-    current: BatterySettings | HomeSettings, updates: dict[str, Any]
+    current: BatterySettings | HomeSettings | PriceSettings, updates: dict[str, Any]
 ) -> None:
     """Raise HTTPException(422) if the settings model would reject ``updates``.
 
-    Must run before the section is persisted (#917). ``__post_init__`` signals
-    a rejected value with ValueError, AssertionError for phase_count, or
-    TypeError when a value of the wrong type (e.g. null) reaches a comparison.
+    Must run before the section is persisted (#917).
     """
     try:
         check_settings_update(current, updates)
-    except (ValueError, AssertionError, TypeError) as e:
+    except (AttributeError, ValueError, AssertionError, TypeError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
+
+
+def _complete_price_windows(price_updates: dict[str, Any]) -> dict[str, Any]:
+    """Expand the price windows in ``price_updates`` to every field.
+
+    Used when persisting windows supplied through the API. Call only after
+    _check_model_update has accepted ``price_updates``.
+    """
+    return {
+        field: [
+            {**dataclasses.asdict(window), "months": list(window.months)}
+            for window in parse_price_adjustment_windows(price_updates[field], field)
+        ]
+        for field in PRICE_SETTINGS_WINDOW_FIELDS
+        if field in price_updates
+    }
 
 
 def _validate_managed_load_sensors(home_section: dict) -> None:
@@ -340,7 +357,7 @@ _SECTION_MAP: dict[str, str] = {
 
 @router.get("/api/settings")
 async def get_settings():
-    """Return all settings enriched with computed battery fields.
+    """Return all settings with computed battery fields and price window defaults.
 
     Sensor keys are system identifiers (snake_case) and are intentionally
     not converted to camelCase — all other sections use camelCase field names.
@@ -351,6 +368,22 @@ async def get_settings():
 
     try:
         data = deepcopy(bess_controller.settings_store.data)
+
+        pricing = data.get("electricity_price", {})
+        for field in PRICE_SETTINGS_WINDOW_FIELDS:
+            windows = pricing.get(field)
+            if not isinstance(windows, list):
+                continue
+            for index, window in enumerate(windows):
+                try:
+                    windows[index] = parse_price_adjustment_windows([window], field)[0]
+                except ValueError:
+                    # Keep the original entry available for correction in Settings.
+                    logger.warning(
+                        "Leaving invalid %s[%d] unchanged in settings response",
+                        field,
+                        index,
+                    )
 
         # Enrich battery section with computed kWh fields derived from SOC limits
         battery = data.get("battery", {})
@@ -408,6 +441,7 @@ async def patch_settings(updates: dict):
     from app import bess_controller
 
     try:
+        normalized_updates = {}
         for camel_key, section_data in updates.items():
             store_key = _SECTION_MAP.get(camel_key)
             if store_key is None:
@@ -416,11 +450,31 @@ async def patch_settings(updates: dict):
                 )
 
             # Sensor keys are system identifiers — skip camelCase conversion
-            if store_key == "sensors":
-                snake_data = section_data
-            else:
-                snake_data = convert_keys_to_snake_case(section_data)
+            normalized_updates[store_key] = (
+                section_data
+                if store_key == "sensors"
+                else convert_keys_to_snake_case(section_data)
+            )
 
+        # Validate pricing before any section is written, using the same merged
+        # section that will be persisted and applied to the live system.
+        if "electricity_price" in normalized_updates:
+            price_updates = normalized_updates["electricity_price"]
+            if not isinstance(price_updates, dict):
+                raise HTTPException(
+                    status_code=422, detail="electricityPrice must be an object"
+                )
+            price_section = _deep_merge(
+                bess_controller.settings_store.get_section("electricity_price"),
+                price_updates,
+            )
+            _check_model_update(bess_controller.system.price_settings, price_section)
+            normalized_updates["electricity_price"] = {
+                **price_section,
+                **_complete_price_windows(price_updates),
+            }
+
+        for store_key, snake_data in normalized_updates.items():
             # Validate before persisting — sensors need entity ID format checked first.
             if store_key == "sensors":
                 for key, value in snake_data.items():
@@ -485,8 +539,13 @@ async def patch_settings(updates: dict):
             # Read-modify-write: merge into the existing section.
             # Use deep merge so that partial updates to nested sub-dicts (e.g.
             # nordpool_official.config_entry_id) do not erase sibling keys.
-            section = bess_controller.settings_store.get_section(store_key)
-            section = _deep_merge(section, snake_data)
+            section = (
+                snake_data
+                if store_key == "electricity_price"
+                else _deep_merge(
+                    bess_controller.settings_store.get_section(store_key), snake_data
+                )
+            )
 
             # Strip empty-string sensor values so they don't persist as
             # zombie entries.  An empty string means "remove this sensor".
@@ -504,15 +563,6 @@ async def patch_settings(updates: dict):
                 _validate_power_monitoring_sensors(section, effective_sensors)
                 _validate_consumption_strategy(section, effective_sensors)
                 _validate_managed_load_sensors(section)
-
-            if store_key == "electricity_price":
-                try:
-                    validate_grid_tariff(
-                        section.get("grid_tariff_hourly", []),
-                        section.get("grid_tariff_summer_hourly", []),
-                    )
-                except ValueError as e:
-                    raise HTTPException(status_code=422, detail=str(e)) from e
 
             if store_key == "sensors":
                 # A sensor removal (e.g. unmapping a phase-current sensor) can
@@ -633,9 +683,7 @@ async def patch_settings(updates: dict):
         bess_controller.refresh_service_domain()
         bess_controller.refresh_power_polarities()
         _refresh_health(bess_controller)
-        if {"electricity_price", "energy_provider"} & {
-            _SECTION_MAP[name] for name in updates
-        }:
+        if {"electricity_price", "energy_provider"} & normalized_updates.keys():
             _replan_in_background(bess_controller)
         return await get_settings()
 
@@ -3407,6 +3455,40 @@ async def setup_complete(payload: APISetupCompletePayload):
                     ),
                 )
 
+        price_map = {
+            "markupRate": "markup_rate",
+            "vatMultiplier": "vat_multiplier",
+            "additionalCosts": "additional_costs",
+            "taxReduction": "tax_reduction",
+            "spotMultiplier": "spot_multiplier",
+            "exportSpotMultiplier": "export_spot_multiplier",
+            "gridTariffHourly": "grid_tariff_hourly",
+            "gridTariffSummerHourly": "grid_tariff_summer_hourly",
+            "exportVatMultiplier": "export_vat_multiplier",
+            "exportAdditionalCosts": "export_additional_costs",
+        }
+        price_updates = {
+            key: value
+            for field, key in price_map.items()
+            if (value := getattr(payload, field)) is not None
+        }
+        price_updates.update(
+            {
+                field: convert_keys_to_snake_case(windows)
+                for field, windows in (
+                    ("import_time_windows", payload.importTimeWindows),
+                    ("export_time_windows", payload.exportTimeWindows),
+                )
+                if windows is not None
+            }
+        )
+        area = payload.area or payload.nordpoolArea
+        if area:
+            price_updates["area"] = area
+        if price_updates:
+            _check_model_update(bess_controller.system.price_settings, price_updates)
+            price_updates.update(_complete_price_windows(price_updates))
+
         sections: dict = {}
 
         # --- sensors & discovery ---
@@ -3484,25 +3566,9 @@ async def setup_complete(payload: APISetupCompletePayload):
             sections["home"] = home
 
         # --- electricity price ---
-        # area can also come from nordpoolArea (discovery) — handled separately.
-        _PRICE_MAP = {
-            "markupRate": "markup_rate",
-            "vatMultiplier": "vat_multiplier",
-            "additionalCosts": "additional_costs",
-            "taxReduction": "tax_reduction",
-            "spotMultiplier": "spot_multiplier",
-            "exportSpotMultiplier": "export_spot_multiplier",
-            "gridTariffHourly": "grid_tariff_hourly",
-            "gridTariffSummerHourly": "grid_tariff_summer_hourly",
-        }
-        area = payload.area or payload.nordpoolArea
-        if any(getattr(payload, f) is not None for f in _PRICE_MAP) or area:
+        if price_updates:
             elec = bess_controller.settings_store.get_section("electricity_price")
-            if area:
-                elec["area"] = area
-            for field, key in _PRICE_MAP.items():
-                if getattr(payload, field) is not None:
-                    elec[key] = getattr(payload, field)
+            elec.update(price_updates)
             try:
                 validate_grid_tariff(
                     elec.get("grid_tariff_hourly", []),
@@ -3613,21 +3679,7 @@ async def setup_complete(payload: APISetupCompletePayload):
                 }
             )
         if "electricity_price" in sections:
-            # PriceSettings.update() takes snake_case (store field names)
-            # directly — no camelCase translation (issue #197).
-            live_updates["price"] = _nn(
-                {
-                    "area": sections["electricity_price"].get("area"),
-                    "markup_rate": payload.markupRate,
-                    "vat_multiplier": payload.vatMultiplier,
-                    "additional_costs": payload.additionalCosts,
-                    "tax_reduction": payload.taxReduction,
-                    "spot_multiplier": payload.spotMultiplier,
-                    "export_spot_multiplier": payload.exportSpotMultiplier,
-                    "grid_tariff_hourly": payload.gridTariffHourly,
-                    "grid_tariff_summer_hourly": payload.gridTariffSummerHourly,
-                }
-            )
+            live_updates["price"] = price_updates
         # Check the live-model updates against the models' own invariants
         # BEFORE persisting: a value the model rejects must never reach
         # bess_settings.json, or every later startup fails on it (#917).

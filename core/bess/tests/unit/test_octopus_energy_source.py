@@ -11,6 +11,7 @@ from core.bess import time_utils
 from core.bess.exceptions import PriceDataUnavailableError, SystemConfigurationError
 from core.bess.octopus_energy_source import OctopusEnergySource
 from core.bess.price_manager import MockSource, PriceManager
+from core.bess.settings import PriceAdjustmentWindow
 
 
 def _make_rates(target_date, count=48, base_value=0.20, export=False):
@@ -416,6 +417,11 @@ class TestPriceManagerIntegration:
             additional_costs=0.0,
             tax_reduction=0.0,
             area="UK",
+            export_vat_multiplier=1.21,
+            export_additional_costs=-0.02,
+            export_time_windows=[
+                PriceAdjustmentWindow("06:00", "22:00", spot_factor=0.5)
+            ],
         )
 
         price_data = pm.get_price_data(today)
@@ -473,6 +479,11 @@ class TestPriceManagerIntegration:
             additional_costs=0.0,
             tax_reduction=tax_reduction,
             area="UK",
+            export_vat_multiplier=1.21,
+            export_additional_costs=-0.02,
+            export_time_windows=[
+                PriceAdjustmentWindow("00:00", "00:00", spot_factor=0.5)
+            ],
         )
 
         price_data = pm.get_price_data(today)

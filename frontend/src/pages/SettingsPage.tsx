@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Activity, Battery, Download, Home, Settings, Sun, Zap } from 'lucide-react';
-import api from '../lib/api';
+import api, { getApiErrorMessage } from '../lib/api';
 import { downloadDebugBundle } from '../lib/reportProblem';
 import SystemHealthComponent from '../components/SystemHealth';
 import type { HealthStatus } from '../types';
@@ -69,6 +69,8 @@ const EMPTY_PRICING: PricingForm = {
   area: '', markupRate: 0, vatMultiplier: 1.25, additionalCosts: 0,
   taxReduction: 0, spotMultiplier: 1.0, exportSpotMultiplier: 1.0,
   gridTariffHourly: [], gridTariffSummerHourly: [],
+  exportVatMultiplier: 1.0, exportAdditionalCosts: 0, exportTimeWindows: [],
+  importTimeWindows: [],
 };
 const EMPTY_INVERTER: InverterForm = { inverterPlatform: 'growatt_server_min', deviceId: '', controlMode: 'tou' };
 
@@ -137,6 +139,7 @@ const SettingsPage: React.FC = () => {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
+  const calculationFormRef = useRef<HTMLFormElement>(null);
 
   // ── health status map (sensor_key → status) ────────────────────────────
   const [sensorStatus, setSensorStatus] = useState<Record<string, HealthStatus>>({});
@@ -256,6 +259,10 @@ const SettingsPage: React.FC = () => {
         exportSpotMultiplier: elec_s.exportSpotMultiplier ?? 1.0,
         gridTariffHourly: elec_s.gridTariffHourly ?? [],
         gridTariffSummerHourly: elec_s.gridTariffSummerHourly ?? [],
+        exportVatMultiplier: elec_s.exportVatMultiplier ?? 1.0,
+        exportAdditionalCosts: elec_s.exportAdditionalCosts ?? 0,
+        exportTimeWindows: elec_s.exportTimeWindows ?? [],
+        importTimeWindows: elec_s.importTimeWindows ?? [],
       };
       setPricingForm(p);
       savedPricing.current = JSON.stringify(p);
@@ -480,6 +487,7 @@ const SettingsPage: React.FC = () => {
   };
 
   const savePricing = async () => {
+    if (calculationFormRef.current && !calculationFormRef.current.reportValidity()) return;
     setSaving(true);
     try {
       await api.patch('/api/settings', {
@@ -493,6 +501,10 @@ const SettingsPage: React.FC = () => {
           exportSpotMultiplier: pricingForm.exportSpotMultiplier,
           gridTariffHourly: pricingForm.gridTariffHourly,
           gridTariffSummerHourly: pricingForm.gridTariffSummerHourly,
+          exportVatMultiplier: pricingForm.exportVatMultiplier,
+          exportAdditionalCosts: pricingForm.exportAdditionalCosts,
+          exportTimeWindows: pricingForm.exportTimeWindows,
+          importTimeWindows: pricingForm.importTimeWindows,
           useActualPrice: false,
         },
         energyProvider: {
@@ -520,7 +532,7 @@ const SettingsPage: React.FC = () => {
       savedHome.current = JSON.stringify(homeForm);
       setToast({ type: 'success', message: 'Electricity pricing settings saved.' });
     } catch (err) {
-      setToast({ type: 'error', message: err instanceof Error ? err.message : 'Save failed.' });
+      setToast({ type: 'error', message: getApiErrorMessage(err, 'Save failed.') });
     } finally {
       setSaving(false);
     }
@@ -784,6 +796,7 @@ const SettingsPage: React.FC = () => {
             <PricingFormSection
               form={pricingForm}
               onChange={setPricingForm}
+              calculationFormRef={calculationFormRef}
               powerDownCalendarDisabledBy={powerDownCalendarDisabledBy}
             />
           )}

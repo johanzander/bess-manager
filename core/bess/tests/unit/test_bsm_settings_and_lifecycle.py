@@ -16,6 +16,7 @@ import pytest
 from core.bess import time_utils
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.calendar_windows import CalendarWindow
+from core.bess.debug_data_exporter import DebugDataAggregator
 from core.bess.exceptions import (
     HistoricalDataUnavailableError,
     SystemConfigurationError,
@@ -145,6 +146,52 @@ class TestUpdateSettings:
     def test_malformed_grid_tariff_rejected(self, system: Any) -> None:
         with pytest.raises(SystemConfigurationError):
             system.update_settings({"price": {"grid_tariff_hourly": [0.4] * 23}})
+
+    def test_export_pricing_update_refreshes_today_and_tomorrow_prices(
+        self, system: BatterySystemManager
+    ) -> None:
+        today = time_utils.today()
+        tomorrow = today + timedelta(days=1)
+        old_today = system._price_manager.get_price_data(today)
+        old_tomorrow = system._price_manager.get_price_data(tomorrow)
+        assert old_today[24]["sellPrice"] == pytest.approx(1.1988)
+        assert old_tomorrow[24]["sellPrice"] == pytest.approx(1.1988)
+
+        export_window = {
+            "start": "06:00",
+            "end": "22:00",
+            "spot_factor": 0.5,
+            "amount": 0.0,
+            "op": "gt",
+            "threshold": 0.0,
+        }
+        import_window = {**export_window, "months": [9, 10]}
+        system.update_settings(
+            {
+                "price": {
+                    "export_vat_multiplier": 1.21,
+                    "export_additional_costs": -0.02,
+                    "export_time_windows": [export_window],
+                    "import_time_windows": [import_window],
+                }
+            }
+        )
+
+        expected_sell = (1.0 * 1.5 + system.price_settings.tax_reduction) * 1.21 - 0.02
+        updated_today = system._price_manager.get_price_data(today)
+        updated_tomorrow = system._price_manager.get_price_data(tomorrow)
+        assert updated_today[24]["sellPrice"] == pytest.approx(expected_sell)
+        assert updated_tomorrow[24]["sellPrice"] == pytest.approx(expected_sell)
+        assert system._price_manager.export_vat_multiplier == 1.21
+        assert system._price_manager.export_additional_costs == -0.02
+        assert (
+            system._price_manager.export_time_windows
+            == system.price_settings.export_time_windows
+        )
+
+        serialized = DebugDataAggregator(system)._serialize_price_settings()
+        assert serialized["export_time_windows"] == [export_window]
+        assert serialized["import_time_windows"] == [import_window]
 
     def test_invalid_settings_raises_system_configuration_error(self, system):
         with pytest.raises(SystemConfigurationError):

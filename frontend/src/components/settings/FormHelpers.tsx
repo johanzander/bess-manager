@@ -1,4 +1,97 @@
-import React from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+
+export function PriceNumberField({
+  label,
+  ariaLabel,
+  value,
+  onChange,
+  helperText,
+  unit,
+  min,
+  compact = false,
+  hideLabel = false,
+}: {
+  label: string;
+  ariaLabel?: string;
+  value: number;
+  onChange: (value: number) => void;
+  helperText?: string;
+  unit?: string;
+  min?: number;
+  compact?: boolean;
+  hideLabel?: boolean;
+}) {
+  const errorId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState(String(value));
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (inputRef.current === document.activeElement) return;
+    setDraft(String(value));
+    setError('');
+  }, [value]);
+
+  useEffect(() => {
+    inputRef.current?.setCustomValidity(error);
+  }, [error]);
+
+  const handleChange = (raw: string) => {
+    setDraft(raw);
+    // Comma-decimal locales (sv, de, fr) type "0,08", and their decimal
+    // keypad offers no "." at all.
+    const parsed = Number(raw.replace(',', '.'));
+    if (raw.trim() === '' || !Number.isFinite(parsed)) {
+      setError('Enter a number.');
+      return;
+    }
+
+    if (min !== undefined && parsed < min) {
+      setError(`Enter a value of at least ${min}.`);
+      return;
+    }
+
+    setError('');
+    onChange(parsed);
+  };
+
+  const labelClass = hideLabel
+    ? 'sr-only'
+    : `text-xs font-medium text-gray-700 dark:text-gray-300${compact ? '' : ' block sm:min-h-8 md:min-h-0'}`;
+
+  return (
+    <label className={compact ? 'block min-w-0' : 'block'}>
+      <span className={labelClass}>
+        {label}
+        {unit && <span className={`text-gray-500 dark:text-gray-400${compact ? ' text-[10px]' : ''}`}> ({unit})</span>}
+      </span>
+      <input
+        ref={inputRef}
+        type="text"
+        inputMode="decimal"
+        value={draft}
+        aria-label={ariaLabel ?? label}
+        aria-invalid={Boolean(error)}
+        aria-describedby={error ? errorId : undefined}
+        onChange={event => handleChange(event.target.value)}
+        onBlur={() => {
+          if (!error) setDraft(String(value));
+        }}
+        className={`mt-1 block w-full rounded-lg border bg-white dark:bg-gray-700 text-gray-900 dark:text-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${
+          error ? 'border-red-500' : 'border-gray-300 dark:border-gray-600'
+        }`}
+      />
+      {helperText && (
+        <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{helperText}</p>
+      )}
+      {error && (
+        <span id={errorId} role="alert" className="mt-1 block text-xs text-red-600 dark:text-red-400">
+          {error}
+        </span>
+      )}
+    </label>
+  );
+}
 
 export function numField(
   label: string,

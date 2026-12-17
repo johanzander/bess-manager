@@ -7,6 +7,7 @@ inversion.
 import logging
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from typing import Any, ClassVar
 from zoneinfo import ZoneInfo
 
@@ -17,6 +18,8 @@ from .free_import_overlay import apply_free_import_windows
 from .settings import (
     FREE_IMPORT_PRICE,
     GRID_TARIFF_SUMMER_MONTHS,
+    PRICE_ADJUSTMENT_WINDOW_OPERATORS,
+    PriceAdjustmentWindow,
 )
 
 logger = logging.getLogger(__name__)
@@ -461,6 +464,10 @@ class PriceManager:
         power_down_window_source: (
             Callable[[datetime, datetime], list[CalendarWindow]] | None
         ) = None,
+        export_vat_multiplier: float = 1.0,
+        export_additional_costs: float = 0.0,
+        export_time_windows: list[PriceAdjustmentWindow] | None = None,
+        import_time_windows: list[PriceAdjustmentWindow] | None = None,
     ) -> None:
         """Initialize the price manager.
 
@@ -488,6 +495,11 @@ class PriceManager:
                 are never applied to prices -- BatterySystemManager reads them
                 back through get_power_down_windows() to build the optimizer's
                 export-pulse and session-import-cap inputs.
+            export_vat_multiplier: VAT multiplier applied to calculated export
+                prices.
+            export_additional_costs: Post-VAT export fees per kWh.
+            export_time_windows: Local-time adjustments to calculated export prices.
+            import_time_windows: Local-time adjustments to calculated buy prices.
         """
         self.price_source = price_source
         self.markup_rate = markup_rate
@@ -499,6 +511,10 @@ class PriceManager:
         self.export_spot_multiplier = export_spot_multiplier
         self.grid_tariff_hourly = list(grid_tariff_hourly or [])
         self.grid_tariff_summer_hourly = list(grid_tariff_summer_hourly or [])
+        self.export_vat_multiplier = export_vat_multiplier
+        self.export_additional_costs = export_additional_costs
+        self.export_time_windows = list(export_time_windows or [])
+        self.import_time_windows = list(import_time_windows or [])
         self.free_import_price = free_import_price
         self._free_import_window_source = free_import_window_source
         self._power_down_window_source = power_down_window_source
@@ -535,18 +551,35 @@ class PriceManager:
         self._tomorrow_prices = None
         self._tomorrow_date = None
 
-    def _calculate_buy_price(self, base_price: float, grid_tariff: float) -> float:
+    def _calculate_buy_price(
+        self,
+        base_price: float,
+        grid_tariff: float,
+        target_date: date | None = None,
+        period_index: int | None = None,
+    ) -> float:
         """Calculate retail buy price from Nordpool base price.
 
         Args:
             base_price: Raw Nordpool price (VAT-exclusive)
             grid_tariff: Time-of-day grid fee for this period (VAT-inclusive)
+            target_date: Date of the pricing period when applying windows
+            period_index: Period within the date when applying windows
 
         Returns:
             Calculated retail price
         """
+        spot_factor, amount = self._window_adjustments(
+            self.import_time_windows,
+            "Import",
+            base_price,
+            target_date,
+            period_index,
+        )
         result = (
-            base_price * self.spot_multiplier + self.markup_rate
+            base_price * (self.spot_multiplier + spot_factor)
+            + self.markup_rate
+            + amount
         ) * self.vat_multiplier
         return result + self.additional_costs + grid_tariff
 
@@ -565,7 +598,60 @@ class PriceManager:
             return self.grid_tariff_summer_hourly[start.hour]
         return self.grid_tariff_hourly[start.hour]
 
-    def _calculate_sell_price(self, base_price: float) -> float:
+    @staticmethod
+    def _window_adjustments(
+        windows: list[PriceAdjustmentWindow],
+        direction: str,
+        base_price: float,
+        target_date: date | None,
+        period_index: int | None,
+    ) -> tuple[float, float]:
+        if not windows:
+            return 0.0, 0.0
+        if target_date is None or period_index is None:
+            raise SystemConfigurationError(
+                message=f"{direction} time-window calculations require an explicit date."
+            )
+
+        local_start = time_utils.period_start(target_date, period_index)
+        local_minute = local_start.hour * 60 + local_start.minute
+        spot_factor = 0.0
+        amount = 0.0
+
+        for window in windows:
+            if window.months and local_start.month not in window.months:
+                continue
+
+            start_minute = int(window.start[:2]) * 60 + int(window.start[3:])
+            end_minute = int(window.end[:2]) * 60 + int(window.end[3:])
+            if start_minute == end_minute:
+                matches_time = True
+            elif start_minute < end_minute:
+                matches_time = start_minute <= local_minute < end_minute
+            else:
+                matches_time = local_minute >= start_minute or local_minute < end_minute
+
+            if not matches_time:
+                continue
+
+            compare = PRICE_ADJUSTMENT_WINDOW_OPERATORS.get(window.op)
+            if compare is None:
+                raise SystemConfigurationError(
+                    message=f"{direction} time window has unknown operator {window.op!r}."
+                )
+
+            if compare(base_price, window.threshold):
+                spot_factor += window.spot_factor
+                amount += window.amount
+
+        return spot_factor, amount
+
+    def _calculate_sell_price(
+        self,
+        base_price: float,
+        target_date: date | None = None,
+        period_index: int | None = None,
+    ) -> float:
         """Calculate sell-back price from Nordpool base price.
 
         Args:
@@ -574,7 +660,17 @@ class PriceManager:
         Returns:
             Calculated sell-back price
         """
-        return base_price * self.export_spot_multiplier + self.tax_reduction
+        if self.price_source.prices_are_final:
+            return base_price * self.export_spot_multiplier + self.tax_reduction
+
+        spot_factor, amount = self._window_adjustments(
+            self.export_time_windows, "Export", base_price, target_date, period_index
+        )
+        return (
+            base_price * (self.export_spot_multiplier + spot_factor)
+            + self.tax_reduction
+            + amount
+        ) * self.export_vat_multiplier + self.export_additional_costs
 
     def get_price_data(self, target_date: date | None = None) -> list:
         """Get formatted price data for the specified date.
@@ -640,7 +736,9 @@ class PriceManager:
             # Normalise to VAT-exclusive spot with the configured multiplier
             # -- the same one _calculate_buy_price re-applies (#903).
             if self.price_source.prices_include_vat:
-                raw_prices = [price / self.vat_multiplier for price in raw_prices]
+                # Binary division can move a decimal tariff across an exact window threshold.
+                vat = Decimal(str(self.vat_multiplier))
+                raw_prices = [float(Decimal(str(price)) / vat) for price in raw_prices]
 
             # Format prices with timestamp and calculations
             price_data = []
@@ -653,13 +751,16 @@ class PriceManager:
                 if direct_sell_prices is not None:
                     sell_price = direct_sell_prices[index]
                 else:
-                    sell_price = self._calculate_sell_price(price)
+                    sell_price = self._calculate_sell_price(price, target_date, index)
 
                 buy_price = (
                     price
                     if self.price_source.prices_are_final
                     else self._calculate_buy_price(
-                        price, self._grid_tariff_for_period(target_date, index)
+                        price,
+                        self._grid_tariff_for_period(target_date, index),
+                        target_date,
+                        index,
                     )
                 )
 

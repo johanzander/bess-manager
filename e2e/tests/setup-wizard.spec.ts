@@ -146,6 +146,8 @@ test.describe('Setup Wizard', () => {
       await expect(fieldByLabel(page, 'Import tomorrow')).toBeVisible();
       await expect(fieldByLabel(page, 'Export today')).toBeVisible();
       await expect(fieldByLabel(page, 'Export tomorrow')).toBeVisible();
+      await expect(page.getByLabel('Export VAT', { exact: true })).toHaveCount(0);
+      await expect(page.getByTestId('export-price-adjustment-windows-editor')).toHaveCount(0);
       // Nordpool fields should NOT be visible
       await expect(fieldByLabel(page, 'Config Entry ID')).not.toBeVisible();
       await expect(fieldByLabel(page, 'Sensor')).not.toBeVisible();
@@ -199,6 +201,10 @@ test.describe('Setup Wizard', () => {
 
   test('completes full wizard flow end-to-end', async ({ page }) => {
     skipIfPricingStepBlocked()
+    const beforeResponse = await page.request.get('/api/settings');
+    expect(beforeResponse.status()).toBe(200);
+    const before = await beforeResponse.json();
+
     await page.goto('/setup');
 
     // Step 0 → 1: Scan
@@ -208,7 +214,32 @@ test.describe('Setup Wizard', () => {
     await page.getByRole('button', { name: /Next: Electricity Pricing/i }).click();
     await expectActiveStep(page, 2);
 
-    // Step 2 → 3: Pricing (accept auto-selected defaults)
+    // Discovery may prefill contract multipliers on first setup.
+    let buyMultiplier = before.electricityPrice.spotMultiplier;
+    let sellMultiplier = before.electricityPrice.exportSpotMultiplier;
+    if (expected.autoSelectedProvider === 'octopus') {
+      await expect(page.getByLabel('Export VAT', { exact: true })).toHaveCount(0);
+      await expect(page.getByTestId('export-price-adjustment-windows-editor')).toHaveCount(0);
+      await expect(fieldByLabel(page, 'Import today')).toBeVisible();
+    } else {
+      buyMultiplier = Number(await page.getByLabel('Buy spot multiplier').inputValue());
+      sellMultiplier = Number(await page.getByLabel('Sell spot multiplier').inputValue());
+      // Configure the same threshold window as Settings, then complete setup
+      // through the real wizard API rather than a mocked frontend response.
+      await page.getByTestId('export-price-adjustment-windows-editor').getByRole('button', { name: 'Add time window' }).click();
+      await page.getByLabel('From (window 1)').fill('06:00');
+      await page.getByLabel('Until (window 1)').fill('22:00');
+      await page.getByLabel('+ Spot factor (window 1)').fill('0.5');
+      await page.getByLabel('+ Amount (window 1)').fill('0');
+      await page.getByLabel('Only when spot is (window 1)').selectOption('gt');
+      await page.getByLabel('Spot price threshold (window 1)').fill('0');
+      const quarterSpotRow = page.getByRole('table', { name: /sell price preview/i })
+        .getByRole('row', { name: /^0\.25 / });
+      const expectedPrice = 0.25 * (sellMultiplier + 0.5) + before.electricityPrice.taxReduction;
+      await expect(quarterSpotRow.getByRole('cell').nth(3)).toHaveText(String(Number(expectedPrice.toFixed(4))));
+    }
+
+    // Step 2 → 3: Pricing
     await page.getByRole('button', { name: /Next: Battery/i }).click();
     await expectActiveStep(page, 3);
 
@@ -233,6 +264,34 @@ test.describe('Setup Wizard', () => {
     // Step 6: Done — saved to real backend
     await expect(page.getByText('Setup Complete!')).toBeVisible();
     await expect(page.getByRole('button', { name: /Go to Dashboard/i })).toBeVisible();
+
+    const savedResponse = await page.request.get('/api/settings');
+    expect(savedResponse.status()).toBe(200);
+    const saved = await savedResponse.json();
+    expect(saved.electricityPrice.exportTimeWindows).toEqual(
+      expected.autoSelectedProvider === 'octopus'
+        ? []
+        : [{
+          start: '06:00',
+          end: '22:00',
+          spotFactor: 0.5,
+          amount: 0,
+          op: 'gt',
+          threshold: 0,
+          months: [],
+        }],
+    );
+    expect(saved.electricityPrice).toMatchObject({
+      markupRate: before.electricityPrice.markupRate,
+      vatMultiplier: before.electricityPrice.vatMultiplier,
+      additionalCosts: before.electricityPrice.additionalCosts,
+      taxReduction: before.electricityPrice.taxReduction,
+      spotMultiplier: buyMultiplier,
+      exportSpotMultiplier: sellMultiplier,
+      exportVatMultiplier: 1,
+      exportAdditionalCosts: 0,
+    });
+    expect(saved.energyProvider.provider).toBe(expected.autoSelectedProvider);
   });
 
   test('can navigate back and forth without losing state', async ({ page }) => {

@@ -51,6 +51,11 @@ def _make_vpp_bsm(
             }
         },
     )
+    # Growatt VPP needs the inverter's rating (#976); the battery's own
+    # discharge limit is the base these tests were written against.
+    bsm.battery_settings.update(
+        inverter_rated_power_kw=bsm.battery_settings.max_discharge_power_kw
+    )
     return bsm, controller
 
 

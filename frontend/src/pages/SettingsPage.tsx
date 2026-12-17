@@ -9,7 +9,7 @@ import { HomeFormSection } from '../components/settings/HomeFormSection';
 import type { HomeForm } from '../components/settings/HomeFormSection';
 import { PricingFormSection } from '../components/settings/PricingFormSection';
 import type { PricingForm } from '../components/settings/PricingFormSection';
-import { BatteryFormSection } from '../components/settings/BatteryFormSection';
+import { BatteryFormSection, isGrowattVpp } from '../components/settings/BatteryFormSection';
 import type { BatteryForm } from '../components/settings/BatteryFormSection';
 import { SensorConfigSection } from '../components/settings/SensorConfigSection';
 import type { InverterForm } from '../components/settings/SensorConfigSection';
@@ -40,7 +40,7 @@ const EMPTY_BATTERY: BatteryForm = {
   cycleCostPerKwh: 0,
   efficiencyCharge: 97, efficiencyDischarge: 97,
   temperatureDeratingEnabled: false,
-  inverterMaxAcPowerKw: 0, inverterAcPowerMargin: 0.05,
+  inverterMaxAcPowerKw: 0, inverterAcPowerMargin: 0.05, inverterRatedPowerKw: 0,
   exportCurtailmentEnabled: false, exportCurtailmentPriceFloor: 0,
 };
 const EMPTY_HOME: HomeForm = {
@@ -203,6 +203,7 @@ const SettingsPage: React.FC = () => {
         temperatureDeratingEnabled: bat_s.temperatureDerating?.enabled ?? false,
         inverterMaxAcPowerKw: bat_s.inverterMaxAcPowerKw ?? 0,
         inverterAcPowerMargin: bat_s.inverterAcPowerMargin ?? 0.05,
+        inverterRatedPowerKw: bat_s.inverterRatedPowerKw ?? 0,
         exportCurtailmentEnabled: bat_s.exportCurtailmentEnabled ?? false,
         exportCurtailmentPriceFloor: bat_s.exportCurtailmentPriceFloor ?? 0,
       };
@@ -573,6 +574,7 @@ const SettingsPage: React.FC = () => {
           efficiencyDischarge: batteryForm.efficiencyDischarge,
           inverterMaxAcPowerKw: batteryForm.inverterMaxAcPowerKw,
           inverterAcPowerMargin: batteryForm.inverterAcPowerMargin,
+          inverterRatedPowerKw: batteryForm.inverterRatedPowerKw,
           exportCurtailmentEnabled: batteryForm.exportCurtailmentEnabled,
           exportCurtailmentPriceFloor: batteryForm.exportCurtailmentPriceFloor,
           temperatureDerating: {
@@ -795,6 +797,7 @@ const SettingsPage: React.FC = () => {
               onChange={setBatteryForm}
               currency={pricingForm.currency}
               weatherEntity={sensors.shared?.['weather_entity']}
+              vppControl={isGrowattVpp(inverterForm.inverterPlatform, inverterForm.controlMode)}
             />
           )}
 

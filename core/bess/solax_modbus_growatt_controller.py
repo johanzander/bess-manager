@@ -73,6 +73,7 @@ from typing import ClassVar
 
 from . import time_utils
 from .dp_schedule import DPSchedule
+from .exceptions import SystemConfigurationError
 from .growatt_min_controller import GrowattMinController
 from .ha_api_controller import SOLAX_GROWATT_MIN_TOU_SUFFIXES
 from .health_check import perform_health_check
@@ -185,6 +186,37 @@ class SolaxModbusGrowattController(GrowattMinController):
         an immediate forced vpp_power command. See #324.
         """
         return self._is_tou_control
+
+    def _vpp_percent_base_kw(self) -> float:
+        """What a `vpp_power` percentage is a percentage *of*: the inverter's
+        rated power, not the battery's limit (#976 -- measured on a 10 kW SPH
+        with a 6.4 kW battery: +/-5% moved ~500 W).
+
+        Raises rather than assuming one: every VPP command, and the plan's
+        lattice, is scaled by this, so a guessed value moves every partial
+        charge and discharge by the ratio of the guess to the truth.
+        """
+        rated_kw = self.battery_settings.inverter_rated_power_kw
+        if rated_kw <= 0:
+            raise SystemConfigurationError(
+                message="Growatt VPP control needs the inverter's rated power: "
+                "set 'Inverter Rated Power' in Settings -> Battery (#976)"
+            )
+        return rated_kw
+
+    def discharge_resolution_kw(self, max_discharge_power_kw: float) -> float:
+        """VPP mode: 1% of the inverter's rating (#976). TOU mode keeps the
+        base class's 1% of the battery's discharge limit."""
+        if self._is_tou_control:
+            return super().discharge_resolution_kw(max_discharge_power_kw)
+        return self._vpp_percent_base_kw() / 100
+
+    def charge_resolution_kw(self, max_charge_power_kw: float) -> float:
+        """VPP mode: 1% of the inverter's rating (#976). TOU mode keeps the
+        base class's 1% of the battery's charge limit."""
+        if self._is_tou_control:
+            return super().charge_resolution_kw(max_charge_power_kw)
+        return self._vpp_percent_base_kw() / 100
 
     # ── Abstract property ────────────────────────────────────────────────────
 
@@ -1038,6 +1070,30 @@ class SolaxModbusGrowattController(GrowattMinController):
                     "rawValue": None,
                     "displayValue": entity_id or "Not configured",
                     "error": error,
+                }
+            )
+
+        if self.control_mode == "vpp":
+            # Every VPP command is a percentage of this (#976); without it
+            # _vpp_percent_base_kw() refuses to plan or write, and this row is
+            # where the user is told why.
+            rated_kw = self.battery_settings.inverter_rated_power_kw
+            configured = rated_kw > 0
+            health_check["checks"].append(
+                {
+                    "name": "VPP power base: inverter rated power",
+                    "key": "inverter_rated_power_kw",
+                    "method_name": None,
+                    "entity_id": None,
+                    "status": "OK" if configured else "ERROR",
+                    "rawValue": rated_kw,
+                    "displayValue": f"{rated_kw:g} kW" if configured else "Not set",
+                    "error": (
+                        None
+                        if configured
+                        else "Set 'Inverter Rated Power' in Settings -> Battery: "
+                        "VPP power is a percentage of the inverter's rating"
+                    ),
                 }
             )
 

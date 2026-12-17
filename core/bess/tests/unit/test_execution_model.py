@@ -42,6 +42,7 @@ def _settings() -> BatterySettings:
         total_capacity=50.0,
         max_charge_power_kw=5.0,
         max_discharge_power_kw=5.0,
+        inverter_rated_power_kw=5.0,  # #976: VPP's percent base
         min_soc=10.0,
         max_soc=95.0,
         cycle_cost_per_kwh=0.05,

@@ -261,6 +261,17 @@ Verified against `wills106/homeassistant-solax-modbus`'s
 | `growatt_vpp_time` | number | 30408 | Fallback timer, minutes — reset every active period; reverts inverter to `load_first` on its own if BESS stops writing |
 | `growatt_vpp_power` | number | 30409 | Power target, -100..100% (negative=discharge/export, positive=charge) |
 
+**Percent base (issue [#976](https://github.com/johanzander/bess-manager/issues/976)):**
+30409 is a percentage of the **inverter's rated power**, not of the battery's
+charge/discharge limit — field tests on an SPH 10000TL3 with a 6.4 kW battery
+measured ±5% ≈ 500 W and 55% ≈ 5.5 kW. solax_modbus does not expose the rating
+registers (30016/30026), so it is the `inverter_rated_power_kw` battery setting
+("Inverter Rated Power" in Settings → Battery, shown only for Growatt VPP). The
+controller declares 1% of it as its rate step, so the optimizer plans on the
+same grid the hardware executes; the inverter still clamps to the battery's own
+limit. VPP control refuses to plan or write, and the health check reports an
+ERROR, until it is set.
+
 **Intent → VPP mapping** (originally mirrored `SolaxController`; `LOAD_SUPPORT`
 has since diverged — see "LOAD_SUPPORT semantics" below — plus a
 `block_passive_charging` distinction at rate=0 — see "SOLAR_EXPORT

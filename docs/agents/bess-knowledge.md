@@ -46,7 +46,11 @@ horizon.
 
 **Actions**: Charge, discharge, or idle at various power levels — filtered
 by physical constraints (available energy, remaining capacity, power limits).
-Discharge candidates enumerate the inverter's integer-percent rate grid,
+Discharge candidates (and fuse-throttled grid-charge rates) enumerate the
+inverter's integer-percent rate grid — 1% of whatever the controller declares
+as its percent base (`discharge_resolution_kw`/`charge_resolution_kw`): the
+battery's max power on TOU platforms, the inverter's rated power on Growatt
+VPP, where 30409 is a percentage of the rating (#976) —
 plus one deliberate off-lattice candidate (#466 follow-up, generalized by
 Phase 4b for #352): discharging exactly the forecast net-load residual,
 wherever the lattice cannot represent covering it. Load-first hardware

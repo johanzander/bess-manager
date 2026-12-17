@@ -470,6 +470,8 @@ def solve_hindsight(
     )
     elapsed = perf_counter() - started
     import_caps = period_import_caps_kwh(model.home, None, len(periods), 0.25)
+    # The lattice the plan floored import-capped charges onto (#976).
+    charge_step_kw = model.capabilities.charge_rate_step_kw(objective_battery)
 
     def import_violation(rows: list[PeriodData]) -> float:
         if import_caps is None:
@@ -487,10 +489,14 @@ def solve_hindsight(
     simulator_capabilities = replace(
         DEFAULT_CAPABILITIES,
         discharge_resolution_kw=model.capabilities.discharge_resolution_kw,
+        charge_resolution_kw=model.capabilities.charge_resolution_kw,
     )
-    if model.capabilities != simulator_capabilities or (
-        model.capabilities.discharge_rate_step_kw(battery)
+    if (
+        model.capabilities != simulator_capabilities
+        or model.capabilities.discharge_rate_step_kw(battery)
         != DEFAULT_CAPABILITIES.discharge_rate_step_kw(battery)
+        or model.capabilities.charge_rate_step_kw(battery)
+        != DEFAULT_CAPABILITIES.charge_rate_step_kw(battery)
     ):
         physical = simulate_physical_plan(
             plan.period_data,
@@ -503,6 +509,7 @@ def solve_hindsight(
             0.25,
             currency,
             import_caps,
+            charge_step_kw=charge_step_kw,
         )
         return physical.period_data, SolverReport(
             solve_seconds=elapsed,
@@ -538,6 +545,7 @@ def solve_hindsight(
         0.25,
         currency=currency,
         import_cap_kwh=import_caps,
+        charge_step_kw=charge_step_kw,
     )
     return replay.period_data, SolverReport(
         solve_seconds=elapsed,

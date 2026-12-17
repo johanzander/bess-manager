@@ -68,6 +68,7 @@ def _settings():
         max_soc=100.0,
         max_charge_power_kw=6.0,
         max_discharge_power_kw=6.0,
+        inverter_rated_power_kw=6.0,  # #976: VPP's percent base
     )
 
 

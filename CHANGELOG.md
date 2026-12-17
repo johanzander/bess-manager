@@ -4,6 +4,12 @@ All notable changes to BESS Battery Manager will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Growatt VPP: charge and discharge power now match the plan** — VPP power is a percentage of the inverter's rating, so set the new "Inverter Rated Power" in Settings → Battery; VPP control waits until it is set. ([#976](https://github.com/johanzander/bess-manager/issues/976))
+
 ## [11.3.0] - 2026-12-14
 
 ### Added

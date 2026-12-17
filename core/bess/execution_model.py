@@ -258,11 +258,12 @@ def lattice_grid_charge(solar_to_battery, grid_to_battery, charge_step_kwh):
     Accepts scalars or arrays; returns the matching shape. Where no grid
     top-up is planned the value passes through untouched.
 
-    The step is `max_charge_power_kw / 100`, matching what the controller
-    scales against. A declared per-platform charge resolution (the charge-side twin
-    of `discharge_resolution_kw`) does not exist yet -- that belongs with the
-    full P3 charge work, which also has to stop `_period_flows` deriving
-    throughput from nominal power.
+    The step is `PlatformCapabilities.charge_rate_step_kw` -- the platform's
+    declared charge resolution, which is what the controller scales the
+    written rate against (`InverterController.charge_resolution_kw`). Usually
+    1% of `max_charge_power_kw`; on Growatt VPP 1% of the inverter's rating
+    (#976), where a lattice taken from the battery's limit would let the
+    ceiled command overshoot the import cap this function exists to respect.
     """
     total = solar_to_battery + grid_to_battery
     floored = np.floor(total / charge_step_kwh + LATTICE_EPS) * charge_step_kwh
@@ -294,6 +295,12 @@ class PlatformCapabilities:
         This is the value `InverterController.discharge_resolution_kw()`
         returns; None is kept distinct from a computed value so the DP's
         default and a platform's explicit declaration stay distinguishable.
+      `charge_resolution_kw` -- the charge-side twin: the kW one percent of a
+        written charge rate stands for, or None for 1% of
+        `max_charge_power_kw`. From `InverterController.charge_resolution_kw()`.
+        It is the lattice an import-capped grid charge is floored onto
+        (`lattice_grid_charge`), so it must be the one the command is ceiled
+        on -- on Growatt VPP both are 1% of the inverter's rating (#976).
       `discharge_rate_semantics` -- one of the three constants above. This is
         about the *rate register*: what a number written into it does.
       `load_support_delivery` -- a different question, with a different
@@ -324,6 +331,7 @@ class PlatformCapabilities:
     """
 
     discharge_resolution_kw: float | None = None
+    charge_resolution_kw: float | None = None
     discharge_rate_semantics: str = DISCHARGE_RATE_CEILING
     load_support_delivery: str = LOAD_SUPPORT_CEILING
     control_model: str = "tou_register"
@@ -398,6 +406,14 @@ class PlatformCapabilities:
             return self.discharge_resolution_kw
         return battery_settings.max_discharge_power_kw / 100
 
+    def charge_rate_step_kw(self, battery_settings: BatterySettings) -> float:
+        """Charge percent-grid step (kW): the lattice an import-capped grid
+        charge is floored onto (`lattice_grid_charge`). The platform's
+        declaration when it made one, else 1% of `max_charge_power_kw`."""
+        if self.charge_resolution_kw is not None:
+            return self.charge_resolution_kw
+        return battery_settings.max_charge_power_kw / 100
+
     def min_discharge_gear_index(self, battery_settings: BatterySettings) -> int:
         """Lattice index (percent, on the default lattice) of the smallest
         discharge this platform can be commanded to make *and* have the rest
@@ -465,6 +481,9 @@ class PlatformCapabilities:
         return cls(
             discharge_resolution_kw=controller.discharge_resolution_kw(
                 battery_settings.max_discharge_power_kw
+            ),
+            charge_resolution_kw=controller.charge_resolution_kw(
+                battery_settings.max_charge_power_kw
             ),
             discharge_rate_semantics=semantics,
             load_support_delivery=controller.load_support_delivery,

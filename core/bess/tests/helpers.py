@@ -18,6 +18,7 @@ from core.bess.dp_battery_algorithm import (
     optimize_battery_schedule,
     period_import_caps_kwh,
 )
+from core.bess.execution_model import DEFAULT_CAPABILITIES
 from core.bess.models import (
     DecisionData,
     EconomicData,
@@ -268,6 +269,7 @@ def run_scenario_realized(scenario: dict) -> tuple:
                 "session_import_cap_kwh_per_period"
             ),
         ),
+        charge_step_kw=DEFAULT_CAPABILITIES.charge_rate_step_kw(settings),
     )
     return result, sim.realized_cost
 
@@ -488,6 +490,7 @@ def flows_for(
         battery_settings=battery_settings,
         dt=dt,
         import_cap_kwh=import_cap_kwh,
+        charge_step_kw=DEFAULT_CAPABILITIES.charge_rate_step_kw(battery_settings),
     )
 
 

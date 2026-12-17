@@ -13,8 +13,18 @@ export interface BatteryForm {
   temperatureDeratingEnabled: boolean;
   inverterMaxAcPowerKw: number;
   inverterAcPowerMargin: number;
+  inverterRatedPowerKw: number;
   exportCurtailmentEnabled: boolean;
   exportCurtailmentPriceFloor: number;
+}
+
+/**
+ * Growatt via solax_modbus in VPP control (#976): GEN3 (`_sph`) has no TOU
+ * path and always runs VPP; GEN4 (`_min`) runs it when selected.
+ */
+export function isGrowattVpp(platform: string | undefined, controlMode: string | undefined): boolean {
+  if (platform === 'solax_modbus_growatt_sph') return true;
+  return platform === 'solax_modbus_growatt_min' && controlMode === 'vpp';
 }
 
 interface Props {
@@ -24,10 +34,13 @@ interface Props {
   weatherEntity?: string;
   /** Hide the advanced settings section (efficiency, derating). Used by the wizard. */
   hideAdvanced?: boolean;
+  /** Growatt VPP control is active: show the inverter rated power it requires (#976). */
+  vppControl?: boolean;
 }
 
 export function BatteryFormSection({
   form, onChange, currency = '', weatherEntity = '', hideAdvanced = false,
+  vppControl = false,
 }: Props) {
   const [effOpen, setEffOpen] = useState(false);
 
@@ -54,7 +67,16 @@ export function BatteryFormSection({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           {numField('Max Charge / Discharge Power', form.maxChargeDischargePowerKw,
             v => onChange({ ...form, maxChargeDischargePowerKw: v }), { unit: 'kW', min: 0, step: 0.1 })}
+          {vppControl && numField('Inverter Rated Power', form.inverterRatedPowerKw,
+            v => onChange({ ...form, inverterRatedPowerKw: v }), { unit: 'kW', min: 0, step: 0.1 })}
         </div>
+        {vppControl && (
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
+            Required for VPP control. Growatt applies VPP power as a percentage of the
+            inverter's rated power (e.g. 10 kW on an SPH 10000), not of the battery's own
+            limit. Use the nameplate rating; VPP control stays off until it is set.
+          </p>
+        )}
       </SectionCard>
 
       {/* Advanced settings collapsible — hidden in wizard mode since these

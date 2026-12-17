@@ -178,6 +178,13 @@ class InverterController(ABC):
         #282). Override on a platform whose hardware resolution differs."""
         return max_discharge_power_kw / 100
 
+    def charge_resolution_kw(self, max_charge_power_kw: float) -> float:
+        """Charge-side twin of `discharge_resolution_kw`: the kW one percent
+        of a written charge rate stands for. Default: 1% of the battery's
+        charge limit. Override where the hardware scales the percentage
+        against something else (Growatt VPP: the inverter's rating, #976)."""
+        return max_charge_power_kw / 100
+
     def __init__(self, battery_settings: BatterySettings) -> None:
         """Initialize shared inverter controller state."""
         if battery_settings is None:
@@ -549,7 +556,7 @@ class InverterController(ABC):
             # already on the lattice, rounding up is a no-op there.
             return command_index(
                 battery_action_kw,
-                self.max_charge_power_kw / 100,
+                self.charge_resolution_kw(self.max_charge_power_kw),
                 rate_is_ceiling=True,
             )
         return control["charge_rate"]

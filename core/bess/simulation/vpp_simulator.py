@@ -34,6 +34,7 @@ from core.bess.dp_battery_algorithm import (
     _period_flows,
     _state_transition,
 )
+from core.bess.execution_model import LATTICE_EPS
 from core.bess.settings import BatterySettings
 from core.bess.solax_modbus_growatt_controller import SolaxModbusGrowattController
 from core.bess.strategic_intent import idle_hold_releasable
@@ -217,6 +218,24 @@ def _tracking_budgets(
     ]
 
 
+def _commanded_kw(command: VppCommand, settings: BatterySettings) -> float:
+    """The power a `vpp_power` percentage asks for, in kW (+ charge).
+
+    Growatt applies the percentage to the **inverter's** rated power, not the
+    battery's charge/discharge limit (#976) -- the hardware fact this model
+    exists to hold. With no rating configured there is no answer, so this
+    raises rather than assuming one: the corpus must state the rating it
+    simulates, exactly as production must (see `vpp_capture.simulate_plan`).
+    """
+    if settings.inverter_rated_power_kw <= 0:
+        raise ValueError(
+            "inverter_rated_power_kw is not configured: a Growatt VPP command "
+            "is a percentage of the inverter's rating and cannot be simulated "
+            "without it (#976)"
+        )
+    return settings.inverter_rated_power_kw * command.power_pct / 100.0
+
+
 def vpp_command_to_power(
     command: VppCommand,
     solar: float,
@@ -312,9 +331,16 @@ def vpp_command_to_power(
             return None
         return -delivered / dt
 
-    if command.power_pct >= 100:
-        # battery_first at full rate: deliberate grid charging. Returning any
-        # power above POWER_TOLERANCE_KW is enough -- see the note below.
+    if (
+        command.power_pct > 0
+        and _commanded_kw(command, settings) + LATTICE_EPS
+        >= settings.max_charge_power_kw
+    ):
+        # battery_first at full rate: deliberate grid charging. The inverter
+        # applies the percentage to its own rating (#976), so "full" is any
+        # command at or above the battery's charge limit -- 64% on a 10 kW
+        # inverter with a 6.4 kW battery, not only 100%. Returning any power
+        # above POWER_TOLERANCE_KW is enough -- see the note below.
         return settings.max_charge_power_kw
 
     if command.power_pct > 0:
@@ -338,13 +364,14 @@ def vpp_command_to_power(
         # what `inverter_simulator.mode_to_power` already does for IDLE.
         #
         # The intermediate rates this cannot express are not reachable:
-        # `_intent_to_vpp` only ever writes +1 (hold) or +100 (charge) on the
-        # positive side. The raise below keeps that an enforced property.
+        # `_intent_to_vpp` only ever writes +1 (hold) or a full-rate charge on
+        # the positive side. The raise below keeps that an enforced property.
         if command.power_pct != 1:
             raise ValueError(
                 f"unmodellable VPP charge rate {command.power_pct}%: the "
                 "physics core's STORE branch is binary, so only a full-rate "
-                "charge (>=100) or a hold (1) can be simulated faithfully"
+                "charge (at or above the battery's charge limit) or a hold "
+                "(1) can be simulated faithfully"
             )
         return 0.0
 
@@ -352,7 +379,12 @@ def vpp_command_to_power(
         # Forced discharge/export at the commanded rate, regardless of load
         # (#324) -- this is the behaviour that makes the gate's TOU ceiling
         # semantics wrong here.
-        rate_kw = settings.max_discharge_power_kw * abs(command.power_pct) / 100.0
+        #
+        # The percentage is of the inverter's rating, not the battery's limit
+        # (#976); the battery's own limit then clamps what it can deliver.
+        rate_kw = min(
+            -_commanded_kw(command, settings), settings.max_discharge_power_kw
+        )
         delivered = min(
             rate_kw * dt, available * settings.efficiency_discharge, ac_headroom_kwh
         )

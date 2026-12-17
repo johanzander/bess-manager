@@ -252,6 +252,7 @@ class TestGetSettings:
         ]
         assert stored_pricing == original_pricing
 
+
 # ===========================================================================
 # PATCH /api/settings — routing and conversion
 # ===========================================================================

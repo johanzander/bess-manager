@@ -49,8 +49,8 @@ by physical constraints (available energy, remaining capacity, power limits).
 Discharge candidates (and fuse-throttled grid-charge rates) enumerate the
 inverter's integer-percent rate grid — 1% of whatever the controller declares
 as its percent base (`discharge_resolution_kw`/`charge_resolution_kw`): the
-battery's max power on TOU platforms, the configured `vpp_full_scale_power_kw` on
-Growatt VPP (#976) —
+battery's max power, except on Growatt GEN3 VPP, where it is the inverter's
+rating (#976) —
 plus one deliberate off-lattice candidate (#466 follow-up, generalized by
 Phase 4b for #352): discharging exactly the forecast net-load residual,
 wherever the lattice cannot represent covering it. Load-first hardware

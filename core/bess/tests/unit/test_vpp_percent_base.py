@@ -1,31 +1,39 @@
-"""Growatt VPP percentages are of the inverter's full scale, not the battery's limit (#976).
+"""What a Growatt VPP percentage is a percentage of, per generation (#976).
 
-Field data on a GEN3 SPH 10000 (10 kW inverter, 6.4 kW battery): VPP -5%
-discharged ~510 W and +5% charged ~490 W -- both 5% of 10 kW, neither 5% of
-6.4 kW. The nameplate is no guide either: a 17 kW GEN4 MID with a 10 kW battery
-charged at 10 kW x percent, so the full scale is its own setting. BESS scaled every VPP percentage against the battery's configured
-power, so on any install where the two differ a partial command lands at the
-wrong power: a planned 3.2 kW export is written as -50% and delivers 5 kW, and
-a fuse-throttled grid charge overshoots the headroom it was sized to.
+GEN3: a SPH 10000 (10 kW inverter, 6.4 kW battery) moved ~500 W at +/-5%, so
+the base is the inverter's rating. BESS scaled against the battery's limit, so
+a planned 3.2 kW export went out as -50% and delivered 5 kW, and a
+fuse-throttled grid charge overshot the headroom it was sized to.
 
-The execution model (`vpp_simulator`) holds the hardware fact -- percent of
-`vpp_full_scale_power_kw`, clamped by the battery's own limit -- so the
-export test asserts the outcome: a DP-optimized plan executed through the
-production command path must cost what it planned (R == P) and follow the
-planned SoE trajectory.
+GEN4: a 17 kW MID with a 10 kW battery charged at 10 kW x percent, so the base
+is the battery's limit and the inverter's rating must not enter into it.
+
+The simulated inverter's base is stated separately from the controller's, so
+the export test asserts the outcome: a DP-optimized plan executed through the production
+command path must cost what it planned (R == P) and follow the planned SoE.
 """
 
 import pytest
 
 from core.bess.dp_battery_algorithm import optimize_battery_schedule
+from core.bess.exceptions import SystemConfigurationError
 from core.bess.execution_model import PlatformCapabilities
 from core.bess.settings import BatterySettings, HomeSettings
 from core.bess.simulation.vpp_simulator import simulate_vpp
-from core.bess.solax_modbus_growatt_controller import SolaxModbusGrowattController
+from core.bess.solax_modbus_growatt_controller import (
+    SolaxModbusGrowattController,
+    SolaxModbusGrowattSphController,
+)
+from core.bess.tests.conftest import MockHomeAssistantController
 from core.bess.tests.helpers import make_battery_settings
 
 DT = 0.25
-FULL_SCALE_KW = 10.0  # SPH 10000TL3 -- what vpp_power scales against
+RATED_KW = 10.0  # SPH 10000TL3 -- what vpp_power scales against
+# What the inverter does with a percentage, stated here and not read from the
+# controller under test, which would only compare a wrong base with itself.
+GEN3_HARDWARE = PlatformCapabilities(
+    discharge_resolution_kw=RATED_KW / 100, charge_resolution_kw=RATED_KW / 100
+)
 BATTERY_KW = 6.4  # ARK 12.5 kWh -- the battery's own limit
 
 
@@ -35,14 +43,14 @@ def _settings() -> BatterySettings:
         min_soc=10.0,
         max_charge_power_kw=BATTERY_KW,
         max_discharge_power_kw=BATTERY_KW,
-        vpp_full_scale_power_kw=FULL_SCALE_KW,
+        inverter_rated_power_kw=RATED_KW,
     )
     return settings
 
 
 def _vpp_capabilities(settings: BatterySettings) -> PlatformCapabilities:
     return PlatformCapabilities.from_controller(
-        SolaxModbusGrowattController(settings, control_mode="vpp"), settings
+        SolaxModbusGrowattSphController(settings), settings
     )
 
 
@@ -102,6 +110,8 @@ def test_partial_export_executes_as_planned() -> None:
         intra_period_discharge_allowed=[
             p.decision.intra_period_discharge_allowed for p in result.period_data
         ],
+        controller=SolaxModbusGrowattSphController(settings),
+        hardware=GEN3_HARDWARE,
     )
 
     planned_soe = [p.energy.battery_soe_end for p in result.period_data]
@@ -152,7 +162,7 @@ def test_fuse_limited_grid_charge_commands_the_planned_power() -> None:
         home_settings=home_settings,
     )
 
-    controller = SolaxModbusGrowattController(settings, control_mode="vpp")
+    controller = SolaxModbusGrowattSphController(settings)
     controller.strategic_intents = [
         p.decision.strategic_intent for p in result.period_data
     ]
@@ -170,9 +180,61 @@ def test_fuse_limited_grid_charge_commands_the_planned_power() -> None:
             controller.INTENT_TO_CONTROL["GRID_CHARGING"],
             planned_kw,
         )
-        commanded_kw = charge_rate * FULL_SCALE_KW / 100
+        commanded_kw = charge_rate * RATED_KW / 100
         assert commanded_kw == pytest.approx(planned_kw, abs=1e-6), (
             f"period {period}: planned {planned_kw:.3f} kW, "
             f"commanded {charge_rate}% = {commanded_kw:.3f} kW"
         )
     assert throttled, "no fuse-throttled grid charge planned"
+
+
+def test_gen4_scales_by_the_battery_limit_and_ignores_the_rating() -> None:
+    """GEN4 must neither need nor use the rating: a 17 kW MID with a 10 kW
+    battery charges at 100 W per percent, not 170 W."""
+    settings = make_battery_settings(
+        total_capacity=20.0,
+        min_soc=10.0,
+        max_charge_power_kw=10.0,
+        max_discharge_power_kw=10.0,
+        inverter_rated_power_kw=17.0,
+    )
+    capabilities = PlatformCapabilities.from_controller(
+        SolaxModbusGrowattController(settings, control_mode="vpp"), settings
+    )
+    assert capabilities.charge_rate_step_kw(settings) == pytest.approx(0.1)
+    assert capabilities.discharge_rate_step_kw(settings) == pytest.approx(0.1)
+
+    settings.inverter_rated_power_kw = 0.0
+    unset = PlatformCapabilities.from_controller(
+        SolaxModbusGrowattController(settings, control_mode="vpp"), settings
+    )
+    assert unset == capabilities
+
+
+def test_gen3_refuses_to_run_without_the_rating() -> None:
+    settings = _settings()
+    settings.inverter_rated_power_kw = 0.0
+    with pytest.raises(SystemConfigurationError, match="Inverter Rated Power"):
+        _vpp_capabilities(settings)
+
+
+@pytest.mark.parametrize(
+    ("rated_kw", "status", "shown"),
+    [
+        (10.0, "OK", "10 kW"),
+        (0.0, "ERROR", "Not set"),
+        (10000.0, "ERROR", "10000 kW"),  # watts typed into the kW field
+        (5.0, "WARNING", "5 kW"),  # battery limit above the rating
+    ],
+)
+def test_gen3_health_reports_the_rating(
+    rated_kw: float, status: str, shown: str
+) -> None:
+    settings = _settings()
+    settings.inverter_rated_power_kw = rated_kw
+    ha = MockHomeAssistantController()
+    [health] = SolaxModbusGrowattSphController(settings).check_health(ha)
+    [row] = [c for c in health["checks"] if c["key"] == "inverter_rated_power_kw"]
+    assert (row["status"], row["displayValue"]) == (status, shown)
+    if status == "ERROR":
+        assert health["status"] == "ERROR"

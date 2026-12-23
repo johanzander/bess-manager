@@ -346,7 +346,7 @@ _BATTERY_OPTIONAL_FIELDS = frozenset(
         "efficiency_discharge",
         "inverter_max_ac_power_kw",
         "inverter_ac_power_margin",
-        "vpp_full_scale_power_kw",
+        "inverter_rated_power_kw",
         "export_curtailment_enabled",
         "export_curtailment_price_floor",
         "vpp_load_tracking_enabled",

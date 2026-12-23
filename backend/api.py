@@ -2380,7 +2380,7 @@ def get_performance(
     try:
         analysis = system.analyze_performance(anchor, cast(PeriodKind, period))
     except SystemConfigurationError as e:
-        # A required setting is unset (e.g. Growatt VPP's full scale, #976)
+        # A required setting is unset (e.g. Growatt GEN3's inverter rating, #976)
         raise HTTPException(status_code=503, detail=str(e)) from e
     bucket = build_buckets(
         period,
@@ -3448,7 +3448,7 @@ async def setup_complete(payload: APISetupCompletePayload):
             "minSoc": "min_soc",
             "maxSoc": "max_soc",
             "cycleCost": "cycle_cost_per_kwh",
-            "vppFullScalePowerKw": "vpp_full_scale_power_kw",
+            "inverterRatedPowerKw": "inverter_rated_power_kw",
         }
         if any(getattr(payload, f) is not None for f in _BATTERY_MAP) or (
             payload.maxChargeDischargePower is not None
@@ -3599,7 +3599,7 @@ async def setup_complete(payload: APISetupCompletePayload):
                     "max_charge_power_kw": payload.maxChargeDischargePower,
                     "max_discharge_power_kw": payload.maxChargeDischargePower,
                     "cycle_cost_per_kwh": payload.cycleCost,
-                    "vpp_full_scale_power_kw": payload.vppFullScalePowerKw,
+                    "inverter_rated_power_kw": payload.inverterRatedPowerKw,
                 }
             )
         if "home" in sections:

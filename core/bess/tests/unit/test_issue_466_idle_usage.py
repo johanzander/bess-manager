@@ -127,7 +127,6 @@ class TestExecutionHalf:
             max_soc=100.0,
             max_charge_power_kw=5.0,
             max_discharge_power_kw=5.0,
-            vpp_full_scale_power_kw=5.0,
         )
         periods = 48  # 12 h at 15 min
         start_soe = 8.0
@@ -175,7 +174,6 @@ class TestExecutionHalf:
             max_soc=100.0,
             max_charge_power_kw=5.0,
             max_discharge_power_kw=5.0,
-            vpp_full_scale_power_kw=5.0,
         )
         periods = 48
         start_soe = 8.0

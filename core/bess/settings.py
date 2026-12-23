@@ -55,9 +55,9 @@ BATTERY_EFFICIENCY_CHARGE = 0.97  # Mix of solar (98%) and grid (95%) charging
 BATTERY_EFFICIENCY_DISCHARGE = 0.95  # DC-AC conversion losses
 INVERTER_MAX_AC_POWER_KW = 0.0  # total inverter AC output cap; 0 = unconstrained
 INVERTER_AC_POWER_MARGIN = 0.05  # model-side haircut on the AC cap (0-1)
-# Battery power (kW) a Growatt inverter targets at vpp_power = 100% (#976).
-# 0 = not configured, which Growatt VPP refuses to run on.
-VPP_FULL_SCALE_POWER_KW = 0.0
+# Inverter rated power (kW): Growatt GEN3's VPP percent base (#976).
+# 0 = not configured, which GEN3 refuses to run on.
+INVERTER_RATED_POWER_KW = 0.0
 
 # Default LFP temperature derating curve: (temp_celsius, charge_rate_percent)
 # Based on LFP battery characteristics (Battery University, manufacturer data)
@@ -170,11 +170,10 @@ class BatterySettings:
     efficiency_discharge: float = BATTERY_EFFICIENCY_DISCHARGE
     inverter_max_ac_power_kw: float = INVERTER_MAX_AC_POWER_KW
     inverter_ac_power_margin: float = INVERTER_AC_POWER_MARGIN
-    # The battery power Growatt VPP targets at vpp_power = 100% (#976). A
-    # measured fact of the install: not necessarily the inverter's nameplate
-    # nor the battery's own charge/discharge limit, so it can't be derived
-    # from either, and VPP control refuses to run without it. 0 = not configured.
-    vpp_full_scale_power_kw: float = VPP_FULL_SCALE_POWER_KW
+    # The inverter's rated power (#976). Growatt GEN3 (SPH) applies a VPP
+    # percentage to this, not to the battery's limit as GEN4 does, so GEN3
+    # refuses to run without it. Unused elsewhere. 0 = not configured.
+    inverter_rated_power_kw: float = INVERTER_RATED_POWER_KW
     # PV export-limit curtailment (issue #269) — opt-in, requires a grid
     # CT/smart meter and a platform with supports_export_limit_control.
     export_curtailment_enabled: bool = False
@@ -199,10 +198,10 @@ class BatterySettings:
                 f"inverter_max_ac_power_kw must be >= 0 (0 disables the AC cap), "
                 f"got {self.inverter_max_ac_power_kw}"
             )
-        if self.vpp_full_scale_power_kw < 0:
+        if self.inverter_rated_power_kw < 0:
             raise ValueError(
-                f"vpp_full_scale_power_kw must be >= 0 (0 = not configured), "
-                f"got {self.vpp_full_scale_power_kw}"
+                f"inverter_rated_power_kw must be >= 0 (0 = not configured), "
+                f"got {self.inverter_rated_power_kw}"
             )
         if not 0 <= self.inverter_ac_power_margin < 1:
             raise ValueError(

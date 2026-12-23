@@ -36,7 +36,6 @@ def _settings():
         max_soc=100.0,
         max_charge_power_kw=6.0,
         max_discharge_power_kw=6.0,
-        vpp_full_scale_power_kw=6.0,  # #976: VPP's percent base
     )
 
 

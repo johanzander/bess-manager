@@ -10,7 +10,6 @@
       "max_soc": 100,
       "max_charge_power_kw": 10,
       "max_discharge_power_kw": 10,
-      "vpp_full_scale_power_kw": 10,
       "cycle_cost_per_kwh": 0.4,
       "charging_power_rate": 40,
       "efficiency_charge": 0.97,

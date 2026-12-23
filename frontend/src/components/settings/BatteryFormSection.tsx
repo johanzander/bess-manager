@@ -13,18 +13,17 @@ export interface BatteryForm {
   temperatureDeratingEnabled: boolean;
   inverterMaxAcPowerKw: number;
   inverterAcPowerMargin: number;
-  vppFullScalePowerKw: number;
+  inverterRatedPowerKw: number;
   exportCurtailmentEnabled: boolean;
   exportCurtailmentPriceFloor: number;
 }
 
 /**
- * Growatt via solax_modbus in VPP control (#976): GEN3 (`_sph`) has no TOU
- * path and always runs VPP; GEN4 (`_min`) runs it when selected.
+ * Growatt GEN3 (SPH) via solax_modbus applies VPP power as a percentage of the
+ * inverter's rating, so BESS needs it (#976). GEN4 uses the battery's limit.
  */
-export function isGrowattVpp(platform: string | undefined, controlMode: string | undefined): boolean {
-  if (platform === 'solax_modbus_growatt_sph') return true;
-  return platform === 'solax_modbus_growatt_min' && controlMode === 'vpp';
+export function needsInverterRating(platform: string | undefined): boolean {
+  return platform === 'solax_modbus_growatt_sph';
 }
 
 interface Props {
@@ -34,13 +33,13 @@ interface Props {
   weatherEntity?: string;
   /** Hide the advanced settings section (efficiency, derating). Used by the wizard. */
   hideAdvanced?: boolean;
-  /** Growatt VPP control is active: show the full-scale power it requires (#976). */
-  vppControl?: boolean;
+  /** Show the inverter rating, which this platform requires (#976). */
+  showInverterRating?: boolean;
 }
 
 export function BatteryFormSection({
   form, onChange, currency = '', weatherEntity = '', hideAdvanced = false,
-  vppControl = false,
+  showInverterRating = false,
 }: Props) {
   const [effOpen, setEffOpen] = useState(false);
 
@@ -67,16 +66,14 @@ export function BatteryFormSection({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           {numField('Max Charge / Discharge Power', form.maxChargeDischargePowerKw,
             v => onChange({ ...form, maxChargeDischargePowerKw: v }), { unit: 'kW', min: 0, step: 0.1 })}
-          {vppControl && numField('VPP Power at 100%', form.vppFullScalePowerKw,
-            v => onChange({ ...form, vppFullScalePowerKw: v }), { unit: 'kW', min: 0, step: 0.1 })}
+          {showInverterRating && numField('Inverter Rated Power', form.inverterRatedPowerKw,
+            v => onChange({ ...form, inverterRatedPowerKw: v }), { unit: 'kW', min: 0, step: 0.1 })}
         </div>
-        {vppControl && (
+        {showInverterRating && (
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
-            Required for VPP control, which stays off until it is set. This is the battery power
-            your inverter targets at 100% VPP power. It can differ from both the inverter's
-            nameplate and the battery's limit: an SPH 10000 and a MID-17KTL3 both measured
-            10 kW. To check yours, set VPP power to 30% with the battery about half full, then
-            divide the measured battery power by 0.30.
+            Required for Growatt SPH, which applies power commands as a percentage of the
+            inverter's rated power, not of the battery's limit. Enter the nameplate rating
+            (e.g. 10 kW for an SPH 10000). BESS does not control the inverter until it is set.
           </p>
         )}
       </SectionCard>

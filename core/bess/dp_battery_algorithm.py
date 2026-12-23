@@ -203,7 +203,7 @@ def _charge_step_kwh(charge_step_kw: float | None, dt: float) -> float:
     is floored onto -- `PlatformCapabilities.charge_rate_step_kw` times `dt`.
 
     Required wherever an import cap is applied: the step is the platform's
-    declaration (#976 -- on Growatt VPP it is 1% of the VPP full scale,
+    declaration (#976 -- on Growatt GEN3 it is 1% of the inverter's rating,
     not of the battery's limit), and the command is ceiled on the same
     lattice, so a guessed step lets the written rate overshoot the cap.
     """

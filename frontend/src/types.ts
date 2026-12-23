@@ -132,9 +132,9 @@ export interface BatterySettings {
   inverterMaxAcPowerKw: number;     // kW total AC output cap
   inverterAcPowerMargin: number; // 0-1 model-side haircut on the cap
 
-  // Battery power (kW) the inverter targets at 100% Growatt VPP power (#976);
-  // can differ from its nameplate. 0 = not set; required for Growatt VPP control.
-  vppFullScalePowerKw: number;
+  // Inverter rated power (kW): Growatt GEN3's VPP percent base (#976).
+  // 0 = not set; required on GEN3, unused elsewhere.
+  inverterRatedPowerKw: number;
 
   // PV export-limit curtailment (issue #269) — opt-in, requires a grid
   // CT/smart meter and a platform with export-limit register support.

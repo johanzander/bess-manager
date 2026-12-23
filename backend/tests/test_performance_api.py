@@ -94,9 +94,11 @@ def test_a_missing_required_setting_is_reported_as_not_configured(
     monkeypatch.setattr(
         sys.modules["app"].bess_controller.system,
         "analyze_performance",
-        Mock(side_effect=SystemConfigurationError(message="set 'VPP Power at 100%'")),
+        Mock(
+            side_effect=SystemConfigurationError(message="set 'Inverter Rated Power'")
+        ),
     )
     with client:
         response = client.get("/api/insights/performance")
     assert response.status_code == 503
-    assert response.json()["detail"] == "set 'VPP Power at 100%'"
+    assert response.json()["detail"] == "set 'Inverter Rated Power'"

@@ -58,6 +58,21 @@ function skipIfPricingStepBlocked() {
   );
 }
 
+/**
+ * Battery → Home. Growatt GEN3 needs the inverter's rating, which can't be
+ * discovered, so the wizard must not let the user past without it (#976).
+ */
+async function leaveBatteryStep(page: Page): Promise<void> {
+  const next = page.getByRole('button', { name: /Next: Home/i });
+  if (expected.inverterPlatform === 'solax_modbus_growatt_sph') {
+    const rating = fieldByLabel(page, /Inverter Rated Power/);
+    await rating.fill('0');
+    await expect(next).toBeDisabled();
+    await rating.fill('10');
+  }
+  await next.click();
+}
+
 test.describe('Setup Wizard', () => {
 
   test('redirects to /setup when no sensors are configured', async ({ page }) => {
@@ -216,7 +231,7 @@ test.describe('Setup Wizard', () => {
     await fieldByLabel(page, /Total Capacity/).fill('15');
 
     // Step 3 → 4: Battery
-    await page.getByRole('button', { name: /Next: Home/i }).click();
+    await leaveBatteryStep(page);
     await expectActiveStep(page, 4);
 
     // Step 4 → 5: Control Mode
@@ -272,7 +287,7 @@ test.describe('Setup Wizard', () => {
     await fieldByLabel(page, /Max SOC/).fill('90');
 
     // Step 3 → 4
-    await page.getByRole('button', { name: /Next: Home/i }).click();
+    await leaveBatteryStep(page);
     // Step 4 → 5: Control Mode
     await page.getByRole('button', { name: /Next: Control Mode/i }).click();
     await expectActiveStep(page, 5);
@@ -310,7 +325,7 @@ test.describe('Setup Wizard', () => {
     await expectActiveStep(page, 2);
     await page.getByRole('button', { name: /Next: Battery/i }).click();
     await expectActiveStep(page, 3);
-    await page.getByRole('button', { name: /Next: Home/i }).click();
+    await leaveBatteryStep(page);
     await expectActiveStep(page, 4);
 
     // Load Power 7-day Avg radio should be disabled on platforms without local_load_power

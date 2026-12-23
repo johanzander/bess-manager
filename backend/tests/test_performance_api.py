@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from core.bess.daily_view_store import DailyViewStore
+from core.bess.exceptions import SystemConfigurationError
 from core.bess.execution_model import DEFAULT_CAPABILITIES
 from core.bess.performance_hindsight import (
     HindsightModel,
@@ -84,3 +85,18 @@ def test_invalid_requests_are_refused(
         assert client.get(f"/api/insights/performance?{query}").status_code == 422
         assert client.post("/api/insights/performance").status_code == 405
     assert requests == []
+
+
+def test_a_missing_required_setting_is_reported_as_not_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, _ = _client(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        sys.modules["app"].bess_controller.system,
+        "analyze_performance",
+        Mock(side_effect=SystemConfigurationError(message="set 'VPP Power at 100%'")),
+    )
+    with client:
+        response = client.get("/api/insights/performance")
+    assert response.status_code == 503
+    assert response.json()["detail"] == "set 'VPP Power at 100%'"

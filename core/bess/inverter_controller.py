@@ -182,7 +182,7 @@ class InverterController(ABC):
         """Charge-side twin of `discharge_resolution_kw`: the kW one percent
         of a written charge rate stands for. Default: 1% of the battery's
         charge limit. Override where the hardware scales the percentage
-        against something else (Growatt VPP: the inverter's rating, #976)."""
+        against something else (Growatt VPP: its full-scale power, #976)."""
         return max_charge_power_kw / 100
 
     def __init__(self, battery_settings: BatterySettings) -> None:

@@ -48,7 +48,7 @@ def battery_settings():
         min_soc=10.0,
         max_soc=95.0,
         cycle_cost_per_kwh=0.05,
-        inverter_rated_power_kw=5.0,
+        vpp_full_scale_power_kw=5.0,
     )
 
 

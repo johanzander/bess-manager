@@ -262,11 +262,20 @@ Verified against `wills106/homeassistant-solax-modbus`'s
 | `growatt_vpp_power` | number | 30409 | Power target, -100..100% (negative=discharge/export, positive=charge) |
 
 **Percent base (issue [#976](https://github.com/johanzander/bess-manager/issues/976)):**
-30409 is a percentage of the **inverter's rated power**, not of the battery's
-charge/discharge limit — field tests on an SPH 10000TL3 with a 6.4 kW battery
-measured ±5% ≈ 500 W and 55% ≈ 5.5 kW. solax_modbus does not expose the rating
-registers (30016/30026), so it is the `inverter_rated_power_kw` battery setting
-("Inverter Rated Power" in Settings → Battery, shown only for Growatt VPP). The
+what 100% on 30409 stands for is a property of the install that neither the
+battery's charge/discharge limit nor the inverter's nameplate predicts:
+
+| Install | Nameplate | Battery limit | Measured 100% |
+|---------|-----------|---------------|---------------|
+| SPH 10000TL3 BH-UP (GEN3) | 10 kW | 6.4 kW | ≈ 10 kW (±5% ≈ 500 W) |
+| MID-17KTL3-XH (GEN4) + APX 20 kWh | 17 kW | 10 kW | 10 kW (+33% ≈ 3.2 kW, +9% ≈ 0.85 kW; charging only) |
+
+The BDC's rated power (30026) would fit both but is unconfirmed, and
+solax_modbus exposes neither it nor 30016. So it is the
+`vpp_full_scale_power_kw` battery setting ("VPP Power at 100%" in Settings →
+Battery, shown only for Growatt VPP). One value covers charge and discharge. To
+measure it, command e.g. 30% away from full or empty, below the battery's own
+limit, and divide the measured battery power by 0.30. The
 controller declares 1% of it as its rate step, so the optimizer plans on the
 same grid the hardware executes; the inverter still clamps to the battery's own
 limit. VPP control refuses to plan or write, and the health check reports an

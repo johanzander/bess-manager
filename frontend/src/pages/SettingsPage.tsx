@@ -40,7 +40,7 @@ const EMPTY_BATTERY: BatteryForm = {
   cycleCostPerKwh: 0,
   efficiencyCharge: 97, efficiencyDischarge: 97,
   temperatureDeratingEnabled: false,
-  inverterMaxAcPowerKw: 0, inverterAcPowerMargin: 0.05, inverterRatedPowerKw: 0,
+  inverterMaxAcPowerKw: 0, inverterAcPowerMargin: 0.05, vppFullScalePowerKw: 0,
   exportCurtailmentEnabled: false, exportCurtailmentPriceFloor: 0,
 };
 const EMPTY_HOME: HomeForm = {
@@ -203,7 +203,7 @@ const SettingsPage: React.FC = () => {
         temperatureDeratingEnabled: bat_s.temperatureDerating?.enabled ?? false,
         inverterMaxAcPowerKw: bat_s.inverterMaxAcPowerKw ?? 0,
         inverterAcPowerMargin: bat_s.inverterAcPowerMargin ?? 0.05,
-        inverterRatedPowerKw: bat_s.inverterRatedPowerKw ?? 0,
+        vppFullScalePowerKw: bat_s.vppFullScalePowerKw ?? 0,
         exportCurtailmentEnabled: bat_s.exportCurtailmentEnabled ?? false,
         exportCurtailmentPriceFloor: bat_s.exportCurtailmentPriceFloor ?? 0,
       };
@@ -574,7 +574,7 @@ const SettingsPage: React.FC = () => {
           efficiencyDischarge: batteryForm.efficiencyDischarge,
           inverterMaxAcPowerKw: batteryForm.inverterMaxAcPowerKw,
           inverterAcPowerMargin: batteryForm.inverterAcPowerMargin,
-          inverterRatedPowerKw: batteryForm.inverterRatedPowerKw,
+          vppFullScalePowerKw: batteryForm.vppFullScalePowerKw,
           exportCurtailmentEnabled: batteryForm.exportCurtailmentEnabled,
           exportCurtailmentPriceFloor: batteryForm.exportCurtailmentPriceFloor,
           temperatureDerating: {

@@ -69,8 +69,8 @@ def _run(name: str, *, tracking: bool) -> tuple[Any, Any, dict[str, Any]]:
     inputs = _scenario_inputs(scenario)
     settings = inputs["battery_settings"]
     settings.vpp_load_tracking_enabled = tracking
-    # Corpus fixtures carry no inverter rating; VPP needs one (#976).
-    settings.inverter_rated_power_kw = settings.max_discharge_power_kw
+    # Corpus fixtures carry no VPP full scale; VPP needs one (#976).
+    settings.vpp_full_scale_power_kw = settings.max_discharge_power_kw
     dt = inputs["period_duration_hours"]
 
     result = run_scenario(scenario)
@@ -273,7 +273,7 @@ class TestTheOpenGateIsUntouched:
             max_soc=100.0,
             max_charge_power_kw=6.0,
             max_discharge_power_kw=6.0,
-            inverter_rated_power_kw=6.0,  # #976: VPP's percent base
+            vpp_full_scale_power_kw=6.0,  # #976: VPP's percent base
         )
         # tracking_budget_kwh None is what an open gate produces.
         power = vpp_command_to_power(

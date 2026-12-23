@@ -261,7 +261,7 @@ def lattice_grid_charge(solar_to_battery, grid_to_battery, charge_step_kwh):
     The step is `PlatformCapabilities.charge_rate_step_kw` -- the platform's
     declared charge resolution, which is what the controller scales the
     written rate against (`InverterController.charge_resolution_kw`). Usually
-    1% of `max_charge_power_kw`; on Growatt VPP 1% of the inverter's rating
+    1% of `max_charge_power_kw`; on Growatt VPP 1% of the VPP full scale
     (#976), where a lattice taken from the battery's limit would let the
     ceiled command overshoot the import cap this function exists to respect.
     """
@@ -300,7 +300,7 @@ class PlatformCapabilities:
         `max_charge_power_kw`. From `InverterController.charge_resolution_kw()`.
         It is the lattice an import-capped grid charge is floored onto
         (`lattice_grid_charge`), so it must be the one the command is ceiled
-        on -- on Growatt VPP both are 1% of the inverter's rating (#976).
+        on -- on Growatt VPP both are 1% of the VPP full scale (#976).
       `discharge_rate_semantics` -- one of the three constants above. This is
         about the *rate register*: what a number written into it does.
       `load_support_delivery` -- a different question, with a different

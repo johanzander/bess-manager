@@ -55,10 +55,10 @@ def _make_vpp_bsm(
     # period these tests apply.
     for period in range(PERIOD, PERIOD + 4):
         store_plan_period(bsm, period, "IDLE", 0.0)
-    # Growatt VPP needs the inverter's rating (#976); the battery's own
+    # Growatt VPP needs its full-scale power (#976); the battery's own
     # discharge limit is the base these tests were written against.
     bsm.battery_settings.update(
-        inverter_rated_power_kw=bsm.battery_settings.max_discharge_power_kw
+        vpp_full_scale_power_kw=bsm.battery_settings.max_discharge_power_kw
     )
     return bsm, controller
 
@@ -161,7 +161,7 @@ def _vpp_controller_with_plan(soe: float) -> SolaxModbusGrowattController:
         total_capacity=50.0,
         min_soc=10.0,
         max_soc=95.0,
-        inverter_rated_power_kw=BATTERY_MAX_CHARGE_DISCHARGE_POWER_KW,  # #976
+        vpp_full_scale_power_kw=BATTERY_MAX_CHARGE_DISCHARGE_POWER_KW,  # #976
     )
     controller = SolaxModbusGrowattController(settings, control_mode="vpp")
     controller.strategic_intents = ["IDLE"] * 96
@@ -184,7 +184,7 @@ def _vpp_controller_with_plan_crossing_the_floor() -> SolaxModbusGrowattControll
         total_capacity=50.0,
         min_soc=10.0,
         max_soc=95.0,
-        inverter_rated_power_kw=BATTERY_MAX_CHARGE_DISCHARGE_POWER_KW,  # #976
+        vpp_full_scale_power_kw=BATTERY_MAX_CHARGE_DISCHARGE_POWER_KW,  # #976
     )
     controller = SolaxModbusGrowattController(settings, control_mode="vpp")
     controller.strategic_intents = ["IDLE"] * 96

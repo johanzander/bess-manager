@@ -57,13 +57,13 @@ def simulate_plan(name: str, plan: dict) -> dict:
     scenario = json.loads((DATA_DIR / f"{name}.json").read_text())
     inputs = _scenario_inputs(scenario)
     # The corpus fixtures are TOU recordings run as hypothetical VPP, so none
-    # carries an inverter rating, and VPP cannot run without one (#976). The
+    # carries a VPP full scale, and VPP cannot run without one (#976). The
     # discharge limit is what every percentage was scaled against when the
     # baseline was recorded; stating it here keeps the execution model fixed,
     # which is what lets the baseline isolate planner changes.
     settings = replace(
         inputs["battery_settings"],
-        inverter_rated_power_kw=inputs["battery_settings"].max_discharge_power_kw,
+        vpp_full_scale_power_kw=inputs["battery_settings"].max_discharge_power_kw,
     )
     dt = inputs["period_duration_hours"]
 

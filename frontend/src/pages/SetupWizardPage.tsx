@@ -70,7 +70,7 @@ const SetupWizardPage: React.FC = () => {
     temperatureDeratingEnabled: false,
     inverterMaxAcPowerKw: 0,
     inverterAcPowerMargin: 0.05,
-    inverterRatedPowerKw: 0,
+    vppFullScalePowerKw: 0,
     exportCurtailmentEnabled: false,
     exportCurtailmentPriceFloor: 0,
   });
@@ -326,7 +326,7 @@ const SetupWizardPage: React.FC = () => {
         efficiencyCharge:         bat.efficiencyCharge         ?? f.efficiencyCharge,
         efficiencyDischarge:      bat.efficiencyDischarge      ?? f.efficiencyDischarge,
         temperatureDeratingEnabled: bat.temperatureDeratingEnabled ?? f.temperatureDeratingEnabled,
-        inverterRatedPowerKw:     bat.inverterRatedPowerKw     ?? f.inverterRatedPowerKw,
+        vppFullScalePowerKw:     bat.vppFullScalePowerKw     ?? f.vppFullScalePowerKw,
       }));
       setHomeForm(f => ({
         ...f,
@@ -424,8 +424,8 @@ const SetupWizardPage: React.FC = () => {
         maxChargeDischargePower: batteryForm.maxChargeDischargePowerKw,
         // Only Growatt VPP uses (and shows) it; sending the hidden 0 elsewhere
         // would wipe a rating saved for a later switch back to VPP (#976).
-        inverterRatedPowerKw: isGrowattVpp(inverterForm.inverterPlatform, inverterForm.controlMode)
-          ? batteryForm.inverterRatedPowerKw
+        vppFullScalePowerKw: isGrowattVpp(inverterForm.inverterPlatform, inverterForm.controlMode)
+          ? batteryForm.vppFullScalePowerKw
           : undefined,
         cycleCost: batteryForm.cycleCostPerKwh,
         // Home

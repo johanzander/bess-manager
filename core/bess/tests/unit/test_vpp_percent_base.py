@@ -1,14 +1,15 @@
-"""Growatt VPP percentages are of the inverter's rating, not the battery's (#976).
+"""Growatt VPP percentages are of the inverter's full scale, not the battery's limit (#976).
 
 Field data on a GEN3 SPH 10000 (10 kW inverter, 6.4 kW battery): VPP -5%
 discharged ~510 W and +5% charged ~490 W -- both 5% of 10 kW, neither 5% of
-6.4 kW. BESS scaled every VPP percentage against the battery's configured
+6.4 kW. The nameplate is no guide either: a 17 kW GEN4 MID with a 10 kW battery
+charged at 10 kW x percent, so the full scale is its own setting. BESS scaled every VPP percentage against the battery's configured
 power, so on any install where the two differ a partial command lands at the
 wrong power: a planned 3.2 kW export is written as -50% and delivers 5 kW, and
 a fuse-throttled grid charge overshoots the headroom it was sized to.
 
 The execution model (`vpp_simulator`) holds the hardware fact -- percent of
-`inverter_rated_power_kw`, clamped by the battery's own limit -- so the
+`vpp_full_scale_power_kw`, clamped by the battery's own limit -- so the
 export test asserts the outcome: a DP-optimized plan executed through the
 production command path must cost what it planned (R == P) and follow the
 planned SoE trajectory.
@@ -24,7 +25,7 @@ from core.bess.solax_modbus_growatt_controller import SolaxModbusGrowattControll
 from core.bess.tests.helpers import make_battery_settings
 
 DT = 0.25
-RATED_KW = 10.0  # SPH 10000TL3 -- what vpp_power scales against
+FULL_SCALE_KW = 10.0  # SPH 10000TL3 -- what vpp_power scales against
 BATTERY_KW = 6.4  # ARK 12.5 kWh -- the battery's own limit
 
 
@@ -34,7 +35,7 @@ def _settings() -> BatterySettings:
         min_soc=10.0,
         max_charge_power_kw=BATTERY_KW,
         max_discharge_power_kw=BATTERY_KW,
-        inverter_rated_power_kw=RATED_KW,
+        vpp_full_scale_power_kw=FULL_SCALE_KW,
     )
     return settings
 
@@ -169,7 +170,7 @@ def test_fuse_limited_grid_charge_commands_the_planned_power() -> None:
             controller.INTENT_TO_CONTROL["GRID_CHARGING"],
             planned_kw,
         )
-        commanded_kw = charge_rate * RATED_KW / 100
+        commanded_kw = charge_rate * FULL_SCALE_KW / 100
         assert commanded_kw == pytest.approx(planned_kw, abs=1e-6), (
             f"period {period}: planned {planned_kw:.3f} kW, "
             f"commanded {charge_rate}% = {commanded_kw:.3f} kW"

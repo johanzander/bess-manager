@@ -13,7 +13,7 @@ export interface BatteryForm {
   temperatureDeratingEnabled: boolean;
   inverterMaxAcPowerKw: number;
   inverterAcPowerMargin: number;
-  inverterRatedPowerKw: number;
+  vppFullScalePowerKw: number;
   exportCurtailmentEnabled: boolean;
   exportCurtailmentPriceFloor: number;
 }
@@ -34,7 +34,7 @@ interface Props {
   weatherEntity?: string;
   /** Hide the advanced settings section (efficiency, derating). Used by the wizard. */
   hideAdvanced?: boolean;
-  /** Growatt VPP control is active: show the inverter rated power it requires (#976). */
+  /** Growatt VPP control is active: show the full-scale power it requires (#976). */
   vppControl?: boolean;
 }
 
@@ -67,14 +67,16 @@ export function BatteryFormSection({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           {numField('Max Charge / Discharge Power', form.maxChargeDischargePowerKw,
             v => onChange({ ...form, maxChargeDischargePowerKw: v }), { unit: 'kW', min: 0, step: 0.1 })}
-          {vppControl && numField('Inverter Rated Power', form.inverterRatedPowerKw,
-            v => onChange({ ...form, inverterRatedPowerKw: v }), { unit: 'kW', min: 0, step: 0.1 })}
+          {vppControl && numField('VPP Power at 100%', form.vppFullScalePowerKw,
+            v => onChange({ ...form, vppFullScalePowerKw: v }), { unit: 'kW', min: 0, step: 0.1 })}
         </div>
         {vppControl && (
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
-            Required for VPP control. Growatt applies VPP power as a percentage of the
-            inverter's rated power (e.g. 10 kW on an SPH 10000), not of the battery's own
-            limit. Use the nameplate rating; VPP control stays off until it is set.
+            Required for VPP control, which stays off until it is set. This is the battery power
+            your inverter targets at 100% VPP power. It can differ from both the inverter's
+            nameplate and the battery's limit: an SPH 10000 and a MID-17KTL3 both measured
+            10 kW. To check yours, set VPP power to 30% with the battery about half full, then
+            divide the measured battery power by 0.30.
           </p>
         )}
       </SectionCard>

@@ -65,7 +65,7 @@ All other configuration is done in the **Settings** page:
 
 - **Home** — Currency, consumption baseline, fuse, voltage, phase count, safety margin, optional export limit at the fuse, peak-shaving cap for capacity tariffs (see "Peak Shaving" in the User Guide)
 - **Pricing** — Energy provider (Nordpool/Octopus), price area, VAT, markup, additional costs, optional hourly grid tariff with summer/winter profiles
-- **Battery** — Capacity, power limits, SOC range, cycle cost; on Growatt VPP also the inverter's rated power, which VPP power percentages are relative to
+- **Battery** — Capacity, power limits, SOC range, cycle cost; on Growatt VPP also the power the inverter targets at 100% VPP power, which can differ from its nameplate rating
 - **Sensors** — All sensor entity IDs grouped by integration, with live health status per sensor
 - **Health** — Full component health check with refresh and debug export
 

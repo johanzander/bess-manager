@@ -188,31 +188,34 @@ class SolaxModbusGrowattController(GrowattMinController):
         return self._is_tou_control
 
     def _vpp_percent_base_kw(self) -> float:
-        """What a `vpp_power` percentage is a percentage *of*: the inverter's
-        rated power, not the battery's limit (#976 -- measured on a 10 kW SPH
-        with a 6.4 kW battery: +/-5% moved ~500 W).
+        """What a `vpp_power` percentage is a percentage *of*, in kW (#976).
+
+        Neither the battery's limit nor the inverter's nameplate predicts it:
+        a 10 kW SPH with a 6.4 kW battery measured a 10 kW base, and a 17 kW
+        MID with a 10 kW battery also measured 10 kW (charging). So the user
+        states it.
 
         Raises rather than assuming one: every VPP command, and the plan's
         lattice, is scaled by this, so a guessed value moves every partial
         charge and discharge by the ratio of the guess to the truth.
         """
-        rated_kw = self.battery_settings.inverter_rated_power_kw
-        if rated_kw <= 0:
+        full_scale_kw = self.battery_settings.vpp_full_scale_power_kw
+        if full_scale_kw <= 0:
             raise SystemConfigurationError(
-                message="Growatt VPP control needs the inverter's rated power: "
-                "set 'Inverter Rated Power' in Settings -> Battery (#976)"
+                message="Growatt VPP control needs the battery power the inverter "
+                "targets at 100%: set 'VPP Power at 100%' in Settings -> Battery (#976)"
             )
-        return rated_kw
+        return full_scale_kw
 
     def discharge_resolution_kw(self, max_discharge_power_kw: float) -> float:
-        """VPP mode: 1% of the inverter's rating (#976). TOU mode keeps the
+        """VPP mode: 1% of the VPP full scale (#976). TOU mode keeps the
         base class's 1% of the battery's discharge limit."""
         if self._is_tou_control:
             return super().discharge_resolution_kw(max_discharge_power_kw)
         return self._vpp_percent_base_kw() / 100
 
     def charge_resolution_kw(self, max_charge_power_kw: float) -> float:
-        """VPP mode: 1% of the inverter's rating (#976). TOU mode keeps the
+        """VPP mode: 1% of the VPP full scale (#976). TOU mode keeps the
         base class's 1% of the battery's charge limit."""
         if self._is_tou_control:
             return super().charge_resolution_kw(max_charge_power_kw)
@@ -1077,22 +1080,24 @@ class SolaxModbusGrowattController(GrowattMinController):
             # Every VPP command is a percentage of this (#976); without it
             # _vpp_percent_base_kw() refuses to plan or write, and this row is
             # where the user is told why.
-            rated_kw = self.battery_settings.inverter_rated_power_kw
-            configured = rated_kw > 0
+            full_scale_kw = self.battery_settings.vpp_full_scale_power_kw
+            configured = full_scale_kw > 0
             health_check["checks"].append(
                 {
-                    "name": "VPP power base: inverter rated power",
-                    "key": "inverter_rated_power_kw",
+                    "name": "VPP power at 100%",
+                    "key": "vpp_full_scale_power_kw",
                     "method_name": None,
                     "entity_id": None,
                     "status": "OK" if configured else "ERROR",
-                    "rawValue": rated_kw,
-                    "displayValue": f"{rated_kw:g} kW" if configured else "Not set",
+                    "rawValue": full_scale_kw,
+                    "displayValue": (
+                        f"{full_scale_kw:g} kW" if configured else "Not set"
+                    ),
                     "error": (
                         None
                         if configured
-                        else "Set 'Inverter Rated Power' in Settings -> Battery: "
-                        "VPP power is a percentage of the inverter's rating"
+                        else "Set 'VPP Power at 100%' in Settings -> Battery: "
+                        "the battery power the inverter targets at 100% VPP power"
                     ),
                 }
             )

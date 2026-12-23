@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
-- **Growatt VPP: charge and discharge power now match the plan** — VPP power is a percentage of the inverter's rating, so set the new "Inverter Rated Power" in Settings → Battery; VPP control waits until it is set. ([#976](https://github.com/johanzander/bess-manager/issues/976))
+- **Growatt VPP: charge and discharge power now match the plan** — set the new "VPP Power at 100%" in Settings → Battery to the battery power your inverter targets at 100%. It can differ from both the inverter's nameplate and the battery's limit; the setting explains how to measure it. VPP control waits until it is set. ([#976](https://github.com/johanzander/bess-manager/issues/976))
 
 ## [11.3.0] - 2026-12-14
 

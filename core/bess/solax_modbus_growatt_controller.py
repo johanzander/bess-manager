@@ -73,8 +73,12 @@ from typing import ClassVar
 
 from . import time_utils
 from .dp_schedule import DPSchedule
+from .exceptions import SystemConfigurationError
 from .growatt_min_controller import GrowattMinController
-from .ha_api_controller import SOLAX_GROWATT_MIN_TOU_SUFFIXES
+from .ha_api_controller import (
+    SOLAX_GROWATT_MIN_TOU_SUFFIXES,
+    HomeAssistantAPIController,
+)
 from .health_check import perform_health_check
 from .period_target import PeriodTarget
 from .settings import BatterySettings
@@ -1049,4 +1053,86 @@ class SolaxModbusGrowattController(GrowattMinController):
         elif has_warning:
             health_check["status"] = "WARNING"
 
+        return [health_check]
+
+
+class SolaxModbusGrowattSphController(SolaxModbusGrowattController):
+    """GEN3 (SPH) over solax_modbus: always VPP, scaled by the inverter's rating.
+
+    GEN3 and GEN4 read a `vpp_power` percentage against different things
+    (#976). GEN4 uses the battery's limit, which is the base class's default.
+    A GEN3 SPH 10000TL3 with a 6.4 kW battery uses its own 10 kW rating, so
+    that rating is needed to turn planned kW into a percentage. The inverter
+    reports it (30016), but solax_modbus exposes no entity for it, so it is a
+    setting. Evidence: docs/INVERTER_PLATFORMS.md, "Percent base".
+    """
+
+    def __init__(self, battery_settings: BatterySettings) -> None:
+        """GEN3 has no working TOU path, so the control mode is not a choice."""
+        super().__init__(battery_settings, control_mode="vpp")
+
+    def _rated_power_kw(self) -> float:
+        """The inverter's rating. Raises when unset rather than assuming one:
+        a wrong base moves every partial charge and discharge."""
+        rated_kw = self.battery_settings.inverter_rated_power_kw
+        if rated_kw <= 0:
+            raise SystemConfigurationError(
+                message="Growatt SPH (GEN3) control needs the inverter's rated "
+                "power: set 'Inverter Rated Power' in Settings -> Battery (#976)"
+            )
+        return rated_kw
+
+    def discharge_resolution_kw(self, max_discharge_power_kw: float) -> float:
+        """1% of the inverter's rating, not of the battery's limit (#976)."""
+        return self._rated_power_kw() / 100
+
+    def charge_resolution_kw(self, max_charge_power_kw: float) -> float:
+        """1% of the inverter's rating, not of the battery's limit (#976)."""
+        return self._rated_power_kw() / 100
+
+    def _rated_power_status(self) -> tuple[str, str | None]:
+        """Health status and fix-it text for the rating setting."""
+        rated_kw = self.battery_settings.inverter_rated_power_kw
+        limit_kw = self.battery_settings.max_discharge_power_kw
+        if rated_kw <= 0:
+            return "ERROR", (
+                "Set 'Inverter Rated Power' in Settings -> Battery: "
+                "VPP power is a percentage of it"
+            )
+        if rated_kw / 100 > limit_kw:
+            # Even a 1% command exceeds the battery's limit, so nothing can be
+            # planned: almost certainly watts typed into the kW field.
+            return "ERROR", (
+                "'Inverter Rated Power' is far above the battery's power limit. "
+                "Enter it in kW, e.g. 10 for an SPH 10000"
+            )
+        if rated_kw < limit_kw:
+            return "WARNING", (
+                "'Max Charge / Discharge Power' is above the inverter's rated "
+                "power, so BESS plans more than the inverter can deliver. "
+                "Lower it in Settings -> Battery"
+            )
+        return "OK", None
+
+    def check_health(self, controller: HomeAssistantAPIController) -> list:
+        """The shared VPP checks, plus the rating GEN3 cannot run without."""
+        [health_check] = super().check_health(controller)
+        rated_kw = self.battery_settings.inverter_rated_power_kw
+        status, error = self._rated_power_status()
+        health_check["checks"].append(
+            {
+                "name": "Inverter rated power",
+                "key": "inverter_rated_power_kw",
+                "method_name": None,
+                "entity_id": None,
+                "status": status,
+                "rawValue": rated_kw,
+                "displayValue": f"{rated_kw:g} kW" if rated_kw > 0 else "Not set",
+                "error": error,
+            }
+        )
+        if status == "ERROR" or (
+            status == "WARNING" and health_check["status"] == "OK"
+        ):
+            health_check["status"] = status
         return [health_check]

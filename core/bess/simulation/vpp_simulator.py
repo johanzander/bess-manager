@@ -34,6 +34,11 @@ from core.bess.dp_battery_algorithm import (
     _period_flows,
     _state_transition,
 )
+from core.bess.execution_model import (
+    DEFAULT_CAPABILITIES,
+    LATTICE_EPS,
+    PlatformCapabilities,
+)
 from core.bess.settings import BatterySettings
 from core.bess.solax_modbus_growatt_controller import SolaxModbusGrowattController
 from core.bess.strategic_intent import idle_hold_releasable
@@ -131,7 +136,7 @@ def derive_vpp_commands(
 def _vpp_controller(
     intents: list[str], settings: BatterySettings
 ) -> SolaxModbusGrowattController:
-    """The production controller, configured for one plan's intents."""
+    """The production GEN4 controller, configured for one plan's intents."""
     controller = SolaxModbusGrowattController(settings, control_mode="vpp")
     controller.strategic_intents = list(intents)
     return controller
@@ -224,10 +229,14 @@ def vpp_command_to_power(
     soe: float,
     settings: BatterySettings,
     dt: float,
+    hardware: PlatformCapabilities = DEFAULT_CAPABILITIES,
 ) -> float | None:
     """Battery power (kW; + charge, - discharge) the inverter applies under a
     VPP command. Returns None for "battery held exactly, solar bypasses to
     grid", matching `inverter_simulator.mode_to_power`'s convention.
+
+    `hardware` says what one percent stands for (#976): the battery's
+    limit on GEN4, the default, or the inverter's rating on GEN3.
 
     Firmware priority follows the sign rule documented in
     `INVERTER_PLATFORMS.md` (Growatt VPP protocol V2.01 §3.5): with remote
@@ -312,9 +321,15 @@ def vpp_command_to_power(
             return None
         return -delivered / dt
 
-    if command.power_pct >= 100:
-        # battery_first at full rate: deliberate grid charging. Returning any
-        # power above POWER_TOLERANCE_KW is enough -- see the note below.
+    if (
+        command.power_pct > 0
+        and command.power_pct * hardware.charge_rate_step_kw(settings) + LATTICE_EPS
+        >= settings.max_charge_power_kw
+    ):
+        # battery_first at full rate: deliberate grid charging. "Full" is
+        # any command at or above the battery's charge limit: 100% on GEN4,
+        # but 64% on a 10 kW GEN3 inverter with a 6.4 kW battery (#976). Returning any power
+        # above POWER_TOLERANCE_KW is enough -- see the note below.
         return settings.max_charge_power_kw
 
     if command.power_pct > 0:
@@ -338,13 +353,14 @@ def vpp_command_to_power(
         # what `inverter_simulator.mode_to_power` already does for IDLE.
         #
         # The intermediate rates this cannot express are not reachable:
-        # `_intent_to_vpp` only ever writes +1 (hold) or +100 (charge) on the
-        # positive side. The raise below keeps that an enforced property.
+        # `_intent_to_vpp` only ever writes +1 (hold) or a full-rate charge on
+        # the positive side. The raise below keeps that an enforced property.
         if command.power_pct != 1:
             raise ValueError(
                 f"unmodellable VPP charge rate {command.power_pct}%: the "
                 "physics core's STORE branch is binary, so only a full-rate "
-                "charge (>=100) or a hold (1) can be simulated faithfully"
+                "charge (at or above the battery's charge limit) or a hold "
+                "(1) can be simulated faithfully"
             )
         return 0.0
 
@@ -352,7 +368,12 @@ def vpp_command_to_power(
         # Forced discharge/export at the commanded rate, regardless of load
         # (#324) -- this is the behaviour that makes the gate's TOU ceiling
         # semantics wrong here.
-        rate_kw = settings.max_discharge_power_kw * abs(command.power_pct) / 100.0
+        #
+        # The battery's own limit clamps what the command can deliver (#976).
+        rate_kw = min(
+            abs(command.power_pct) * hardware.discharge_rate_step_kw(settings),
+            settings.max_discharge_power_kw,
+        )
         delivered = min(
             rate_kw * dt, available * settings.efficiency_discharge, ac_headroom_kwh
         )
@@ -420,6 +441,8 @@ def simulate_vpp(
     currency: str = "SEK",
     intra_period_discharge_allowed: list[bool] | None = None,
     planned_grid_imported_kwh: list[float] | None = None,
+    controller: SolaxModbusGrowattController | None = None,
+    hardware: PlatformCapabilities = DEFAULT_CAPABILITIES,
 ) -> VppSimulationResult:
     """Execute a VPP command sequence, carrying SoE forward, using the
     optimizer's own flow and accounting primitives -- same arrangement as
@@ -438,7 +461,12 @@ def simulate_vpp(
 
     `planned_grid_imported_kwh` (#786) is the plan's per-period import, which
     with the verdicts decides whether an IDLE hold is released; omit either and
-    IDLE holds, as before."""
+    IDLE holds, as before.
+
+    `controller` is the production controller that writes the commands;
+    omitted, it is GEN4's. `hardware` is what the simulated inverter takes one
+    percent to mean (#976). It is stated separately on purpose: read from the
+    controller, a wrong scale there would be checked against itself."""
     if len(intents) != len(actions_kw):
         raise ValueError(
             f"plan is inconsistent: {len(intents)} intents vs "
@@ -455,7 +483,10 @@ def simulate_vpp(
                 f"{len(actions_kw)} actions"
             )
 
-    controller = _vpp_controller(intents, settings)
+    if controller is None:
+        controller = _vpp_controller(intents, settings)
+    else:
+        controller.strategic_intents = list(intents)
     budgets = _tracking_budgets(
         intents, actions_kw, settings, dt, intra_period_discharge_allowed
     )
@@ -483,6 +514,7 @@ def simulate_vpp(
         settings,
         dt,
         currency,
+        hardware,
     )
 
 
@@ -515,6 +547,7 @@ def simulate_vpp_commands(
         settings,
         dt,
         currency,
+        DEFAULT_CAPABILITIES,
     )
 
 
@@ -529,6 +562,7 @@ def _simulate(
     settings: BatterySettings,
     dt: float,
     currency: str,
+    hardware: PlatformCapabilities,
 ) -> VppSimulationResult:
     """The one execution loop. `command_at(period, soe)` supplies each
     period's command against the SoE the run has reached, which is what lets
@@ -540,7 +574,13 @@ def _simulate(
         cmd = command_at(t, soe)
         commands.append(cmd)
         power = vpp_command_to_power(
-            cmd, solar_production[t], home_consumption[t], soe, settings, dt
+            cmd,
+            solar_production[t],
+            home_consumption[t],
+            soe,
+            settings,
+            dt,
+            hardware,
         )
         if power is None:
             next_soe = soe

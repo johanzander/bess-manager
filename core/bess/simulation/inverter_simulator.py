@@ -273,6 +273,7 @@ def simulate(
     dt: float,
     currency: str = "SEK",
     import_cap_kwh: list[float | None] | None = None,
+    charge_step_kw: float | None = None,
 ) -> SimulationResult:
     """Execute the command sequence period-by-period, carrying SoC forward, using
     the optimizer's own _state_transition + _build_period_data for accounting
@@ -282,7 +283,9 @@ def simulate(
     (fuse #429, peak shaving #96). A grid charge is throttled to the headroom
     it leaves, exactly as in the DP's transition (#804); without it the
     simulator would charge at the full rate and a throttled plan could never
-    show R == P."""
+    show R == P. `charge_step_kw` is the platform's charge lattice the plan
+    was floored onto (`PlatformCapabilities.charge_rate_step_kw`), required
+    whenever a cap is given (#976)."""
     ac_cap_kwh = _effective_ac_cap_kwh(settings, dt)
     soe = initial_soe
     period_data = []
@@ -307,6 +310,7 @@ def simulate(
                 home_consumption=home_consumption[t],
                 ac_cap_kwh=ac_cap_kwh,
                 import_cap_kwh=period_cap,
+                charge_step_kw=charge_step_kw,
             )
         flows = _period_flows(
             power=power,
@@ -317,6 +321,7 @@ def simulate(
             battery_settings=settings,
             dt=dt,
             import_cap_kwh=period_cap,
+            charge_step_kw=charge_step_kw,
         )
         pd = _build_period_data(
             flows=flows,
@@ -350,6 +355,7 @@ def simulate_physical_plan(
     dt: float,
     currency: str,
     import_cap_kwh: list[float | None] | None = None,
+    charge_step_kw: float | None = None,
 ) -> SimulationResult:
     """Replay hypothetical power choices through the shared physical kernel.
 
@@ -379,10 +385,26 @@ def simulate_physical_plan(
             next_soe = soe
         else:
             next_soe = _state_transition(
-                soe, power, settings, dt, solar[index], home[index], ac_cap, cap
+                soe,
+                power,
+                settings,
+                dt,
+                solar[index],
+                home[index],
+                ac_cap,
+                cap,
+                charge_step_kw=charge_step_kw,
             )
         flows = _period_flows(
-            power, soe, next_soe, home[index], solar[index], settings, dt, cap
+            power,
+            soe,
+            next_soe,
+            home[index],
+            solar[index],
+            settings,
+            dt,
+            cap,
+            charge_step_kw=charge_step_kw,
         )
         row = _build_period_data(
             flows,

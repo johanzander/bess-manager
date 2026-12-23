@@ -264,6 +264,7 @@ def _pwl_candidate_values_block(
         home_consumption=home_consumption[t],
         ac_cap_kwh=ac_cap_kwh,
         import_cap_kwh=import_cap_kwh,
+        charge_step_kw=capabilities.charge_rate_step_kw(battery_settings),
     )
     reward, grid_imported, grid_exported = _compute_reward_grid(
         power_row,
@@ -276,6 +277,7 @@ def _pwl_candidate_values_block(
         current_sell_price=sell_price[t],
         solar_production=solar_production[t],
         import_cap_kwh=import_cap_kwh,
+        charge_step_kw=capabilities.charge_rate_step_kw(battery_settings),
     )
 
     # STORE feasibility: the same rule replay's _charge_candidate applies
@@ -402,6 +404,7 @@ def _pwl_candidate_values_block(
                 current_sell_price=sell_price[t],
                 solar_production=solar_production[t],
                 import_cap_kwh=import_cap_kwh,
+                charge_step_kw=capabilities.charge_rate_step_kw(battery_settings),
             )
         )
         value_bypass = reward_bypass + _pwl_eval_array(V_next, soe_col)

@@ -8,7 +8,7 @@ import { HomeFormSection } from '../components/settings/HomeFormSection';
 import type { HomeForm } from '../components/settings/HomeFormSection';
 import { PricingFormSection } from '../components/settings/PricingFormSection';
 import type { PricingForm } from '../components/settings/PricingFormSection';
-import { BatteryFormSection } from '../components/settings/BatteryFormSection';
+import { BatteryFormSection, needsInverterRating } from '../components/settings/BatteryFormSection';
 import type { BatteryForm } from '../components/settings/BatteryFormSection';
 import { SensorConfigSection } from '../components/settings/SensorConfigSection';
 import type { DiscoveryResult, InverterForm } from '../components/settings/SensorConfigSection';
@@ -70,6 +70,7 @@ const SetupWizardPage: React.FC = () => {
     temperatureDeratingEnabled: false,
     inverterMaxAcPowerKw: 0,
     inverterAcPowerMargin: 0.05,
+    inverterRatedPowerKw: 0,
     exportCurtailmentEnabled: false,
     exportCurtailmentPriceFloor: 0,
   });
@@ -325,6 +326,7 @@ const SetupWizardPage: React.FC = () => {
         efficiencyCharge:         bat.efficiencyCharge         ?? f.efficiencyCharge,
         efficiencyDischarge:      bat.efficiencyDischarge      ?? f.efficiencyDischarge,
         temperatureDeratingEnabled: bat.temperatureDeratingEnabled ?? f.temperatureDeratingEnabled,
+        inverterRatedPowerKw:     bat.inverterRatedPowerKw     ?? f.inverterRatedPowerKw,
       }));
       setHomeForm(f => ({
         ...f,
@@ -420,6 +422,11 @@ const SetupWizardPage: React.FC = () => {
         minSoc: batteryForm.minSoc,
         maxSoc: batteryForm.maxSoc,
         maxChargeDischargePower: batteryForm.maxChargeDischargePowerKw,
+        // Only Growatt GEN3 uses (and shows) it; sending the hidden 0 elsewhere
+        // would wipe a saved rating (#976).
+        inverterRatedPowerKw: needsInverterRating(inverterForm.inverterPlatform)
+          ? batteryForm.inverterRatedPowerKw
+          : undefined,
         cycleCost: batteryForm.cycleCostPerKwh,
         // Home
         currency: pricingForm.currency,
@@ -749,6 +756,7 @@ const SetupWizardPage: React.FC = () => {
               currency={pricingForm.currency}
               weatherEntity={sensors.shared?.['weather_entity']}
               hideAdvanced
+              showInverterRating={needsInverterRating(inverterForm.inverterPlatform)}
             />
 
             <div className="flex justify-between pt-2">
@@ -757,7 +765,8 @@ const SetupWizardPage: React.FC = () => {
                 <ChevronLeft className="h-4 w-4" /><span>Back</span>
               </button>
               <button onClick={() => setStep(4)}
-                className="flex items-center space-x-2 px-6 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 font-medium">
+                disabled={needsInverterRating(inverterForm.inverterPlatform) && batteryForm.inverterRatedPowerKw <= 0}
+                className="flex items-center space-x-2 px-6 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed font-medium">
                 <span>Next: Home</span><ChevronRight className="h-4 w-4" />
               </button>
             </div>

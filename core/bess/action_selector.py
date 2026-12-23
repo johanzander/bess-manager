@@ -779,6 +779,7 @@ def select_action(
     home = period_inputs.home_consumption[t]
     solar = period_inputs.solar_production[t]
     ac_cap_kwh = _effective_ac_cap_kwh(battery_settings, dt)
+    charge_step_kw = period_inputs.capabilities.charge_rate_step_kw(battery_settings)
 
     # Candidates are gathered first, then filtered against the import cap
     # (#429), so the cap's "constrain, don't raise" floor -- the minimum
@@ -801,6 +802,7 @@ def select_action(
                 home_consumption=home,
                 ac_cap_kwh=ac_cap_kwh,
                 import_cap_kwh=import_cap_kwh,
+                charge_step_kw=charge_step_kw,
             )
         )
         # See _soe_floor's docstring (#233): the feasible floor for this
@@ -824,6 +826,7 @@ def select_action(
             sell_price=period_inputs.sell_price,
             cost_basis=cost_basis,
             import_cap_kwh=import_cap_kwh,
+            charge_step_kw=charge_step_kw,
         )
         candidates.append(
             Candidate(

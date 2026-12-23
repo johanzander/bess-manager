@@ -198,6 +198,23 @@ def _effective_ac_cap_kwh(battery_settings: BatterySettings, dt: float) -> float
     )
 
 
+def _charge_step_kwh(charge_step_kw: float | None, dt: float) -> float:
+    """The charge lattice step (kWh per period) an import-capped grid charge
+    is floored onto -- `PlatformCapabilities.charge_rate_step_kw` times `dt`.
+
+    Required wherever an import cap is applied: the step is the platform's
+    declaration (#976 -- on Growatt GEN3 it is 1% of the inverter's rating,
+    not of the battery's limit), and the command is ceiled on the same
+    lattice, so a guessed step lets the written rate overshoot the cap.
+    """
+    if charge_step_kw is None:
+        raise ValueError(
+            "an import cap needs the platform's charge step "
+            "(PlatformCapabilities.charge_rate_step_kw) -- see #976"
+        )
+    return charge_step_kw * dt
+
+
 def _effective_import_cap_kwh(
     home_settings: HomeSettings | None, dt: float
 ) -> float | None:
@@ -407,6 +424,7 @@ def _period_flows(
     battery_settings: BatterySettings,
     dt: float,
     import_cap_kwh: float | None = None,
+    charge_step_kw: float | None = None,
 ) -> PeriodFlows:
     """Derive one candidate action's complete flow set -- the only place a
     planned period's *reported and priced* flows are computed.
@@ -472,7 +490,7 @@ def _period_flows(
                 lattice_grid_charge(
                     solar_to_battery,
                     grid_to_battery,
-                    battery_settings.max_charge_power_kw / 100 * dt,
+                    _charge_step_kwh(charge_step_kw, dt),
                 )
             )
         energy_stored = (
@@ -539,6 +557,7 @@ def _state_transition(
     home_consumption: float,
     ac_cap_kwh: float | None = None,
     import_cap_kwh: float | None = None,
+    charge_step_kw: float | None = None,
 ) -> float:
     """
     Calculate the next state of energy based on current SOE and power action.
@@ -598,7 +617,7 @@ def _state_transition(
                 lattice_grid_charge(
                     solar_to_battery,
                     grid_to_battery,
-                    battery_settings.max_charge_power_kw / 100 * dt,
+                    _charge_step_kwh(charge_step_kw, dt),
                 )
             )
         charge_energy = (
@@ -640,6 +659,7 @@ def _state_transition_grid(
     home_consumption: float,
     ac_cap_kwh: float | None = None,
     import_cap_kwh: float | None = None,
+    charge_step_kw: float | None = None,
 ) -> np.ndarray:
     """Vectorized form of `_state_transition` for the DP backward pass.
 
@@ -679,7 +699,7 @@ def _state_transition_grid(
         grid_to_battery = lattice_grid_charge(
             solar_to_battery,
             grid_to_battery,
-            battery_settings.max_charge_power_kw / 100 * dt,
+            _charge_step_kwh(charge_step_kw, dt),
         )
     store_charge_energy = (solar_to_battery + grid_to_battery) * eff_charge
     store_next_soe = np.minimum(max_soe, soe + store_charge_energy)
@@ -718,6 +738,7 @@ def _compute_reward_grid(
     current_sell_price: float,
     solar_production: float,
     import_cap_kwh: float | None = None,
+    charge_step_kw: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Vectorized form of `_compute_reward`'s reward calculation.
 
@@ -779,7 +800,7 @@ def _compute_reward_grid(
         grid_to_battery = lattice_grid_charge(
             solar_to_battery,
             grid_to_battery,
-            battery_settings.max_charge_power_kw / 100 * dt,
+            _charge_step_kwh(charge_step_kw, dt),
         )
     energy_stored_store = (solar_to_battery + grid_to_battery) * eff_charge
     battery_wear_cost_store = energy_stored_store * cycle_cost
@@ -847,6 +868,7 @@ def _compute_reward(
     solar_production: float,
     cost_basis: float,
     import_cap_kwh: float | None = None,
+    charge_step_kw: float | None = None,
 ) -> tuple[float, float, PeriodFlows]:
     """Hot-path reward computation — prices the period's `PeriodFlows` record.
 
@@ -882,6 +904,7 @@ def _compute_reward(
         battery_settings=battery_settings,
         dt=dt,
         import_cap_kwh=import_cap_kwh,
+        charge_step_kw=charge_step_kw,
     )
     reward, new_cost_basis = _price_flows(
         flows=flows,
@@ -1425,6 +1448,7 @@ def _run_dynamic_programming(
     discharge_feasible = ~is_discharge | (np.abs(power_row) <= max_discharge_power)
 
     ac_cap_kwh = _effective_ac_cap_kwh(battery_settings, dt)
+    charge_step_kw = capabilities.charge_rate_step_kw(battery_settings)
 
     # Backward induction
     for t in reversed(range(horizon)):
@@ -1492,6 +1516,7 @@ def _run_dynamic_programming(
             home_consumption=home_consumption[t],
             ac_cap_kwh=ac_cap_kwh,
             import_cap_kwh=period_import_cap,
+            charge_step_kw=charge_step_kw,
         )
         feasible &= (next_soe >= min_soe_kwh) & (next_soe <= max_soe_kwh)
 
@@ -1506,6 +1531,7 @@ def _run_dynamic_programming(
             current_sell_price=sell_price[t],
             solar_production=solar_production[t],
             import_cap_kwh=period_import_cap,
+            charge_step_kw=charge_step_kw,
         )
 
         effective_import_cap = None
@@ -1572,6 +1598,7 @@ def _run_dynamic_programming(
                     current_sell_price=sell_price[t],
                     solar_production=solar_production[t],
                     import_cap_kwh=period_import_cap,
+                    charge_step_kw=charge_step_kw,
                 )
             )
             value_bypass = reward_bypass.reshape(-1) + V[t + 1][np.arange(n_states)]
@@ -1612,6 +1639,7 @@ def _run_dynamic_programming(
                 home_consumption=home_consumption[t],
                 ac_cap_kwh=ac_cap_kwh,
                 import_cap_kwh=period_import_cap,
+                charge_step_kw=charge_step_kw,
             )
             cover_feasible &= (
                 (next_soe_cover >= min_soe_kwh) & (next_soe_cover <= max_soe_kwh)
@@ -1628,6 +1656,7 @@ def _run_dynamic_programming(
                     current_sell_price=sell_price[t],
                     solar_production=solar_production[t],
                     import_cap_kwh=period_import_cap,
+                    charge_step_kw=charge_step_kw,
                 )
             )
             if effective_import_cap is not None:
@@ -2803,6 +2832,7 @@ def optimize_battery_schedule(
                 import_cap_kwh=(
                     import_cap_kwh[window.end] if import_cap_kwh is not None else None
                 ),
+                charge_step_kw=capabilities.charge_rate_step_kw(battery_settings),
             )
         hourly_results, reward_objective_cost = _replay_accounting_pass(
             horizon=horizon,

@@ -61,6 +61,7 @@ def test_vectorized_evaluator_matches_the_selectors_scalar_physics(
     means the DP optimizes one plan and the replay executes another.
     """
     settings = make_battery_settings(inverter_max_ac_power_kw=5.0)
+    charge_step_kw = DEFAULT_CAPABILITIES.charge_rate_step_kw(settings)
     soes = np.arange(settings.min_soe_kwh, settings.max_soe_kwh, 1.3)
     powers = np.array([-10.0, -3.0, -0.2, 0.0, 0.1, 4.0, 10.0])
 
@@ -73,6 +74,7 @@ def test_vectorized_evaluator_matches_the_selectors_scalar_physics(
         home_consumption=home,
         ac_cap_kwh=_effective_ac_cap_kwh(settings, DT),
         import_cap_kwh=import_cap_kwh,
+        charge_step_kw=charge_step_kw,
     )
     grid_reward, grid_imported, grid_exported = _compute_reward_grid(
         powers.reshape(1, -1),
@@ -85,6 +87,7 @@ def test_vectorized_evaluator_matches_the_selectors_scalar_physics(
         current_sell_price=0.4,
         solar_production=solar,
         import_cap_kwh=import_cap_kwh,
+        charge_step_kw=charge_step_kw,
     )
 
     for i, soe in enumerate(soes):
@@ -98,6 +101,7 @@ def test_vectorized_evaluator_matches_the_selectors_scalar_physics(
                 home_consumption=home,
                 ac_cap_kwh=_effective_ac_cap_kwh(settings, DT),
                 import_cap_kwh=import_cap_kwh,
+                charge_step_kw=charge_step_kw,
             )
             assert grid_next_soe[i, j] == scalar_next_soe, (
                 f"next_soe drift at soe={soe}, power={power}: "
@@ -116,6 +120,7 @@ def test_vectorized_evaluator_matches_the_selectors_scalar_physics(
                 sell_price=[0.4],
                 cost_basis=0.4,
                 import_cap_kwh=import_cap_kwh,
+                charge_step_kw=charge_step_kw,
             )
             assert grid_reward[i, j] == scalar_reward, (
                 f"reward drift at soe={soe}, power={power}: "

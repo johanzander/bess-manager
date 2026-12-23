@@ -269,7 +269,7 @@ solax_modbus passes the number through, so this comes from field data:
 | Install | Rating (30016) | Rating (30026) | Battery limit | Measured 100% |
 |---------|----------------|----------------|---------------|---------------|
 | SPH 10000TL3 BH-UP, ARK 12.5 kWh (GEN3) | 10 kW ¹ | 10 kW ¹ | 6.4 kW | ≈ 10 kW (±5% ≈ 500 W) |
-| MID-17KTL3-XH, 4 APX modules (GEN4) | 17 kW | 15 kW | 10 kW | 10 kW (+33% ≈ 3.2 kW, +9% ≈ 0.85 kW) |
+| MID-17KTL3-XH, 4 APX modules (GEN4) | 17 kW | 15 kW | 10 kW | 10 kW both ways (+30% ≈ 2.96 kW, -30% ≈ 3.03 kW, +100% ≈ 9.6 kW) |
 | MOD 10KTL3-XH, 15 kWh (GEN4) ² | 10 kW | 7.5 kW | ≈ 7.5 kW | ≈ 7.25-7.75 kW |
 | MIN-3600TL-XH, 10 kWh (GEN4) | 3.6 kW | not read | ≈ 5 kW | 3.6 kW (as reported) |
 
@@ -300,7 +300,8 @@ Registers that look like the answer but aren't:
 Still open:
 - GEN3 rests on one install, at ±5% only. Single-phase SPH is unmeasured, and
   there 30016 and 30026 differ (6 kW and 3 kW on an SPH 6000).
-- Discharge scaling on GEN4 is unmeasured.
+- Discharge scaling on GEN4 is measured on the MID only, at -30%. House load was
+  also about 3 kW then, but 31212 dropping to exactly 3,000 W confirms the base.
 - solax_modbus exposes neither 30016 nor 30026. A sensor for 30016 there would
   let BESS read the GEN3 rating instead of asking for it.
 

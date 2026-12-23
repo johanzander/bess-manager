@@ -18,6 +18,8 @@ interface AIStatus {
   model: string;
 }
 
+const STATUS_RETRY_MS = 30_000;
+
 export function useAIChat() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -27,17 +29,33 @@ export function useAIChat() {
   const [contextSummary, setContextSummary] = useState<string>('');
   const abortRef = useRef<AbortController | null>(null);
 
-  // Check if AI is configured on mount.
-  const checkStatus = useCallback(async () => {
+  // Check whether AI is configured. A failed request means the status is
+  // unknown, not "not configured" — leave it unset so the caller can retry.
+  const checkStatus = useCallback(async (): Promise<boolean> => {
     try {
       const res = await api.get('/api/ai/chat/status');
       setStatus(res.data);
-    } catch {
-      setStatus({ configured: false, enabled: false, model: '' });
+      return true;
+    } catch (err) {
+      console.error('AI chat status check failed:', err);
+      return false;
     }
   }, []);
 
-  useEffect(() => { checkStatus(); }, [checkStatus]);
+  // Check on mount and keep retrying until one check succeeds (#979).
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const run = async () => {
+      const ok = await checkStatus();
+      if (!ok && !cancelled) timer = setTimeout(run, STATUS_RETRY_MS);
+    };
+    run();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [checkStatus]);
 
   const startSession = useCallback(async () => {
     setError(null);

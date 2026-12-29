@@ -60,6 +60,7 @@ from . import time_utils
 from .battery_system_manager import BatterySystemManager
 from .debug_findings import build_key_findings
 from .health_check import run_system_health_checks
+from .settings import PRICE_SETTINGS_WINDOW_FIELDS
 
 logger = logging.getLogger(__name__)
 
@@ -596,7 +597,13 @@ class DebugDataAggregator:
             Price settings as dictionary
         """
         try:
-            return asdict(self.system.price_settings)
+            settings = asdict(self.system.price_settings)
+            for window_key in PRICE_SETTINGS_WINDOW_FIELDS:
+                for window in settings[window_key]:
+                    months = window.pop("months")
+                    if months:
+                        window["months"] = list(months)
+            return settings
         except Exception as e:
             logger.warning("Failed to serialize price settings: %s", e)
             return {}

@@ -100,6 +100,182 @@ test.describe('Settings Page', () => {
     expect(await guardsUnload()).toBe(false);
   });
 
+  test('legacy pricing settings load with neutral export defaults and unchanged prices', async ({ page }) => {
+    const response = await page.request.get('/api/settings');
+    expect(response.status()).toBe(200);
+    const settings = await response.json();
+    const prices = settings.electricityPrice;
+
+    // The local stack starts from a copy of the legacy CI settings file, which
+    // has non-default buy values but none of the new export-pricing fields.
+    expect(prices).toMatchObject({
+      markupRate: 0.08,
+      vatMultiplier: 1.25,
+      additionalCosts: 1.03,
+      taxReduction: 0,
+      spotMultiplier: 1,
+      exportSpotMultiplier: 1,
+      exportVatMultiplier: 1,
+      exportAdditionalCosts: 0,
+      exportTimeWindows: [],
+      importTimeWindows: [],
+    });
+
+    await page.setViewportSize({ width: 375, height: 844 });
+    await page.goto('/settings?tab=pricing');
+    await expect(page.getByText('Loading settings')).not.toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('heading', { name: 'Price Calculation' })).toBeVisible();
+    const quarterBuyRow = page.getByRole('table', { name: /buy price preview/i })
+      .getByRole('row', { name: /^0\.25 / });
+    const quarterSellRow = page.getByRole('table', { name: /sell price preview/i })
+      .getByRole('row', { name: /^0\.25 / });
+    await expect(page.getByLabel('Import VAT', { exact: true })).toHaveValue('25');
+    await expect(quarterBuyRow.getByRole('cell').nth(1)).toHaveText('1.4425');
+    await expect(quarterSellRow.getByRole('cell').nth(1)).toHaveText('0.25');
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+
+    // The preview table stays within the mobile viewport, and its controls
+    // remain usable in both color modes.
+    const themeToggle = page.locator('header button[title^="Switch to"]');
+    const initialThemeAction = await themeToggle.getAttribute('title');
+    if (initialThemeAction?.startsWith('Switch to dark mode')) {
+      await themeToggle.click();
+    }
+    await expect(themeToggle).toHaveAttribute('title', /^Switch to light mode/);
+    await expect(page.getByRole('heading', { name: 'Price Calculation' })).toBeVisible();
+    await themeToggle.click();
+    await expect(themeToggle).toHaveAttribute('title', /^Switch to dark mode/);
+    await expect(page.getByTestId('export-price-adjustment-windows-editor').getByRole('button', { name: 'Add time window' })).toBeVisible();
+    const { pageWidth, viewportWidth } = await page.evaluate(() => ({
+      pageWidth: document.documentElement.scrollWidth,
+      viewportWidth: document.documentElement.clientWidth,
+    }));
+    expect(pageWidth).toBeLessThanOrEqual(viewportWidth);
+
+    const afterOpenResponse = await page.request.get('/api/settings');
+    expect(afterOpenResponse.status()).toBe(200);
+    const afterOpen = await afterOpenResponse.json();
+    expect(afterOpen.electricityPrice).toMatchObject(prices);
+  });
+
+  test('buy and sell windows preview and persist independently', async ({ page }) => {
+    const beforeResponse = await page.request.get('/api/settings');
+    expect(beforeResponse.status()).toBe(200);
+    const before = await beforeResponse.json();
+    const beforePrices = before.electricityPrice;
+    expect(beforePrices).toMatchObject({
+      exportVatMultiplier: 1,
+      exportAdditionalCosts: 0,
+      exportTimeWindows: [],
+    });
+
+    await page.goto('/settings?tab=pricing');
+    await expect(page.getByText('Loading settings')).not.toBeVisible({ timeout: 15_000 });
+
+    const sellEditor = page.getByTestId('export-price-adjustment-windows-editor');
+    const addWindow = sellEditor.getByRole('button', { name: 'Add time window' });
+    await addWindow.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('group', { name: 'Export window 1' })).toBeVisible();
+
+    await page.getByLabel('From (window 1)').fill('06:00');
+    await page.getByLabel('Until (window 1)').fill('22:00');
+    await page.getByLabel('+ Spot factor (window 1)').fill('0.5');
+    await page.getByLabel('+ Amount (window 1)').fill('0');
+    await page.getByLabel('Only when spot is (window 1)').selectOption('gt');
+    await page.getByLabel('Spot price threshold (window 1)').fill('0');
+
+    const buyEditor = page.getByTestId('import-price-adjustment-windows-editor');
+    await buyEditor.getByRole('button', { name: 'Add time window' }).click();
+    await buyEditor.getByLabel('+ Amount (window 1)').fill('-0.03');
+    await expect(page.getByTestId('buy-formulas')).toContainText('- 0.03');
+    await expect(page.getByTestId('sell-formulas')).toContainText('06:00 – 22:00');
+    const buyPreview = page.getByRole('table', { name: /buy price preview/i });
+    const sellPreview = page.getByRole('table', { name: /sell price preview/i });
+    const quarterBuyRow = buyPreview.getByRole('row', { name: /^0\.25 / });
+    const quarterSellRow = sellPreview.getByRole('row', { name: /^0\.25 / });
+    await expect(buyPreview.getByRole('columnheader')).toHaveText(['Spot', 'Base', '00:00 – 24:00']);
+    await expect(sellPreview.getByRole('columnheader')).toHaveText([
+      'Spot', 'Base', '00:00 – 06:00', '06:00 – 22:00', '22:00 – 24:00',
+    ]);
+    const buyBeforeVat = 0.25 * beforePrices.spotMultiplier + beforePrices.markupRate;
+    const baseBuy = buyBeforeVat * beforePrices.vatMultiplier + beforePrices.additionalCosts;
+    const adjustedBuy = (buyBeforeVat - 0.03) * beforePrices.vatMultiplier + beforePrices.additionalCosts;
+    await expect(quarterBuyRow.getByRole('cell')).toHaveText([
+      '0.25', String(Number(baseBuy.toFixed(4))), String(Number(adjustedBuy.toFixed(4))),
+    ]);
+    await expect(quarterSellRow.getByRole('cell')).toHaveText([
+      '0.25', '0.25', '0.25', '0.375', '0.25',
+    ]);
+
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText(/saved|success/i).first()).toBeVisible({ timeout: 5_000 });
+
+    const savedResponse = await page.request.get('/api/settings');
+    expect(savedResponse.status()).toBe(200);
+    const saved = await savedResponse.json();
+    expect(saved.electricityPrice.importTimeWindows).toEqual([
+      { start: '00:00', end: '00:00', spotFactor: 0, amount: -0.03, op: 'any', threshold: 0, months: [] },
+    ]);
+    expect(saved.electricityPrice.exportTimeWindows).toEqual([
+      {
+        start: '06:00',
+        end: '22:00',
+        spotFactor: 0.5,
+        amount: 0,
+        op: 'gt',
+        threshold: 0,
+        months: [],
+      },
+    ]);
+    expect(saved.electricityPrice).toMatchObject({
+      markupRate: beforePrices.markupRate,
+      vatMultiplier: beforePrices.vatMultiplier,
+      additionalCosts: beforePrices.additionalCosts,
+      taxReduction: beforePrices.taxReduction,
+      spotMultiplier: beforePrices.spotMultiplier,
+      exportSpotMultiplier: beforePrices.exportSpotMultiplier,
+      exportVatMultiplier: 1,
+      exportAdditionalCosts: 0,
+    });
+    expect(saved.energyProvider.provider).toBe(before.energyProvider.provider);
+
+    await page.reload();
+    await expect(page.getByText('Loading settings')).not.toBeVisible({ timeout: 15_000 });
+    await expect(sellEditor.getByLabel('From (window 1)')).toHaveValue('06:00');
+    await expect(buyEditor.getByLabel('+ Amount (window 1)')).toHaveValue('-0.03');
+
+    await page.getByRole('button', { name: 'Remove export window 1' }).click();
+    await expect(page.getByTestId('sell-formulas')).toHaveCount(0);
+    await expect(page.getByTestId('sell-formula')).toBeVisible();
+    await expect(quarterSellRow.getByRole('cell')).toHaveText(['0.25', '0.25', '0.25']);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText(/saved|success/i).first()).toBeVisible({ timeout: 5_000 });
+
+    const removedResponse = await page.request.get('/api/settings');
+    expect(removedResponse.status()).toBe(200);
+    const removed = await removedResponse.json();
+    expect(removed.electricityPrice.exportTimeWindows).toEqual([]);
+    expect(removed.electricityPrice.importTimeWindows).toEqual(saved.electricityPrice.importTimeWindows);
+    await buyEditor.getByRole('button', { name: 'Remove import window 1' }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    const clearedResponse = await page.request.get('/api/settings');
+    expect(clearedResponse.status()).toBe(200);
+    const cleared = await clearedResponse.json();
+    expect(cleared.electricityPrice).toMatchObject({
+      markupRate: beforePrices.markupRate,
+      vatMultiplier: beforePrices.vatMultiplier,
+      additionalCosts: beforePrices.additionalCosts,
+      taxReduction: beforePrices.taxReduction,
+      exportVatMultiplier: 1,
+      exportAdditionalCosts: 0,
+      importTimeWindows: [],
+      exportTimeWindows: [],
+    });
+    expect(cleared.energyProvider.provider).toBe(before.energyProvider.provider);
+  });
+
   test('editing battery capacity enables save and persists', async ({ page }) => {
     await page.goto('/settings');
     await expect(page.getByText('Loading settings')).not.toBeVisible({ timeout: 15_000 });

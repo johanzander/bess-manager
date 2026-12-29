@@ -98,7 +98,7 @@ const Navigation = () => {
   };
     
   return (
-    <div className="flex space-x-2">
+    <div className="flex gap-1 sm:gap-2">
       <Link 
         to="/" 
         className={`p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded flex items-center space-x-1 ${isActive('/')}`}
@@ -266,11 +266,9 @@ function App() {
         <div className="min-h-screen flex flex-col bg-gray-50 dark:bg-gray-900">
           <header className="bg-white dark:bg-gray-800 shadow sticky top-0 z-10">
             <div className="max-w-7xl mx-auto py-2 px-4 sm:px-6 lg:px-8">
-              <div className="flex justify-between items-center">
-                <div className="flex items-center space-x-4">
-                  <h1 className="text-2xl font-bold text-gray-900 dark:text-white">BESS</h1>
-                </div>
-                <div className="flex items-center space-x-4">
+              <div className="flex flex-wrap items-center justify-between gap-y-2">
+                <h1 className="text-[clamp(1rem,4.75vw,1.5rem)] font-bold text-gray-900 dark:text-white sm:text-2xl">BESS</h1>
+                <div className="flex flex-wrap items-center gap-2 sm:gap-4">
                   {/* Navigation Menu */}
                   <Navigation />
 

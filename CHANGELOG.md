@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Configurable buy and sell pricing** — preview both prices, add seasonal time windows, and configure export VAT and fees. ([#855](https://github.com/johanzander/bess-manager/issues/855))
+
 ### Fixed
 
 - **Growatt SPH (GEN3) via SolaX Modbus: charge and discharge power now match the plan** — these inverters scale power commands by the inverter's rating, not the battery's limit. After upgrading, set the new "Inverter Rated Power" in Settings → Battery; BESS does not control the inverter until it is set. GEN4 (MIN/MOD/MID) is unaffected. ([#976](https://github.com/johanzander/bess-manager/issues/976))

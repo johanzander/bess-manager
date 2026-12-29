@@ -289,25 +289,61 @@ For European users on a day-ahead dynamic tariff that follows the ENTSO-e Transp
 - **Prerequisites**: The [ENTSO-e Transparency Platform](https://github.com/JaccoR/hass-entso-e) HACS integration installed and configured with your area (e.g. Belgium). It creates an "Average electricity price" sensor, e.g. `sensor.belpex_h_average_electricity_price`.
 - **How it works**: BESS reads the `prices_today` and `prices_tomorrow` attributes from that single sensor. Each is a list of `{"time", "price"}` entries. Hourly data (PT60M, 24/day) is expanded to the internal 15-minute resolution; native quarterly data (PT15M, 96/day) is used as-is.
 - **Sensor**: The entity ID of the ENTSO-e average-price sensor. Auto-detected by Auto-Configure, or enter it manually.
-- **Prices & VAT**: ENTSO-e prices are wholesale spot prices in EUR/kWh and VAT-**exclusive** by default, so BESS applies the markup/VAT/fees below — just like Nord Pool. ⚠️ If you configured a custom VAT *modifyer* inside the ENTSO-e integration, its prices already include VAT; in that case set the BESS VAT Multiplier to 1.0 to avoid double-counting.
+- **Prices & VAT**: ENTSO-e prices are wholesale spot prices in EUR/kWh and VAT-**exclusive** by default, so BESS applies the markup/VAT/fees below — just like Nord Pool. ⚠️ If you configured a custom VAT *modifyer* inside the ENTSO-e integration, its prices already include VAT; in that case set buy-price VAT to 0% (a multiplier of 1.0) to avoid double-counting.
 
 #### Price Calculation
 
-Once BESS has the raw spot price from your provider, it applies your configured fees and taxes to compute the actual buy and sell prices used for optimization:
+For Nord Pool and ENTSO-e, BESS applies your pricing settings to the raw spot
+price for each period:
 
-- **Markup Rate**: Your energy provider's margin fee, applied before VAT. E.g. Tibber charges ~0.08 SEK/kWh, Ellevio ~0.15.
-- **VAT Multiplier**: The VAT factor. 1.25 = 25% (Sweden/Norway), 1.24 = 24% (Finland), 1.22 = 22% (Estonia), 1.20 = 20% (UK).
-- **Additional Costs**: Grid transfer fee + energy tax, summed as a single per-kWh value including VAT. E.g. E.ON: (0.2584 + 0.3600) × 1.25 = 0.773 SEK/kWh.
-- **Export Compensation**: Per-kWh payment from your grid operator when you sell surplus electricity. Check your energy bill, e.g. E.ON under "Producent/Självfaktura": 0.1988 SEK/kWh.
+- **Buy price → Supplier markup**: Your energy provider's margin fee, applied before VAT. E.g. Tibber charges ~0.08 SEK/kWh, Ellevio ~0.15.
+- **Buy price → VAT**: Enter the VAT percentage, e.g. 25 for 25% (a multiplier of 1.25).
+- **Buy price → Energy tax & per-kWh grid fees**: Enter the total fixed grid fees and energy tax per kWh, including VAT.
+- **Sell price → Export fee / compensation**: A per-kWh fee or payment applied before VAT. Positive values add compensation; negative values deduct a fee. Check your energy bill, e.g. E.ON under "Producent/Självfaktura": 0.1988 SEK/kWh.
+- **Sell price → VAT**: The VAT percentage applied to calculated export prices; 25 means a multiplier of 1.25.
+- **Sell price → Energy tax & per-kWh grid fees**: Enter the VAT-inclusive amount per kWh. A negative value deducts a fee; a positive value increases the payout.
+- **Spot multiplier**: Separate buy and sell factors applied to the raw spot price.
+- **Time window adjustments**: Independent rules for buy and sell prices, selected by local time and raw spot-price condition.
 
-The formulas:
+The formulas are:
 
-- **Buy price** = (spot + markup) × VAT multiplier + additional costs + hourly grid tariff
-- **Sell price** = spot + export compensation
+- **Buy price** = (spot × (buy spot multiplier + matching spot-factor
+  adjustments) + markup + matching amount adjustments) × import VAT multiplier
+  + additional costs + hourly grid tariff
+- **Sell price** = (spot × (sell spot multiplier + matching spot-factor
+  adjustments) + export compensation + matching amount adjustments) × export
+  VAT multiplier + export additional costs
 
-**Time-of-day grid tariff** (optional): if your grid operator charges a transport fee that varies by hour — e.g. Danish DSOs such as Radius, with low/high/peak bands — enable **Hourly grid tariff** under Settings → Electricity Pricing and enter the fee for each hour (per kWh, including VAT). Turn on **Separate summer and winter tariffs** to enter one profile for October–March and another for April–September. Remove the grid fee from Additional Costs so it is not counted twice; keep only the fixed parts (such as electricity tax) there.
+**Time windows** match the period's local start time and raw spot price, before
+any adjustments. Set **From** and **Until** on quarter-hour boundaries
+(`:00`, `:15`, `:30`, or `:45`). **From** is inclusive and **Until** is exclusive.
+A later start crosses midnight; equal times mean all day. Select all months or none for
+year-round use. Overnight windows check each period's own month. If several
+windows match, their **+ Spot factor** and **+ Amount** values are summed before
+VAT. At the exact threshold, “equal to” and the inclusive comparisons match;
+strictly greater or less than do not. Enter the threshold in your currency
+per kWh, excluding VAT, even if the source publishes per-MWh or VAT-inclusive
+rates.
 
-For Octopus Energy, prices are already final (VAT-inclusive, GBP/kWh). Markup, VAT, and Additional Costs are not applied — only Export Compensation is used.
+The **Preview** uses sample spot prices, not live rates. **Base** excludes
+time-window adjustments, and the other columns show their effect by time range.
+Use **Preview month** to see seasonal rules without changing your settings.
+The buy preview does not include the separate **Hourly grid tariff**.
+
+To model a seasonal grid fee with buy-side windows, choose **Any price** and
+enter the fee excluding VAT as **+ Amount**. If it uses the buy VAT rate, divide
+the VAT-inclusive fee by the VAT multiplier (e.g. 0.50 ÷ 1.25 = 0.40 per kWh).
+Don't also include that fee in **Hourly grid tariff** or **Energy tax & per-kWh grid fees**.
+
+Upgrading keeps your existing prices: the new settings default to 0% export
+VAT, zero additional export costs, and no time windows.
+
+**Octopus Energy** import rates and any separate export rates are used as-is.
+When no separate export rate is configured, BESS estimates the sell price from
+the import rate × sell spot multiplier + export compensation. Export VAT,
+additional costs, and time windows do not apply to that estimate.
+
+**Time-of-day grid tariff** (optional): enable **Hourly grid tariff** under Settings → Electricity Pricing and enter each hour's VAT-inclusive fee per kWh. **Separate summer and winter tariffs** lets you set profiles for April–September and October–March. Keep only the fixed charges in **Energy tax & per-kWh grid fees** to avoid counting the hourly fee twice.
 
 ### Consumption Prediction
 

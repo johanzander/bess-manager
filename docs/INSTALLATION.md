@@ -265,7 +265,7 @@ If you need to re-run the wizard later, click **Auto-Configure** on the **Settin
 All settings are available under the **Settings** page in the top navigation. There are five tabs:
 
 - **Integrations** — Inverter platform selection and sensor entity IDs for each integration
-- **Electricity Pricing** — Nordpool/Octopus/ENTSO-e provider, price area, VAT, markup, additional costs, tax reduction
+- **Electricity Pricing** — Price provider, price area, and buy and sell settings
 - **Battery** — Capacity, power limits, SOC range, cycle cost
 - **Home** — Consumption, currency, fuse size, voltage, phase count, safety margin
 - **System** — Demo mode, AI analyst, diagnostics and debug export
@@ -274,20 +274,9 @@ The sections below describe the key values you need to fill in.
 
 ### Nordpool Electricity Price Setup
 
-Nordpool prices are **VAT-exclusive** spot prices. The buy price is calculated as:
-
-```
-buy_price = (spot_price + markup_rate) × vat_multiplier + additional_costs
-```
-
-Set `vat_multiplier` to your country's VAT rate and `additional_costs` to your fixed per-kWh
-charges (grid fee, energy tax, etc.) already including VAT:
-
-| Country | VAT | `vat_multiplier` |
-|---------|-----|-----------------|
-| Sweden, Norway, Denmark, Finland | 25% | `1.25` |
-| Netherlands | 21% | `1.21` |
-| Germany | 19% | `1.19` |
+Enter the applicable VAT percentage and fixed per-kWh fees in **Settings →
+Electricity Pricing**. See [Price Calculation](USER_GUIDE.md#price-calculation)
+for the buy and sell formulas, time windows, and hourly grid tariffs.
 
 **Example for Sweden:**
 
@@ -300,23 +289,7 @@ electricity_price:
   tax_reduction: 0.0       # Swedish skattereduktion removed as of Jan 1 2026
 ```
 
-**How the raw spot price is converted to your buy and sell prices:**
-
-```
-Buy price  = (raw spot + markup) × VAT multiplier + additional costs
-Sell price = raw spot + tax reduction
-```
-
-**Note:** The markup is applied *before* VAT (it's ex-VAT), but the additional costs are already VAT-inclusive.
-
-**Explaining each field:**
-
-> **`markup_rate`** — Energy provider's margin/management fee charged per kWh (ex-VAT before VAT is applied).
-> Example: Tibber 0.08 (8 öre/kWh), Ellevio ~0.15.
-
-> **`vat_multiplier`** — The VAT tax factor. Set to 1.25 for 25% VAT (Sweden, Norway, Denmark, Finland), 1.20 for 20% (UK, some EU), etc.
-
-> **`additional_costs`** covers fixed per-kWh charges such as grid tariff and energy tax.
+> **`additional_costs`** covers fixed per-kWh charges such as a flat grid fee and energy tax.
 > The code adds this value directly to the buy price, so you must configure it as your **final total additional cost per kWh** (VAT included).
 >
 > **How to calculate `additional_costs` from your E.ON bill (or similar Swedish invoice):**
@@ -336,7 +309,7 @@ Sell price = raw spot + tax reduction
 > Your grid transfer fee and energy tax amounts vary by network operator and region.
 > Find these values on your electricity bill and recalculate as shown above.
 
-> **`tax_reduction`** (labeled as "Export Compensation" in the UI) is the per-kWh payment you receive from the grid operator when selling energy back to the grid.
+> **`tax_reduction`** (labeled as "Export fee / compensation" in the UI) is the per-kWh fee or payment applied when selling energy back to the grid.
 > The Swedish *skattereduktion* (tax reduction) was removed Jan 1 2026. What remains is **Nätnytta** (grid export benefit).
 >
 > Check your E.ON or other network operator invoice under "Producent/Självfaktura" (Producer/Self-invoice).

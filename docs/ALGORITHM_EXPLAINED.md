@@ -134,20 +134,10 @@ state grid, and this comparison exists purely to catch that.
 
 ## 4. The Economics, Explicitly
 
-**Buy and sell price** are derived from the spot price plus your configured
-contract terms:
-
-```
-buy_price  = (spot + markup) × VAT_multiplier + additional_costs
-sell_price = spot + export_compensation
-```
-
-(Provider-specific — some providers, like Octopus, already publish a final
-per-contract price with no separate formula needed.) Buy and sell price are
-often quite different for the same spot value, because markup and VAT
-typically apply to imports and not to exports — this asymmetry is real and
-is one reason a decision can look surprising if you're mentally using one
-price where the optimizer is using the other.
+The optimizer uses separate **buy and sell prices** for each period, not the raw
+spot price. Avoiding a grid import saves the buy price; exporting earns the sell
+price. They can differ even when the spot price is the same. See
+[Price Calculation](USER_GUIDE.md#price-calculation) for how those prices are set.
 
 **Three cost baselines** are used to measure how well the system is doing:
 

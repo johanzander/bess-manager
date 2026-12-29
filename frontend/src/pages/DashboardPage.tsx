@@ -11,6 +11,7 @@ import DeprecationBanner from '../components/DeprecationBanner';
 import { RuntimeFailureAlerts } from '../components/RuntimeFailureAlerts';
 import DateSelector from '../components/DateSelector';
 import api from '../lib/api';
+import { fetchDashboardData } from '../api/scheduleApi';
 import { useUserPreferences } from '../hooks/useUserPreferences';
 import { useRuntimeFailures } from '../hooks/useRuntimeFailures';
 import { useHealthRecoveries } from '../hooks/useHealthRecoveries';
@@ -158,33 +159,29 @@ export default function DashboardPage({
 
     try {
       // Fetch dashboard data, health summary, and historical data status concurrently
-      const [dashboardResponse, healthResponse, historicalResponse, settingsResponse] = await Promise.all([
-        api.get('/api/dashboard', {
-          params: { resolution: dataResolution, ...(dateParam ? { date: dateParam } : {}) },
-        }),
+      const [dashboard, healthResponse, historicalResponse, settingsResponse] = await Promise.all([
+        fetchDashboardData(dateParam, dataResolution),
         api.get('/api/dashboard-health-summary'),
         api.get('/api/historical-data-status'),
         api.get('/api/settings').catch(() => ({ data: null })),
       ]);
 
-      const response = dashboardResponse;
-      
-      if (response?.data) {
-        if (response.data.error === 'initializing') {
+      if (dashboard) {
+        if (dashboard.error === 'initializing') {
           // System just configured or restarting — init still running in background.
           setIsInitializing(true);
-          setInitStatus(response.data.status || "");
+          setInitStatus(dashboard.status || "");
           setDashboardData(null);
-        } else if (response.data.error === 'incomplete_data') {
+        } else if (dashboard.error === 'incomplete_data') {
           setIsInitializing(false);
           // Still set the data to what we have (may be partial or empty)
-          setDashboardData(response.data);
+          setDashboardData(dashboard);
           // Show a warning but continue loading the page
-          setError(`Warning: ${response.data.message} Some dashboard features might not display correctly.`);
+          setError(`Warning: ${dashboard.message} Some dashboard features might not display correctly.`);
         } else {
           // Normal successful response
           setIsInitializing(false);
-          setDashboardData(response.data);
+          setDashboardData(dashboard);
           setError(null);
         }
       } else {

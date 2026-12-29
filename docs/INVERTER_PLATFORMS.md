@@ -261,6 +261,50 @@ Verified against `wills106/homeassistant-solax-modbus`'s
 | `growatt_vpp_time` | number | 30408 | Fallback timer, minutes — reset every active period; reverts inverter to `load_first` on its own if BESS stops writing |
 | `growatt_vpp_power` | number | 30409 | Power target, -100..100% (negative=discharge/export, positive=charge) |
 
+**Percent base (issue [#976](https://github.com/johanzander/bess-manager/issues/976)):**
+what 100% on 30409 stands for differs by generation. Growatt's VPP protocol
+(V2.03) gives only the range [-100, 100] and never says of what, and
+solax_modbus passes the number through, so this comes from field data:
+
+| Install | Rating (30016) | Rating (30026) | Battery limit | Measured 100% |
+|---------|----------------|----------------|---------------|---------------|
+| SPH 10000TL3 BH-UP, ARK 12.5 kWh (GEN3) | 10 kW ¹ | 10 kW ¹ | 6.4 kW | ≈ 10 kW (±5% ≈ 500 W) |
+| MID-17KTL3-XH, 4 APX modules (GEN4) | 17 kW | 15 kW | 10 kW | 10 kW both ways (+30% ≈ 2.96 kW, -30% ≈ 3.03 kW, +100% ≈ 9.6 kW) |
+| MOD 10KTL3-XH, 15 kWh (GEN4) ² | 10 kW | 7.5 kW | ≈ 7.5 kW | ≈ 7.25-7.75 kW |
+| MIN-3600TL-XH, 10 kWh (GEN4) | 3.6 kW | not read | ≈ 5 kW | 3.6 kW (as reported) |
+
+¹ From register scans of other SPH 10000TL3 units, not the measured one.
+² [Growatt_ModbusTCP#373](https://github.com/0xAHA/Growatt_ModbusTCP/issues/373).
+
+- **GEN4 (MIN/MOD/MID):** the battery's limit, capped by the inverter. BESS
+  scales by Max Charge / Discharge Power, so that must be the real limit:
+  about 2.5 kW per APX module, never above the inverter's rating. Set too low,
+  every partial command delivers more than planned (#911).
+- **GEN3 (SPH):** the inverter's rating. It is the "Inverter Rated Power"
+  setting (`inverter_rated_power_kw`), shown only on this platform. BESS
+  refuses to plan or write, and the health check reports an ERROR, until it is
+  set.
+
+The controller declares 1% of the base as its rate step, so the optimizer plans
+on the grid the hardware executes.
+
+Registers that look like the answer but aren't:
+- **30016 / 30026** (inverter / BDC rating) fit three-phase GEN3, where the two
+  are equal in every scan seen, but not GEN4. On GEN4 30026 also changed
+  meaning: on VPP 2.02 it followed the active module count, on 2.05 it is fixed.
+- **31210 / 31212** (allowed charge / discharge power) is a live BMS limit. It
+  falls near full charge, when modules sleep, and follows the VPP command while
+  one runs. On three-phase GEN3 it is battery voltage × 25 A, about 6.4 kW on
+  the measured install, so it can't explain that unit's 10 kW.
+
+Still open:
+- GEN3 rests on one install, at ±5% only. Single-phase SPH is unmeasured, and
+  there 30016 and 30026 differ (6 kW and 3 kW on an SPH 6000).
+- Discharge scaling on GEN4 is measured on the MID only, at -30%. House load was
+  also about 3 kW then, but 31212 dropping to exactly 3,000 W confirms the base.
+- solax_modbus exposes neither 30016 nor 30026. A sensor for 30016 there would
+  let BESS read the GEN3 rating instead of asking for it.
+
 **Intent → VPP mapping** (originally mirrored `SolaxController`; `LOAD_SUPPORT`
 has since diverged — see "LOAD_SUPPORT semantics" below — plus a
 `block_passive_charging` distinction at rate=0 — see "SOLAR_EXPORT

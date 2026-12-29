@@ -2,8 +2,12 @@
 import api from '../lib/api';
 import { FormattedValue, PerformanceResult } from '../types';
 
+// A request older than this may have stalled (e.g. a dropped connection), so the
+// next poll sends its own instead of waiting on it.
+const MAX_SHARED_REQUEST_AGE_MS = 30_000;
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const inFlightDashboardRequests = new Map<string, Promise<any>>();
+const inFlightDashboardRequests = new Map<string, { startedAt: number; request: Promise<any> }>();
 
 /**
  * Fetch comprehensive dashboard data including schedule, energy flows, and financial metrics.
@@ -23,13 +27,19 @@ export const fetchDashboardData = (date?: string, resolution?: string) => {
 
   const key = JSON.stringify(params);
   const inFlight = inFlightDashboardRequests.get(key);
-  if (inFlight) return inFlight;
+  if (inFlight && Date.now() - inFlight.startedAt < MAX_SHARED_REQUEST_AGE_MS) {
+    return inFlight.request;
+  }
 
   const request = api
     .get('/api/dashboard', { params })
     .then(response => response.data)
-    .finally(() => inFlightDashboardRequests.delete(key));
-  inFlightDashboardRequests.set(key, request);
+    .finally(() => {
+      if (inFlightDashboardRequests.get(key)?.request === request) {
+        inFlightDashboardRequests.delete(key);
+      }
+    });
+  inFlightDashboardRequests.set(key, { startedAt: Date.now(), request });
   return request;
 };
 

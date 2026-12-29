@@ -61,4 +61,50 @@ describe('fetchDashboardData', () => {
     await expect(fetchDashboardData()).resolves.toEqual({ ok: true })
     expect(get).toHaveBeenCalledTimes(2)
   })
+
+  it('does not wait on a stalled request: a later poll sends its own', async () => {
+    vi.useFakeTimers()
+    try {
+      const stalled = deferred()
+      const get = vi
+        .spyOn(api, 'get')
+        .mockReturnValueOnce(stalled.promise as never)
+        .mockResolvedValueOnce({ data: { ok: true } } as never)
+
+      const first = fetchDashboardData()
+      vi.advanceTimersByTime(60_000)
+
+      await expect(fetchDashboardData()).resolves.toEqual({ ok: true })
+      expect(get).toHaveBeenCalledTimes(2)
+      stalled.resolve({ data: {} })
+      await first
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a stalled request that ends late does not drop the newer one', async () => {
+    vi.useFakeTimers()
+    try {
+      const stalled = deferred()
+      const newer = deferred()
+      const get = vi
+        .spyOn(api, 'get')
+        .mockReturnValueOnce(stalled.promise as never)
+        .mockReturnValueOnce(newer.promise as never)
+
+      const first = fetchDashboardData()
+      vi.advanceTimersByTime(60_000)
+      const second = fetchDashboardData()
+      stalled.resolve({ data: {} })
+      await first
+      const third = fetchDashboardData()
+      newer.resolve({ data: { ok: true } })
+
+      expect(await Promise.all([second, third])).toEqual([{ ok: true }, { ok: true }])
+      expect(get).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -41,9 +41,10 @@ repo="${REPO:-johanzander/bess-manager}"
 NUDGE_DAYS="${RHYTHM_NUDGE_DAYS:-14}"
 CLOSE_GRACE_DAYS="${RHYTHM_CLOSE_GRACE_DAYS:-14}"
 
-# FLOW POLICY: the WIP limit. 3 is deliberately aggressive -- with 7 in flight
-# it keeps dispatch shut until the fleet drains to 2, which is the point. A
-# variable so the tests can drive the boundary.
+# FLOW POLICY: the WIP limit. ADVICE, NEVER A FILTER: it is printed next to the
+# Ready items so whoever picks the next one can weigh finishing against
+# starting. It used to drop every Ready item, which hid a P1 (#981) behind
+# contributor PRs nobody here could finish.
 WIP_LIMIT="${RHYTHM_WIP_LIMIT:-3}"
 
 # FLOW POLICY: the Analysis WIP limit. The same "empty the board from the right"
@@ -217,8 +218,8 @@ actions=$(printf '%s' "$digest" | jq \
   # changed-file set, always an object, {} when there are no open PRs (Task
   # 5). $undiffable is non-empty when gh pr diff failed for at least one open
   # PR (backlog-digest.sh); when it is, the in-flight set is known to be
-  # INCOMPLETE, so collision cannot be safely evaluated for anything, and
-  # dispatch is held fleet-wide the same way over-WIP holds it.
+  # INCOMPLETE, so no Ready item can be called collision-free; each is still
+  # listed, as `collision_unknown`.
   (.in_flight_files // {}) as $in_flight
   | (.undiffable_prs // []) as $undiffable
   | (($undiffable | length) > 0) as $collision_unknown
@@ -284,6 +285,20 @@ actions=$(printf '%s' "$digest" | jq \
              why: "reporter replied \(.last_comment.days)d ago while awaiting them",
              detail: "re-check Definition of Ready; clear Awaiting if satisfied"}
        else empty end),
+
+    # SOMEONE OUTSIDE SPOKE LAST AND NOBODY ANSWERED. The rule above only sees a
+    # reply on a card that says `Awaiting: reporter`; new evidence also lands on
+    # cards parked on upstream or discussion, on cards with no wait at all, and
+    # from people other than the reporter (#880, #777, #812, #911). Skipped when
+    # another action already says to read the thread.
+    (if .last_comment != null
+        and (.last_comment.is_bot | not)
+        and .last_comment.author != $owner
+        and .awaiting != "reporter" and .awaiting != "maintainer"
+     then {issue: .number, action: "unanswered_reply",
+           why: "\(.last_comment.author) had the last word \(.last_comment.days)d ago (\(.column), awaiting \(.awaiting // "nothing"))",
+           detail: "read the thread: answer it, or update Awaiting, Priority or the scope to match what it says"}
+     else empty end),
 
     # Warn once, then close -- the Home Assistant stale-bot shape. The PO
     # nudge IS the warning (it says the issue closes after the grace period,
@@ -505,14 +520,17 @@ actions=$(printf '%s' "$digest" | jq \
     # exact (every open PR changed-file set); only the candidate half is
     # predicted, and a candidate with no prediction is not dispatchable -- a
     # proposal that cannot be checked is a proposal to find out by colliding.
-    # $collision_unknown holds dispatch shut fleet-wide, same as $over_wip --
-    # one undiffable PR means the in-flight set may be missing entries, so no
-    # candidate can be safely cleared against it.
-    (if .column != "Ready for Dev" or $over_wip or $collision_unknown then empty
+    # Every branch emits: a Ready item is annotated here, never dropped. The WIP
+    # count is not consulted -- it is advice, printed once at the top.
+    (if .column != "Ready for Dev" then empty
      elif (.predicted_files | length) == 0
      then {issue: .number, action: "needs_touch_set",
-           why: "Ready for Dev but no predicted touch-set",
-           detail: "name the files from the Stage 2 analysis; no touch-set, no dispatch"}
+           why: "Ready for Dev, priority \(.priority), no predicted touch-set",
+           detail: "read the Stage 2 analysis, name the files, check them against the in-flight PRs, then judge whether to start it"}
+     elif $collision_unknown
+     then {issue: .number, action: "collision_unknown",
+           why: "Ready for Dev, priority \(.priority); PR(s) \($undiffable | map("#" + (. | tostring)) | join(", ")) could not be diffed",
+           detail: "check those PRs by hand for the same files, then judge whether to start it"}
      else
        ([ .predicted_files[] | select($in_flight[.] != null) ]) as $clash
        | ([ $items[] | select(.number != $i.number
@@ -541,7 +559,7 @@ actions=$(printf '%s' "$digest" | jq \
   + [ $undiffable[]
       | {pr: ., action: "undiffable_pr",
          why: "gh pr diff failed for this PR; the in-flight file set is incomplete",
-         detail: "dispatch is held for every Ready for Dev item until this PR diffs cleanly -- rerun the digest"}
+         detail: "no Ready for Dev item can be cleared of file collisions until this PR diffs cleanly -- rerun the digest"}
     ]
 
   # A CARD whose issue or PR is no longer open (#707 / #638). The digest
@@ -885,11 +903,13 @@ actions=$(printf '%s' "$digest" | jq \
             or .action == "resolve_conflict" or .action == "undiffable_pr" then 2
        elif .action == "resume_implementation" or .action == "prune_worktree" then 3
        elif .action == "dispatchable" or .action == "queued_behind"
-            or .action == "cluster" or .action == "needs_touch_set" then 4
+            or .action == "cluster" or .action == "needs_touch_set"
+            or .action == "collision_unknown" then 4
        # refire_analyze finishes an Analysis item that stalled; it ranks with
        # the other Analysis-column actions. (A given item is either this or
        # autonomous_analyze, never both -- a prior analyze comment decides.)
-       elif .action == "recheck_ready" or .action == "surface_discussion"
+       elif .action == "recheck_ready" or .action == "unanswered_reply"
+            or .action == "surface_discussion"
             or .action == "nudge_reporter" or .action == "close_stale"
             or .action == "refire_analyze"
             or .action == "autonomous_analyze" then 5
@@ -904,6 +924,14 @@ actions=$(printf '%s' "$digest" | jq \
        # rank 6 grooming actions, so a gap like that is conspicuous in the
        # output instead of quietly blending into last place.
        else 9 end)})
+
+  # Title and priority travel with every action, so the list can be judged
+  # without opening each issue.
+  | map(. as $a
+        | ([ if $a.issue then $items[] | select(.number == $a.issue)
+             else $prs[] | select(.number == $a.pr) end ] | first) as $subject
+        | . + {title: $subject.title, priority: $subject.priority})
+  | ([ .[] | .issue | values ]) as $listed
 
   | {
       due: length,
@@ -921,11 +949,18 @@ actions=$(printf '%s' "$digest" | jq \
                 error: (if $tooling_error == "" then null else $tooling_error end)},
       # PRs whose diff could not be read this pass -- see $collision_unknown
       # above. Reported the same way $wip is: a count and the list, on every
-      # path, because a suppressed dispatch queue that does not say why is
-      # the failure this exists to prevent.
+      # path, because it is why Ready items read as `collision_unknown`.
       undiffable: $undiffable,
       by_action: (group_by(.action) | map({key: .[0].action, value: length}) | from_entries),
-      actions: sort_by(.rank, .action, (.issue // .pr)),
+      actions: sort_by(.rank, .action, (.priority // "P9"), (.issue // .pr)),
+      # EVERY OTHER OPEN ISSUE. The rules above notice known situations; an
+      # item no rule describes is not an item nobody needs to look at (#688 was
+      # a P1 in Backlog). actions + unlisted always covers the whole digest.
+      unlisted: ([ $items[]
+        | select(.number as $n | $listed | index($n) | not)
+        | {issue: .number, title, column, priority, awaiting, blocked,
+           quiet_days: quiet_days}
+      ] | sort_by((.priority // "P9"), .issue)),
       # The PRs suppressed by a board decision, reported as a COUNT AND A LIST
       # rather than dropped. Silently vanishing would trade one failure for
       # another: the point is to stop re-asking about a settled decision, not
@@ -980,12 +1015,10 @@ deferred_line=$(printf '%s' "$actions" | jq -r '.deferred
          + (map("#" + (.pr | tostring) + " " + .why) | join("; ")) + ")"
     end')
 
-# Reported on every path, including "nothing due" -- a suppressed dispatch
-# queue is exactly the moment the operator needs to know why the pass looks
-# empty.
+# Reported on every path, including "nothing due".
 wip_line=$(printf '%s' "$actions" | jq -r '.wip
   | if .over then "  WIP " + (.count|tostring) + "/" + (.limit|tostring)
-                  + " -- finish before starting; dispatch suppressed"
+                  + " -- over the guideline; weigh finishing against starting, Ready items are still listed"
     else "  WIP " + (.count|tostring) + "/" + (.limit|tostring) end')
 
 # Same contract as $wip_line: printed on every path, including "nothing due", so
@@ -1006,13 +1039,27 @@ tooling_line=$(printf '%s' "$actions" | jq -r '.tooling
     then "  TOOLING freshness unknown -- " + .error
     else "" end')
 
-# Also reported on every path, same reasoning as $wip_line: a non-empty
-# undiffable set silently holds every dispatchable action shut, and that is
-# exactly the moment the operator needs to be told why.
+# Also reported on every path: it is why Ready items read as
+# `collision_unknown`.
 undiffable_line=$(printf '%s' "$actions" | jq -r '.undiffable
   | if length == 0 then ""
     else "  undiffable PRs: " + (map("#" + (. | tostring)) | join(", "))
-         + " -- collision cannot be evaluated; dispatch suppressed"
+         + " -- file collisions cannot be ruled out"
+    end')
+
+# Every open issue the action list does not name. Printed on every path. The
+# `- #N` shape is deliberate: backlog-gate.sh starts a paid pass for each new
+# `##N action` line, and a roster line must never look like one.
+unlisted_block=$(printf '%s' "$actions" | jq -r '.unlisted
+  | if length == 0 then ""
+    else "  NO RULE FIRED for these " + (length | tostring)
+         + " open issues -- judge them too:\n"
+         + (map("  - #" + (.issue | tostring) + " " + (.priority // "no priority")
+                + " " + .column + ": " + .title
+                + " [quiet " + (.quiet_days | tostring) + "d"
+                + (if .awaiting then ", awaiting " + .awaiting else "" end)
+                + (if .blocked then ", blocked" else "" end) + "]")
+            | join("\n"))
     end')
 
 due=$(printf '%s' "$actions" | jq -r '.due')
@@ -1023,6 +1070,7 @@ if [ "$due" -eq 0 ]; then
     [ -n "$tooling_line" ] && printf '%s\n' "$tooling_line"
     [ -n "$undiffable_line" ] && printf '%s\n' "$undiffable_line"
     [ -n "$deferred_line" ] && printf '%s\n' "$deferred_line"
+    [ -n "$unlisted_block" ] && printf '\n%s\n' "$unlisted_block"
     exit 0
 fi
 
@@ -1035,7 +1083,8 @@ printf '%s' "$actions" | jq -r '
   "",
   (.by_action | to_entries | map("  \(.key): \(.value)") | join("\n")),
   "",
-  (.actions[] | "  \(if .pr then "PR #\(.pr)" else "##\(.issue)" end) \(.action)\n      why: \(.why)\n      do : \(.detail)")
+  (.actions[] | "  \(if .pr then "PR #\(.pr)" else "##\(.issue)" end) \(.action)\n      what: \(.title // "(no open issue or PR)")\(if .priority then " [\(.priority)]" else "" end)\n      why: \(.why)\n      do : \(.detail)")
 '
 [ -n "$deferred_line" ] && printf '\n%s\n' "$deferred_line"
+[ -n "$unlisted_block" ] && printf '\n%s\n' "$unlisted_block"
 exit 0

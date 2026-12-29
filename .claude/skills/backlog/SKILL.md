@@ -327,9 +327,15 @@ The one that carries work from incoming to a **ready PR**. Start here on every
     scripts/backlog-rhythm.sh
 
 It answers "what is due right now" deterministically — every rule is a
-comparison over the digest, so a quiet backlog costs one process instead of a
-model pass, and `RHYTHM: nothing due.` is a legitimate noop tick. **Do not
-re-derive these by reading issues; act on what it lists.**
+comparison over the digest, so act on what it lists rather than re-deriving it.
+
+**Then judge everything else.** The output ends with `NO RULE FIRED for these N
+open issues`: every open issue the actions above do not name. Rules only notice
+situations someone thought of; choosing what to progress is your judgement over
+the *whole* list. Read it every pass, open any P1 or anything that looks wrong
+where it sits, and say in the report what should move and why. Never report
+"nothing to do" or "work is on hold" from the action list alone — a pass did,
+and missed a P1 (#981) that was analysed and ready to build.
 
 **Prefer the gate to a long-lived `/loop` for unattended runs** (#960).
 `scripts/backlog-gate.sh`, scheduled hourly by launchd, runs this script with
@@ -370,7 +376,7 @@ than sorted alphabetically, and printed in that order. Who does what:
 | `request_review` | out of draft and unreviewed: never reviewed, or commits landed after the last verdict (an APPROVED or CHANGES_REQUESTED covers the commit it was given on; a later merge of main is not new code, the same call as advance-pr's push-after-approval rule). **Fire it without asking** — see Autonomous spend. Same-repo PRs: `scripts/request-pr-review.sh <n>`. Fork PRs: the bot refuses them, so run `/code-review <n>` locally and post the verdict as a **formal review**, `scripts/gh-agent.sh --as dev pr review <n> --approve` or `--request-changes` with the findings, never a plain comment, which the next pass cannot read. **Never report an unreviewed PR as ready to merge** — the draft flag is not a review |
 | `rework_review` | changes requested on the current head. Same-repo (out of draft): hand back to `/implement-issue <n>` (the linked issue) to address them. Fork, **draft or not**: nothing — only the contributor can push to their branch, no session of ours holds its context, and once they push and take it out of draft it turns into `request_review`. A fork is never `resume_implementation`, even when an issue it mentions is on the board (#879) |
 | `resolve_conflict` | `CONFLICTING`, which also means the PR produced **no CI run at all**. A conflicted **draft** routes to `/advance-pr <n>` — only it performs the board write that records a semantic-conflict escalation, where `sweep-prs` would only report into a chat transcript and write nothing. A conflicted **non-draft** PR has already left the review loop, so it still goes to `sweep-prs`, or resolve directly if the diff is ours |
-| `undiffable_pr` | `gh pr diff` failed for this PR, so the in-flight file set is incomplete. Dispatch is held **fleet-wide** until it clears — not just for this PR's own issue. Re-run the digest; if it recurs, the PR itself needs attention (deleted fork head, rate limit) |
+| `undiffable_pr` | `gh pr diff` failed for this PR, so the in-flight file set is incomplete and Ready items with a predicted touch-set read `collision_unknown` until it clears. Re-run the digest; if it recurs, the PR itself needs attention (deleted fork head, rate limit) |
 | `resume_implementation` | One action name, three shapes, routed to the cheapest tool that is actually safe. A **live worktree with no PR** (a session died mid-issue — and `stale_worktree` is false; a dead branch is `prune_worktree`, not this) is `/implement-issue <n>` — a real session, because the implementation itself is unfinished, and Step 0 resumes the branch from the earliest incomplete step. A **draft PR whose next step is mechanical** — no review yet, a review still in flight, or an approved draft with checks not yet green — is `/advance-pr <n>` directly: request the review, resolve a conflict, or flip it ready, in one cheap step, no session. A **draft PR carrying `CHANGES_REQUESTED`** is `/implement-issue <n>` — the one PR shape that stays there, because only that session holds the Step 2 diagnosis and Step 3 scope assessment needed to tell a real review finding apart from a decision Step 3 already made and rejected on purpose; `advance-pr` itself always hands a `CHANGES_REQUESTED` draft straight back to `/implement-issue <n>` too, whatever caller invoked it, so dispatching there directly from here just skips the redundant round trip through `advance-pr`. Never restart any of the three, the branch commits are the only copy |
 | `prune_worktree` | the worktree's own branch is dead — merged, or its PR closed unmerged (the `why` line quotes `stale_worktree_reason`); it is rot, not progress. Hand to `sweep-prs` |
 | `refire_analyze` | a `@claude-bot analyze` trigger is on the issue but Stage 2 never completed — still `ready-for-analysis`, no `analyzed` / `needs-human-review` label, and the trigger is older than the staleness window (`RHYTHM_ANALYZE_STALE_HOURS`, default 6h). The usual cause is the workflow being out of API credit at the time. Under `/loop` this is a plain retry: re-post `@claude-bot analyze` as the PO. **Not** a maintainer escalation. A trigger younger than the window is a run that may still be working — the pass fires neither this nor `autonomous_analyze` and just waits |
@@ -379,7 +385,9 @@ than sorted alphabetically, and printed in that order. Who does what:
 | `queued_behind` | do nothing; it is correctly waiting on an in-flight PR that already touches one of its predicted files. Recheck once that PR lands |
 | `cluster` | dispatch the named items as **one** unit of work — one branch, one PR. Two Ready items that predict overlapping files cost less merged into one dispatch than as two PRs plus a conflict |
 | `needs_touch_set` | *Ready for Dev* but no predicted touch-set. **There is currently no board field or digest computation that carries `predicted_files`** — `backlog-digest.sh` never emits it, so this fires unconditionally for every `Ready for Dev` item today, and `dispatchable`/`queued_behind`/`cluster` cannot fire until that plumbing exists. Name the files from the Stage 2 analysis (or the issue text) in your dispatch proposal by hand rather than trusting this action to clear on its own |
+| `collision_unknown` | *Ready for Dev* with a predicted touch-set, but an open PR could not be diffed. Check that PR's files by hand, then judge the item like any other |
 | `recheck_ready` | the reporter answered: re-check Definition of Ready, clear `Awaiting` if satisfied |
+| `unanswered_reply` | someone outside the project had the last word, whatever the card says — new evidence lands on cards awaiting `upstream`, on cards with no wait, and from people other than the reporter (#880, #777, #812). Read the thread, then update `Awaiting`, `Priority` or the scope to match it. Reply as the PO only with what GitHub already shows (received, tracked in #N, fixed in #N); a reply that commits us to an approach is the maintainer's, so list it under *Needs you*. Clears when we have the last word |
 | `surface_discussion` | read the thread, then post a summary with the open question as a PO comment (`gh-agent.sh --as po`) ending in the line `<!-- bess:discussion-summary -->`, and list it under *Needs you*. The marker makes it fire once — without it the pass re-posts every fortnight. **Never auto-close an open conversation** |
 | `nudge_reporter` | the stale warning, once, as the PO identity (`gh-agent.sh --as po issue comment`): restate what we still need from them, say the issue will be closed in 14 days without a reply, and end the body with the line `<!-- bess:stale-warning -->`. **The close keys off that marker** — a PO comment without it (a plain request for a log) never starts the grace period, so nobody is closed without being told |
 | `close_stale` | the PO's marked warning went unanswered for the grace period (`RHYTHM_CLOSE_GRACE_DAYS`, default 14). **Read the thread first** ("Verify before a public write", rule 1) — if the ball is really with us, set `Awaiting` right instead. Otherwise comment as the PO — closing for lack of response; if it still applies, open a new issue with the requested information and link this one (the digest reads open issues only, so never promise a reopen) — then `scripts/gh-agent.sh --as po issue close <n> --reason "not planned"`. The card follows on the next pass as `move_card` |
@@ -421,15 +429,16 @@ it" and did neither, although the table above authorises both. So, unattended:
   see Autonomous spend), `mark_ready`, `resume_implementation` when its detail
   is `/advance-pr <n>`, `resolve_conflict`, `prune_worktree`,
   `autonomous_analyze`, `refire_analyze`, `announce_verification`,
-  `recheck_ready`, `surface_discussion`, `nudge_reporter`, `close_stale`, and
-  the grooming actions (`add_card`, `set_priority`, `set_awaiting`,
+  `recheck_ready`, `unanswered_reply`, `surface_discussion`, `nudge_reporter`,
+  `close_stale`, and the grooming actions (`add_card`, `set_priority`, `set_awaiting`,
   `triage_labels`, `move_card`, `archive_pr_card`). Each row's guard rails
   still apply — "Verify before a public write" means *read the thread, then
   write*, never *skip the write*.
 - **Report, do not start**: anything that needs a decision or a full session
   — `escalated*`, `awaiting_maintainer`, `resume_implementation` /
   `rework_review` whose detail is `/implement-issue`, and dispatch
-  (`dispatchable`, `cluster`, `needs_touch_set`).
+  (`dispatchable`, `cluster`, `needs_touch_set`, `collision_unknown`). For
+  dispatch, recommend which to start first and why, limit or no limit.
 - **Nothing to do**: a fork's `rework_review`, `queued_behind`,
   `analysis_deferred` — list them under *Waiting on others*, not as asks.
 
@@ -560,7 +569,7 @@ analysis**, and enters at the front of `Ready for Dev`. But it **displaces** a
 feature from dispatch rather than being dispatched alongside one — this is
 what stops "prioritise bugs" from quietly becoming "unbounded WIP", which is
 the state the fleet above was in. `Verb: next` below applies this at ranking
-time; the WIP limit applies it at dispatch time.
+time.
 
 ### Rule 3 — Nothing starts that collides
 
@@ -573,16 +582,15 @@ strike the match.
 
 WIP counts `In Progress` + `In Review` **together** — a branch and its PR are
 one piece of work, not two, and counting them separately would silently double
-the limit. Above the limit, `dispatchable` is suppressed fleet-wide and the
-pass reports it on every path, same as the touch-set gate:
+the limit.
 
-    WIP 7/3 -- finish before starting; dispatch suppressed
+    WIP 7/3 -- over the guideline; weigh finishing against starting, Ready items are still listed
 
-Three is deliberately aggressive. With 7 in flight, dispatch stays shut until
-the fleet drains to 2 — the point is that the current jam has to clear before
-anything new starts. A limit low enough to hold also makes same-file
-collisions rare on its own, without the touch-set gate having to catch every
-one of them.
+**It is a guideline, never a filter.** Over the limit, prefer finishing — but
+Ready items stay listed, and a P1 or a cheap fix can still be the right next
+thing. Look at *what* fills the slots: contributor PRs waiting on their authors
+are not capacity we can free by waiting. Until #981 this limit dropped every
+Ready item from the output, and three contributor PRs hid a P1.
 
 ### The Analysis WIP limit: 8
 
@@ -615,9 +623,9 @@ Rank Backlog and Ready items in this order:
 3. **Cheap wins and batching** — prefer small and low-risk; group items
    touching the same subsystem, subject to the touch-set gate under Dispatch.
 
-Tiebreaker: release-blocking. Suppressed: `blocked`, anything awaiting a
-reporter, duplicates, and — per the WIP limit above — everything once
-`In Progress` + `In Review` is already at 3.
+Tiebreaker: release-blocking. Not candidates: `blocked`, anything awaiting a
+reporter, duplicates. Over the WIP guideline, still propose — and say what
+finishing first would look like instead.
 
 Propose the top 1–3 with reasoning. Then stop and wait — dispatch needs the
 maintainer's go-ahead.
@@ -637,12 +645,8 @@ dispatch from ever stopping to ask for a permission nobody can answer (the old
 `claude --bg` path hung exactly there). Implement-issue's Step 4 creates the
 branch in that clone directly.
 
-Gated three ways, and any one of them holds `dispatchable` shut:
+Two checks annotate a Ready item; neither hides it:
 
-- **The WIP limit.** `In Progress` + `In Review` at or above 3 suppresses
-  every `dispatchable` action fleet-wide; the pass reports `WIP n/3` on every
-  path so the reason is never silent. Unblocks only by something finishing —
-  a branch landing a PR, a PR merging.
 - **The collision gate.** `backlog-digest.sh` computes the exact **in-flight**
   file set — the union of `gh pr diff --name-only` over every open PR — and
   `backlog-rhythm.sh` checks each Ready item's **predicted** touch-set against
@@ -652,10 +656,10 @@ Gated three ways, and any one of them holds `dispatchable` shut:
   same file plus a conflict resolution. Unblocks when the in-flight PR lands,
   or by clustering.
 - **Undiffable PRs.** If `gh pr diff` fails for even one open PR, the
-  in-flight set is known incomplete, so collision cannot be safely evaluated
-  for *anything* — dispatch is held fleet-wide, the same way over-WIP holds
-  it, and the pass reports `undiffable_pr`. Unblocks by re-running the digest
-  once the PR diffs cleanly again.
+  in-flight set is known incomplete, so no item can be cleared of a collision:
+  Ready items with a predicted touch-set report `collision_unknown` and the
+  pass reports `undiffable_pr`. Clears by re-running the digest once the PR
+  diffs cleanly again.
 
 **A `dispatchable` proposal must carry its predicted touch-set.** No
 touch-set, no dispatch — the pass reports `needs_touch_set` instead. This

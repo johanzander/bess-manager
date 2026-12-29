@@ -230,6 +230,16 @@ actions=$(printf '%s' "$digest" | jq \
   # has spoken on for a month can look active and never age into a chase.
   def quiet_days: if .last_comment == null then .age_days else .last_comment.days end;
 
+  # Someone outside the project spoke last, so there is something to read.
+  def outside_last_word: .last_comment != null
+     and (.last_comment.is_bot | not)
+     and .last_comment.author != $owner;
+
+  # When that was, or null. It is printed on the action line, which is what
+  # backlog-gate.sh compares, so a NEWER reply on an issue already listed
+  # starts a pass instead of reading as nothing new.
+  def replied_at: if outside_last_word then .last_comment.at else null end;
+
   # TIER-1 READY: the evidence basis for the autonomous Stage 2 carve-out
   # below, and (negated) the suppressor of the reporter/discussion chases for
   # the same items. Every condition is EVIDENCE, never the board field: the
@@ -255,7 +265,7 @@ actions=$(printf '%s' "$digest" | jq \
     # thing in the pass. An escalation that ranks by column is an escalation
     # that waits, which defeats the valve.
     | (if .awaiting == "maintainer"
-     then {issue: .number, action: "escalated",
+     then {issue: .number, action: "escalated", since: replied_at,
            why: "awaiting the maintainer",
            detail: "read the open question on the issue and decide; or send it back to Analysis"}
      else empty end),
@@ -281,7 +291,7 @@ actions=$(printf '%s' "$digest" | jq \
     # listed before the chases on purpose — chasing someone who has already
     # replied is the worst output this pass could produce.
     (if .awaiting == "reporter" and (.last_comment.is_reporter // false)
-       then {issue: .number, action: "recheck_ready",
+       then {issue: .number, action: "recheck_ready", since: replied_at,
              why: "reporter replied \(.last_comment.days)d ago while awaiting them",
              detail: "re-check Definition of Ready; clear Awaiting if satisfied"}
        else empty end),
@@ -291,11 +301,10 @@ actions=$(printf '%s' "$digest" | jq \
     # cards parked on upstream or discussion, on cards with no wait at all, and
     # from people other than the reporter (#880, #777, #812, #911). Skipped when
     # another action already says to read the thread.
-    (if .last_comment != null
-        and (.last_comment.is_bot | not)
-        and .last_comment.author != $owner
-        and .awaiting != "reporter" and .awaiting != "maintainer"
-     then {issue: .number, action: "unanswered_reply",
+    (if outside_last_word
+        and .awaiting != "maintainer"
+        and ((.awaiting == "reporter" and .last_comment.is_reporter) | not)
+     then {issue: .number, action: "unanswered_reply", since: replied_at,
            why: "\(.last_comment.author) had the last word \(.last_comment.days)d ago (\(.column), awaiting \(.awaiting // "nothing"))",
            detail: "read the thread: answer it, or update Awaiting, Priority or the scope to match what it says"}
      else empty end),
@@ -334,7 +343,7 @@ actions=$(printf '%s' "$digest" | jq \
            detail: "comment as the PO, then close as not planned -- a reply reopens it"}
      elif .awaiting == "reporter"
         and (tier1_ready | not)
-        and ((.last_comment.is_reporter // false) | not)
+        and (outside_last_word | not)
         and ((.last_comment.marker // null) != "stale-warning")
         and quiet_days >= $nudge
      then {issue: .number, action: "nudge_reporter",
@@ -527,10 +536,6 @@ actions=$(printf '%s' "$digest" | jq \
      then {issue: .number, action: "needs_touch_set",
            why: "Ready for Dev, priority \(.priority), no predicted touch-set",
            detail: "read the Stage 2 analysis, name the files, check them against the in-flight PRs, then judge whether to start it"}
-     elif $collision_unknown
-     then {issue: .number, action: "collision_unknown",
-           why: "Ready for Dev, priority \(.priority); PR(s) \($undiffable | map("#" + (. | tostring)) | join(", ")) could not be diffed",
-           detail: "check those PRs by hand for the same files, then judge whether to start it"}
      else
        ([ .predicted_files[] | select($in_flight[.] != null) ]) as $clash
        | ([ $items[] | select(.number != $i.number
@@ -541,6 +546,10 @@ actions=$(printf '%s' "$digest" | jq \
          then {issue: .number, action: "queued_behind",
                why: "touches \($clash | join(", ")) which is already in flight",
                detail: "wait for the in-flight PR to land, or fold this into it"}
+         elif $collision_unknown
+         then {issue: .number, action: "collision_unknown",
+               why: "Ready for Dev, priority \(.priority); PR(s) \($undiffable | map("#" + (. | tostring)) | join(", ")) could not be diffed",
+               detail: "check those PRs by hand for the same files, then judge whether to start it"}
          elif ($peers | length) > 0
          then {issue: .number, action: "cluster",
                why: "overlaps Ready item(s) \($peers | map("#" + (. | tostring)) | join(", "))",
@@ -1083,7 +1092,7 @@ printf '%s' "$actions" | jq -r '
   "",
   (.by_action | to_entries | map("  \(.key): \(.value)") | join("\n")),
   "",
-  (.actions[] | "  \(if .pr then "PR #\(.pr)" else "##\(.issue)" end) \(.action)\n      what: \(.title // "(no open issue or PR)")\(if .priority then " [\(.priority)]" else "" end)\n      why: \(.why)\n      do : \(.detail)")
+  (.actions[] | "  \(if .pr then "PR #\(.pr)" else "##\(.issue)" end) \(.action)\(if .since then " @" + .since else "" end)\n      what: \(.title // "(no open issue or PR)")\(if .priority then " [\(.priority)]" else "" end)\n      why: \(.why)\n      do : \(.detail)")
 '
 [ -n "$deferred_line" ] && printf '\n%s\n' "$deferred_line"
 [ -n "$unlisted_block" ] && printf '\n%s\n' "$unlisted_block"

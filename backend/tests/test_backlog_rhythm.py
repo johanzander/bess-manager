@@ -180,7 +180,14 @@ def test_nudge_warns_then_close_after_the_grace_period(tmp_path: Path) -> None:
     nudge = _actions_for(
         _run(
             tmp_path,
-            [_item(2, labels=["b"], awaiting="reporter", last_comment=_comment(14))],
+            [
+                _item(
+                    2,
+                    labels=["b"],
+                    awaiting="reporter",
+                    last_comment=_comment(14, author="johanzander"),
+                )
+            ],
         ),
         2,
     )
@@ -200,7 +207,12 @@ def test_an_issue_is_never_closed_without_a_warning(tmp_path: Path) -> None:
     """However long it has been quiet, an issue whose last word is not the
     PO's warning gets the warning first -- never a close out of the blue.
     #777 sat 74 days on a maintainer question nobody had chased."""
-    item = _item(777, labels=["b"], awaiting="reporter", last_comment=_comment(74))
+    item = _item(
+        777,
+        labels=["b"],
+        awaiting="reporter",
+        last_comment=_comment(74, author="johanzander"),
+    )
     actions = _actions_for(_run(tmp_path, [item]), 777)
     assert "nudge_reporter" in actions
     assert "close_stale" not in actions
@@ -261,7 +273,12 @@ def test_the_chase_still_fires_without_a_pr(tmp_path: Path) -> None:
 
 
 def test_below_threshold_does_not_chase(tmp_path: Path) -> None:
-    item = _item(4, labels=["b"], awaiting="reporter", last_comment=_comment(13))
+    item = _item(
+        4,
+        labels=["b"],
+        awaiting="reporter",
+        last_comment=_comment(13, author="johanzander"),
+    )
     assert _actions_for(_run(tmp_path, [item]), 4) == set()
 
 
@@ -274,7 +291,9 @@ def test_quiet_time_is_measured_from_the_last_comment(tmp_path: Path) -> None:
         labels=["b"],
         awaiting="reporter",
         last_activity_days=0,  # something touched it today...
-        last_comment=_comment(40),  # ...but nobody has spoken in 40 days
+        last_comment=_comment(
+            40, author="johanzander"
+        ),  # ...but nobody has spoken in 40 days
     )
     assert "nudge_reporter" in _actions_for(_run(tmp_path, [item]), 5)
 
@@ -2320,7 +2339,7 @@ def test_the_roster_never_starts_a_gate_pass(tmp_path: Path) -> None:
     The roster is context for a pass, not a reason to start one."""
     out = _text(tmp_path, [_item(1)])
     assert "#1" in out
-    assert not re.search(r"^  (PR #|##)[0-9]+ [a-z_]+$", out, re.MULTILINE)
+    assert not re.search(r"^  (PR #|##)[0-9]+ [a-z_]+", out, re.MULTILINE)
 
 
 def test_an_unanswered_outside_reply_is_reported_whatever_the_card_says(
@@ -2362,3 +2381,49 @@ def test_a_reply_is_reported_once(tmp_path: Path) -> None:
     result = _run(tmp_path, items)
     assert _actions_for(result, 1) == {"recheck_ready"}
     assert _actions_for(result, 2) == {"escalated"}
+
+
+def test_an_outsiders_reply_is_read_not_nudged_over(tmp_path: Path) -> None:
+    """On a card awaiting the reporter, someone else may hold the last word.
+    `recheck_ready` does not cover that, and nudging the reporter over it would
+    bury what they said."""
+    item = _item(
+        812,
+        awaiting="reporter",
+        awaiting_source="board",
+        last_comment=_comment(20, author="contributor"),
+    )
+    assert _actions_for(_run(tmp_path, [item]), 812) == {"unanswered_reply"}
+
+
+def test_a_newer_reply_changes_the_action_line(tmp_path: Path) -> None:
+    """backlog-gate.sh starts a pass when an action line is new, so a second
+    reply on an issue already listed must not print the same line."""
+    lines = []
+    for at in ("2026-12-15T11:57:00Z", "2026-12-18T08:00:00Z"):
+        reply = {**_comment(1, author="contributor"), "at": at}
+        out = _text(tmp_path, [_item(880, last_comment=reply)])
+        lines += [line for line in out.splitlines() if "##880" in line]
+    assert lines == [
+        "  ##880 unanswered_reply @2026-12-15T11:57:00Z",
+        "  ##880 unanswered_reply @2026-12-18T08:00:00Z",
+    ]
+
+
+def test_a_known_collision_is_named_even_when_another_pr_is_undiffable(
+    tmp_path: Path,
+) -> None:
+    ready = _item(
+        1012,
+        column="Ready for Dev",
+        board_status="Ready for Dev",
+        labels=["bug", "analyzed"],
+        predicted_files=["core/bess/x.py"],
+    )
+    result = _run(
+        tmp_path,
+        [ready],
+        in_flight_files={"core/bess/x.py": [700]},
+        undiffable_prs=[614],
+    )
+    assert _actions_for(result, 1012) == {"queued_behind"}

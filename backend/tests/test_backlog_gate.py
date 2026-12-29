@@ -114,6 +114,17 @@ def test_a_resolved_action_that_recurs_is_new_again(tmp_path: Path) -> None:
     assert len(gate.passes()) == 2
 
 
+def test_a_newer_reply_on_a_listed_issue_starts_a_pass(tmp_path: Path) -> None:
+    """A second reply on an issue still listed for the first one is new
+    evidence (#983); the same reply an hour later is not."""
+    gate = Gate(tmp_path)
+    gate.run(_rhythm("880 unanswered_reply @2026-12-15T11:57:00Z"))
+    gate.run(_rhythm("880 unanswered_reply @2026-12-15T11:57:00Z"))
+    assert len(gate.passes()) == 1
+    gate.run(_rhythm("880 unanswered_reply @2026-12-18T08:00:00Z"))
+    assert len(gate.passes()) == 2
+
+
 def test_nothing_due_costs_nothing(tmp_path: Path) -> None:
     gate = Gate(tmp_path)
     proc = gate.run("RHYTHM: nothing due.\n  WIP 1/3\n")

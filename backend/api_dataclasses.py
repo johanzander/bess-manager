@@ -1181,6 +1181,8 @@ class APISetupCompletePayload(BaseModel):
     maxSoc: float | None = None
     maxChargeDischargePower: float | None = None
     cycleCost: float | None = None
+    # Inverter rated power (kW): Growatt GEN3's VPP percent base (#976)
+    inverterRatedPowerKw: float | None = None
     # Home settings
     currency: str | None = None
     consumption: float | None = None

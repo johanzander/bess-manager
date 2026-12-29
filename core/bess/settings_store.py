@@ -634,6 +634,7 @@ class SettingsStore:
             FREE_IMPORT_PRICE,
             INVERTER_AC_POWER_MARGIN,
             INVERTER_MAX_AC_POWER_KW,
+            INVERTER_RATED_POWER_KW,
             POWER_DOWN_EXPORT_KW,
             POWER_DOWN_EXPORT_MINUTES,
             SPOT_MULTIPLIER,
@@ -691,6 +692,7 @@ class SettingsStore:
                 ("efficiency_discharge", BATTERY_EFFICIENCY_DISCHARGE),
                 ("inverter_max_ac_power_kw", INVERTER_MAX_AC_POWER_KW),
                 ("inverter_ac_power_margin", INVERTER_AC_POWER_MARGIN),
+                ("inverter_rated_power_kw", INVERTER_RATED_POWER_KW),
             ):
                 if key not in battery:
                     battery[key] = default

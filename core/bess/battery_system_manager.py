@@ -107,7 +107,10 @@ from .settings import (
     peak_shaving_import_cap_per_period,
 )
 from .solax_controller import SolaxController
-from .solax_modbus_growatt_controller import SolaxModbusGrowattController
+from .solax_modbus_growatt_controller import (
+    SolaxModbusGrowattController,
+    SolaxModbusGrowattSphController,
+)
 from .solis_modbus_controller import SolisModbusController
 from .terminal_value import TerminalValueCurve, calculate_terminal_curve
 from .time_utils import (
@@ -581,10 +584,11 @@ class BatterySystemManager:
             return SolisModbusController(battery_settings=self.battery_settings)
         if self.inverter_platform == "huawei_solar_luna2000":
             return HuaweiController(battery_settings=self.battery_settings)
-        if self.inverter_platform in (
-            "solax_modbus_growatt_min",
-            "solax_modbus_growatt_sph",
-        ):
+        if self.inverter_platform == "solax_modbus_growatt_sph":
+            return SolaxModbusGrowattSphController(
+                battery_settings=self.battery_settings
+            )
+        if self.inverter_platform == "solax_modbus_growatt_min":
             return SolaxModbusGrowattController(
                 battery_settings=self.battery_settings,
                 control_mode=self.control_mode,

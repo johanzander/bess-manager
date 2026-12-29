@@ -2,6 +2,9 @@
 import api from '../lib/api';
 import { FormattedValue, PerformanceResult } from '../types';
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const inFlightDashboardRequests = new Map<string, Promise<any>>();
+
 /**
  * Fetch comprehensive dashboard data including schedule, energy flows, and financial metrics.
  * This replaces multiple previous endpoints:
@@ -9,13 +12,25 @@ import { FormattedValue, PerformanceResult } from '../types';
  * - /api/schedule/detailed  
  * - /api/schedule/current
  * - /api/v2/daily_view
+ *
+ * Several widgets on one page poll this independently, so identical requests
+ * that overlap share one response (#981).
  */
-export const fetchDashboardData = async (date?: string, resolution?: string) => {
+export const fetchDashboardData = (date?: string, resolution?: string) => {
   const params: Record<string, string> = {};
   if (date) params.date = date;
   if (resolution) params.resolution = resolution;
-  const response = await api.get('/api/dashboard', { params });
-  return response.data;
+
+  const key = JSON.stringify(params);
+  const inFlight = inFlightDashboardRequests.get(key);
+  if (inFlight) return inFlight;
+
+  const request = api
+    .get('/api/dashboard', { params })
+    .then(response => response.data)
+    .finally(() => inFlightDashboardRequests.delete(key));
+  inFlightDashboardRequests.set(key, request);
+  return request;
 };
 
 /**

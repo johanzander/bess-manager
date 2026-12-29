@@ -108,7 +108,7 @@ def forced_period_action_kwh(
         full_charge = battery_settings.max_charge_power_kw * dt
         if import_caps is None:
             return full_charge
-        charge_step = battery_settings.max_charge_power_kw / 100 * dt
+        charge_step = capabilities.charge_rate_step_kw(battery_settings) * dt
         return float(
             lattice_grid_charge(
                 0.0,

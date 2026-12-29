@@ -39,7 +39,10 @@ from core.bess.simulation.inverter_simulator import (
     derive_control_command,
     simulate,
 )
-from core.bess.solax_modbus_growatt_controller import SolaxModbusGrowattController
+from core.bess.solax_modbus_growatt_controller import (
+    SolaxModbusGrowattController,
+    SolaxModbusGrowattSphController,
+)
 from core.bess.tests.conftest import MockHomeAssistantController
 from core.bess.tests.helpers import at_period, make_battery_settings
 
@@ -79,6 +82,7 @@ def _force(
     from_period: int = 0,
     home: float = 0.0,
     solar: float = 0.0,
+    capabilities: PlatformCapabilities | None = None,
 ) -> DPSchedule:
     """Force ``mode`` against a flat load and solar forecast; by default the
     fuse caps nothing (fuse protection off)."""
@@ -89,7 +93,7 @@ def _force(
         from_period,
         settings,
         home_settings if home_settings is not None else HomeSettings(),
-        PlatformCapabilities(),
+        capabilities if capabilities is not None else PlatformCapabilities(),
         home_consumption=[home] * n,
         solar_production=[solar] * n,
     )
@@ -213,6 +217,37 @@ class TestForcedOutcomes:
         grid_import = 0.5 + settings.max_charge_power_kw * charge_pct / 100 * DT
 
         step = settings.max_charge_power_kw / 100 * DT
+        assert FUSE_KWH - step < grid_import <= FUSE_KWH
+
+    def test_forced_grid_charge_keeps_under_the_fuse_on_growatt_gen3(self) -> None:
+        """GEN3 applies the charge percentage to the inverter's rating (#976), so
+        that is the step the capped charge must be floored onto: floored onto
+        the battery's own, the write rounds it up past the fuse.
+
+        Asserted on the command, for the same reason as the test above."""
+        rated_kw = 10.0
+        settings = make_battery_settings(
+            max_charge_power_kw=6.4,
+            max_discharge_power_kw=6.4,
+            inverter_rated_power_kw=rated_kw,
+        )
+        controller = SolaxModbusGrowattSphController(settings)
+        forced = _force(
+            _plan("IDLE", 0.0),
+            "GRID_CHARGING",
+            settings,
+            _fused_home(),
+            capabilities=PlatformCapabilities.from_controller(controller, settings),
+        )
+
+        charge_pct = controller.compute_charge_rate(
+            "GRID_CHARGING",
+            controller.INTENT_TO_CONTROL["GRID_CHARGING"],
+            forced.actions[0] / DT,
+        )
+        grid_import = rated_kw * charge_pct / 100 * DT
+
+        step = rated_kw / 100 * DT
         assert FUSE_KWH - step < grid_import <= FUSE_KWH
 
     def test_forced_export_keeps_export_under_the_fuse_when_opted_in(self) -> None:

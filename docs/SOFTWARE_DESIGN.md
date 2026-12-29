@@ -164,6 +164,11 @@ class StoredSchedule:
     optimization_result: OptimizationResult
 ```
 
+**Retention**: Storing a result drops those that neither cover today or later nor
+were made today, so the store does not grow with uptime. Yesterday's 23:55
+next-day run is kept: it is the only plan for the quarters before today's first
+re-plan. Lookups go through an index keyed by the period's start instant.
+
 **Key Features**:
 
 - Stores complete optimization results with metadata

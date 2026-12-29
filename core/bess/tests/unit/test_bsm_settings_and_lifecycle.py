@@ -228,6 +228,22 @@ class TestSwitchControlMode:
         system.switch_inverter_platform("solax_modbus_growatt_sph")
         assert system.control_mode == "vpp"
 
+    def test_gen3_and_gen4_scale_vpp_power_differently(
+        self, system: BatterySystemManager
+    ) -> None:
+        """GEN3 by the inverter's rating, GEN4 by the battery's limit (#976)."""
+        system.battery_settings.update(
+            max_charge_power_kw=6.4, inverter_rated_power_kw=10.0
+        )
+        system.switch_inverter_platform("solax_modbus_growatt_sph")
+        assert system._inverter_controller is not None
+        gen3 = system._inverter_controller.charge_resolution_kw(6.4)
+        system.switch_inverter_platform("solax_modbus_growatt_min")
+        system.switch_control_mode("vpp")
+        assert system._inverter_controller is not None
+        gen4 = system._inverter_controller.charge_resolution_kw(6.4)
+        assert (gen3, gen4) == pytest.approx((0.1, 0.064))
+
     def test_gen3_rejects_tou(self, system):
         system.switch_inverter_platform("solax_modbus_growatt_sph")
         with pytest.raises(SystemConfigurationError):

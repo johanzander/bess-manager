@@ -14,7 +14,7 @@ non-negotiable and apply to all agents.
 ## Review Before Opening a PR
 
 - Before opening any PR that changes code — yours or from a fork — run
-  `/code-review` locally on the branch, fix what it finds, and summarise the
+  `/review-pr <pr-number>` locally on the branch, fix what it finds, and summarise the
   outcome under a `## Local review` heading in the PR body (the template has
   the section). The `PR local review` check fails a code PR without it;
   docs, changelog, version-bump and beta release PRs are exempt. Findings

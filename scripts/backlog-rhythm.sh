@@ -802,7 +802,7 @@ actions=$(printf '%s' "$digest" | jq \
          # so the next pass can read it like any other.
          elif (.isDraft | not)
          then (if .isCrossRepository
-                 then "/code-review \(.number), then post its verdict as a formal review: scripts/gh-agent.sh --as dev pr review \(.number) --approve|--request-changes --body <findings> — the bot does not review fork PRs"
+                 then "/review-pr \(.number), then post its verdict as a formal review: scripts/gh-agent.sh --as dev pr review \(.number) --approve|--request-changes --body <findings> — the bot does not review fork PRs"
                  else "scripts/request-pr-review.sh \(.number) — do NOT merge on the draft flag alone" end) as $review_cmd
               | (if ($verdict_stale | not)
                     and (.reviewDecision == "CHANGES_REQUESTED" or

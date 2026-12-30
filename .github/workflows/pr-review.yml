@@ -3,8 +3,8 @@
 # Triggered with `@claude-bot` on a pull request comment, by the repo owner or
 # by the developer automation identity (the `implement-issue` review loop
 # posts via scripts/request-pr-review.sh, using scripts/gh-agent.sh's default
-# `dev` role). Reviews the diff against docs/agents/rules.md and the checklist
-# in .github/claude-bot.md.
+# `dev` role). Reviews the diff against the shared
+# `.claude/skills/review-pr/SKILL.md` process.
 #
 # Migration window: the automation account is being renamed bess-agent ->
 # bess-developer (see scripts/gh-agent.sh's --as dev role and CLAUDE.md's
@@ -57,7 +57,7 @@ jobs:
           PR: ${{ github.event.issue.number }}
         run: |
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body \
-            "This PR comes from a fork, so \`@claude-bot\` does not review it: the review bot runs with repository secrets, which are never exposed to fork code. Review it locally instead (\`/code-review $PR\`)."
+            "This PR comes from a fork, so \`@claude-bot\` does not review it: the review bot runs with repository secrets, which are never exposed to fork code. Review it locally instead (\`/review-pr $PR\`)."
 
   review:
     name: Review PR
@@ -130,112 +130,23 @@ jobs:
             You are the **PR Review** bot for PR #${{ github.event.issue.number }} in johanzander/bess-manager.
 
             Required reading:
-              - docs/agents/rules.md         — hard constraints
-              - .github/claude-bot.md        — review checklist
+              - docs/agents/rules.md — hard constraints
+              - .claude/skills/review-pr/SKILL.md — the shared local/CI
+                review process, checklist, findings policy, and verdict rules
 
-            Process:
+            CI-specific process:
               0. Size gate (measured before you started; do not recompute):
                  non-test lines added = ${{ steps.size.outputs.added }},
                  limit = ${{ steps.size.outputs.limit }},
                  oversized = ${{ steps.size.outputs.oversized }}.
 
-                 If oversized is `true`, do NOT do a line-level review: a
-                 diff this size cannot be traced properly in one run (PR
-                 #915 was approved that way). Read the diff only far enough
-                 to propose a split into independently mergeable PRs, each
-                 under the limit, naming each part's files and scope and
-                 which part should land first. Also list any blocker you
-                 already saw that would shape the split. Then submit the
-                 step 4 review as REQUEST_CHANGES with that proposal, and
-                 skip steps 2, 3 and 5.
+              1. Follow the shared skill for PR #${{ github.event.issue.number }}.
+                 The workflow owns only CI plumbing: fork and size gates,
+                 credentials, checkout, and supplying the PR number.
 
-              1. Read the PR diff:
-                   gh pr diff ${{ github.event.issue.number }}
-                   gh pr view ${{ github.event.issue.number }} --json title,body,files,headRefName,baseRefName
-
-              2. Identify the linked issue (if any) and read its analysis.
-
-              3. Walk through the review checklist in `.github/claude-bot.md`.
-
-                 **Submit EXACTLY ONE review per run — the summary in step 4.**
-                 This is a hard constraint, not a style preference.
-                 `scripts/request-pr-review.sh` waits for your verdict, and an
-                 extra submitted review lands as a `COMMENTED` review that no
-                 caller can tell apart from your real summary until the run
-                 ends. That ambiguity left PR #615 approved but stuck in draft
-                 overnight, and a stray "test permission check" review was
-                 submitted to PR #622 while probing what was available.
-
-                 So: never call `gh pr review` except once, in step 4. Never
-                 call it to probe permissions — it submits.
-
-                 Prefer inline comments on the specific lines, via `gh api`:
-                   gh api repos/johanzander/bess-manager/pulls/${{ github.event.issue.number }}/comments \
-                     -f body='...' -f commit_id='<head sha>' -f path='<file>' -F line=<n>
-
-                 `gh api` may be unavailable to you — it is permission-gated in
-                 this repo, and past runs could not use it. If it fails, DO NOT
-                 fall back to `gh pr review` for notes. Fold the findings into
-                 the step 4 summary instead, each with an explicit `file:line`
-                 and the real code quoted. A complete summary review is a fine
-                 outcome; a second submitted review is not.
-
-              4. End with a single summary review using `gh pr review`.
-                 There are exactly TWO verdicts, and the choice between them
-                 is mechanical, not a matter of tone:
-
-                   - REQUEST_CHANGES — the step 0 size gate tripped, or you
-                     can name at least one BLOCKER: a violation of a rule in
-                     `docs/agents/rules.md`, a finding that a checklist item
-                     in `.github/claude-bot.md` calls a CONFIRMED finding, or
-                     a correctness bug stated as a concrete failure scenario
-                     (inputs/state → wrong output or crash), with `file:line`
-                     and the real code quoted.
-                   - APPROVE — everything else, INCLUDING when you have
-                     findings. Nits, style preferences, design questions,
-                     asymmetries you cannot demonstrate as failures, "worth a
-                     look before this lands" — every one of those is an
-                     APPROVE with the finding written into the body. The
-                     author decides which to act on; that call is theirs, not
-                     yours.
-
-                 Before you call any finding non-blocking, check it against
-                 `rules.md` and every checklist item that says CONFIRMED
-                 finding. If it matches one, it is a BLOCKER however mild it
-                 reads. PR #915 was approved with a separation-of-concerns
-                 violation the review had found itself and filed as
-                 "non-blocking". The anti-REQUEST_CHANGES guidance below is
-                 for genuine nits, never for a rule the review has matched.
-
-                 **`COMMENT` is not a verdict in this repo. Never submit one.**
-                 If, after that check, you catch yourself writing "not blocking", "worth a look",
-                 or "neither finding blocks merge", you have already decided:
-                 the verdict is APPROVE. Approving does not mean the PR is
-                 perfect — it means you found nothing that MUST change before
-                 merge. Say what you would still change, then APPROVE.
-
-                 This is not bookkeeping. GitHub shows the last explicit
-                 verdict, and a `COMMENTED` review is not one, so a
-                 REQUEST_CHANGES from an earlier round keeps blocking the
-                 merge no matter how many clean rounds follow — only the
-                 maintainer can clear it by hand. PR #687 ran four rounds:
-                 every substantive finding was fixed, the last two rounds said
-                 in their own words that nothing blocked, and the PR still sat
-                 blocked on a stale round-2 review needing a manual dismissal.
-
-                 **Submitting this review is mandatory in every case,
-                 including when you find nothing wrong.** Finishing the run
-                 without calling `gh pr review` is a failed run, not a clean
-                 one. Silence is indistinguishable from a crash to everything
-                 downstream, and it leaves the same stale verdict in place as
-                 a `COMMENTED` does. If the diff is clean, say so in one line
-                 and APPROVE.
-
-              5. The summary must include:
-                 - Whether the fix matches the linked issue's root-cause
-                 - Whether the test added would catch a regression
-                 - Whether the change is minimal (no scope creep)
-                 - Specific rule violations (file:line) if any
+              2. Submit exactly one formal review. Never probe permissions
+                 with a review, submit a COMMENTED review, or post a second
+                 summary review.
 
             Hard constraints:
               - DO NOT push commits, modify the branch, or change the PR

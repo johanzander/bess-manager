@@ -56,7 +56,7 @@ def test_a_code_pr_with_a_filled_section_passes(body: str, tmp_path: Path) -> No
         "## Local review\n",
         "## Local review\n\n   \n",
         # Only the template's hint comment -- invisible on GitHub.
-        "## Local review\n<!-- run /code-review -->\n",
+        "## Local review\n<!-- run /review-pr -->\n",
         # Empty section; the text below belongs to the next heading.
         "## Local review\n\n## Test plan\n- ran it\n",
         # The phrase in prose is not the section.
@@ -71,7 +71,7 @@ def test_a_code_pr_without_a_filled_section_fails_and_says_how_to_fix_it(
     proc = _check(body, CODE_PR, tmp_path)
     assert proc.returncode == 1
     assert "## Local review" in proc.stderr
-    assert "/code-review" in proc.stderr
+    assert "/review-pr" in proc.stderr
 
 
 @pytest.mark.parametrize(

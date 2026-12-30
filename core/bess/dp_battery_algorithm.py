@@ -1782,7 +1782,8 @@ def _interpolate_value_grid(
     lo = idx.astype(np.int64)
     hi = np.minimum(lo + 1, len(V_row) - 1)
     frac = idx - lo
-    return V_row[lo] * (1 - frac) + V_row[hi] * frac
+    value: np.ndarray = V_row[lo] * (1 - frac) + V_row[hi] * frac
+    return value
 
 
 def _local_value_slope(

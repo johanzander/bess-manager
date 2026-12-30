@@ -1068,10 +1068,10 @@ def _record_marginal_value(
     at cell boundaries, and the gate reads that number raw. It now reads the
     interpolant like every other consumer.
 
-    #683 then widened *how much* of the interpolant it reads: one cell is a poor
-    estimate of a staircase, so the price is taken across the whole span a
-    delivery consumes (`_value_of_delivering_below`). That reading is per kWh
-    delivered, which is why the comparison below carries no efficiency factor.
+    #683 then widened *how much* of the interpolant it reads: the price is taken
+    across the whole span a delivery consumes (`_value_of_delivering_below`). That
+    reading is per kWh delivered, which is why the comparison below carries no
+    efficiency factor.
 
     A discharge-blocked period (#936, a grid_only block) records its shadow
     price but never authorizes: the write path lifts the discharge ceiling and
@@ -1548,10 +1548,7 @@ def _run_dynamic_programming(
             effective_import_cap = np.maximum(period_import_cap, floor_grid_imported)
             feasible &= grid_imported <= effective_import_cap + 1e-9
 
-        next_i = np.round((next_soe - min_soe_kwh) / SOE_STEP_KWH).astype(np.int64)
-        next_i = np.clip(next_i, 0, n_states - 1)
-
-        value = reward + V[t + 1][next_i]
+        value = reward + _interpolate_value_grid(V[t + 1], next_soe, battery_settings)
 
         # The SOLAR_EXPORT bypass and residual-cover columns below, each as
         # (value, feasible, grid_exported) per state. They are folded into
@@ -1664,11 +1661,9 @@ def _run_dynamic_programming(
                     grid_imported_cover.reshape(-1)
                     <= effective_import_cap.reshape(-1) + 1e-9
                 )
-            next_i_cover = np.round(
-                (next_soe_cover - min_soe_kwh) / SOE_STEP_KWH
-            ).astype(np.int64)
-            next_i_cover = np.clip(next_i_cover, 0, n_states - 1).reshape(-1)
-            value_cover = reward_cover.reshape(-1) + V[t + 1][next_i_cover]
+            value_cover = reward_cover.reshape(-1) + _interpolate_value_grid(
+                V[t + 1], next_soe_cover.reshape(-1), battery_settings
+            )
             extra_columns.append(
                 (value_cover, cover_feasible, grid_exported_cover.reshape(-1))
             )
@@ -1768,6 +1763,28 @@ def _interpolate_value(
     return V_row[lo] * (1 - frac) + V_row[hi] * frac
 
 
+def _interpolate_value_grid(
+    V_row: np.ndarray, soe: np.ndarray, battery_settings: BatterySettings
+) -> np.ndarray:
+    """`_interpolate_value` over an array of SoEs, for the backward pass.
+
+    Snapping to the nearest grid point here instead loses the conversion loss
+    of any small action: delivering one step consumes `1/eta` = 1.05 cells,
+    which rounds to 1. Spread over enough periods the battery then looks
+    lossless, V's slope comes out `1/eta` too steep, and the plan holds energy
+    back for a price that exists nowhere in the horizon.
+
+    States off the grid are clamped, not extrapolated: the backward pass masks
+    them as infeasible, so their value is never read.
+    """
+    idx = (soe - battery_settings.min_soe_kwh) / SOE_STEP_KWH
+    idx = np.clip(idx, 0.0, len(V_row) - 1)
+    lo = idx.astype(np.int64)
+    hi = np.minimum(lo + 1, len(V_row) - 1)
+    frac = idx - lo
+    return V_row[lo] * (1 - frac) + V_row[hi] * frac
+
+
 def _local_value_slope(
     V_row: np.ndarray, soe: float, battery_settings: BatterySettings
 ) -> float:
@@ -1776,7 +1793,7 @@ def _local_value_slope(
     DP itself sees at that state (its local shadow price).
 
     Used by the hybrid tie detector (#450) to convert the DP's SOE_STEP_KWH
-    grid-snapping into a value-noise magnitude in currency units, which is
+    grid resolution into a value-noise magnitude in currency units, which is
     what a decision margin has to be compared against. Same index arithmetic
     as _interpolate_value, so the slope reported is exactly the one that
     interpolation uses at `soe`.
@@ -1834,20 +1851,15 @@ def _value_of_delivering_below(
     unit (per kWh of *SoE*) and, in the discharge-limited regime, answered even
     that inaccurately -- the latter being the actual #683 defect. The old rule
     `buy * eta >= dV/dSoE` was itself dimensionally sound; what it could not
-    survive was a bad reading of `dV/dSoE`. `SOE_STEP_KWH` equals
-    `POWER_STEP_KW * dt`, while converting SoE into delivery carries
-    `efficiency_discharge`. So V is a staircase whose riser is one whole delivery
-    step and which is flat once every `1/(1-eta)` cells: a one-cell backward
-    difference lands on a riser 19 times out of 20 and reports the *undiscounted*
-    price, and on the flat cell reports zero.
+    survive was a bad reading of `dV/dSoE`. At the time the backward pass looked
+    the next state up on the nearest grid point, which made V a staircase, and one
+    cell is too short a span to read a staircase's slope from.
 
-    Pricing the delivery instead removes the artifact rather than compensating for
-    it. Delivering `SOE_STEP_KWH` costs `SOE_STEP_KWH / eta` of SoE, which spans
-    1/eta cells -- just over one -- so the interpolant is read across exactly the
-    span the discharge consumes, and the staircase averages out by construction
-    instead of 19 times in 20.
+    V is now interpolated (`_interpolate_value_grid`), so that staircase is gone.
+    The span stays: delivering `SOE_STEP_KWH` costs `SOE_STEP_KWH / eta` of SoE, so
+    the interpolant is read across exactly what the discharge consumes.
 
-    That averaging does not hold in the bottom cell. For a grid index below `1/eta`,
+    That span is not available in the bottom cell. For a grid index below `1/eta`,
     `soe - SOE_STEP_KWH/eta` falls under `min_soe_kwh`, where `_interpolate_value`
     extrapolates on the `V[0]->V[1]` gradient (#336); the result then collapses
     algebraically to that one cell's slope divided by eta, with no averaging. This is
@@ -2450,7 +2462,7 @@ def optimize_battery_schedule(
     tie_margins: list[float] = []
     # Local marginal value of stored energy (dV/dSoE) at each period's chosen
     # next state -- the scale factor that turns the DP's SOE_STEP_KWH
-    # grid-snapping into a value error in currency, which is what the tie
+    # grid resolution into a value error in currency, which is what the tie
     # detector compares the margins against (#450).
     value_slopes: list[float] = []
     # Trajectory recorded alongside the inline accounting so the hybrid PWL
@@ -2468,7 +2480,7 @@ def optimize_battery_schedule(
         # Recompute the action directly at the true continuous SoE using the
         # already-known V[t+1, :] (linearly interpolated) as the continuation
         # value -- the same reward+max(V) logic as the backward pass, applied
-        # at the true state instead of one snapped to the nearest grid index.
+        # at the true state instead of at a grid state.
         (
             action,
             next_soe,
@@ -2546,10 +2558,9 @@ def optimize_battery_schedule(
         reward_objective_cost -= action_reward
 
     # Step 2b (#450): hybrid exact resolution of near-tied decisions. The grid
-    # DP snaps continuation-value lookups to SOE_STEP_KWH, which is noise on
-    # the order of the tie margins recorded above -- so where two actions are
-    # near-tied, the grid DP's pick can be an artifact of that snapping rather
-    # than economics. Those windows (and only those) are re-solved with the
+    # DP interpolates V between SOE_STEP_KWH grid points, an error that can reach
+    # the tie margins recorded above -- so where two actions are near-tied, the
+    # grid DP's pick can be an artifact of the grid rather than economics. Those windows (and only those) are re-solved with the
     # exact continuous-SOE PWL DP, pinned to the grid DP's own SOE at both
     # ends so everything outside the window is untouched.
     #

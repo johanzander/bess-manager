@@ -97,11 +97,11 @@
   },
   "expected_results": {
     "base_cost": 120.7353,
-    "battery_solar_cost": 46.84285,
-    "base_to_battery_solar_savings": 73.89245,
+    "battery_solar_cost": 46.83857,
+    "base_to_battery_solar_savings": 73.89673,
     "base_to_battery_solar_savings_pct": 61.20202,
-    "total_charged": 34.75346,
-    "total_discharged": 14.7
+    "total_charged": 34.81994,
+    "total_discharged": 14.76
   },
   "expected_behavior": {
     "description": "Summer day: abundant solar, mostly idle with some grid charging and export",

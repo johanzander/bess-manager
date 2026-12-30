@@ -425,9 +425,9 @@
   },
   "expected_results": {
     "base_cost": 11.54994365625,
-    "battery_solar_cost": -2.05948,
-    "base_to_battery_solar_savings": 13.60942,
-    "base_to_battery_solar_savings_pct": 117.83109
+    "battery_solar_cost": -1.95022,
+    "base_to_battery_solar_savings": 13.50017,
+    "base_to_battery_solar_savings_pct": 116.88514
   },
   "expected_behavior": {
     "intents_present": [

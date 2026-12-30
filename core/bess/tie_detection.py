@@ -1,6 +1,12 @@
 """Pure-function detection of near-tied DP decisions (#450).
 
-The grid DP snaps every continuation-value lookup to the nearest
+**The derivation below is historical.** It describes a backward pass that
+snapped every continuation-value lookup to the nearest grid point. The pass
+now interpolates, so the remaining error is interpolation error, which is
+smaller where V is smooth. The threshold was deliberately left unchanged;
+whether it should be re-derived is open.
+
+The grid DP snapped every continuation-value lookup to the nearest
 SOE_STEP_KWH grid point, so the value it attributes to a candidate action
 carries an error of up to `SOE_STEP_KWH / 2 * |dV/dSoE|` -- half a grid
 step times the local marginal value of stored energy. Two candidates snap
@@ -49,6 +55,8 @@ logger = logging.getLogger(__name__)
 # keeps a schedule its own snapped value table mis-ranked, and nothing
 # downstream can tell. Raising this constant is the first thing to try if a
 # new #450-class report appears; the k-sweep above is the cost of doing so.
+# (Both the sweep and the snap noise predate the interpolating backward pass;
+# see the module docstring.)
 TIE_NOISE_FACTOR = 0.1
 
 
@@ -59,7 +67,7 @@ class Window:
 
 
 def epsilon_for_period(value_slope: float, soe_step_kwh: float) -> float:
-    """Value noise (currency) that SOE_STEP_KWH grid-snapping can inject
+    """Value noise (currency) that the SOE_STEP_KWH grid can inject
     into a single period's action comparison, given the local marginal
     value of stored energy `value_slope` (dV/dSoE, currency per kWh).
 

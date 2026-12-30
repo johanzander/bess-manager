@@ -97,11 +97,11 @@
   },
   "expected_results": {
     "base_cost": 276.521,
-    "battery_solar_cost": 249.73724,
-    "base_to_battery_solar_savings": 26.78376,
-    "base_to_battery_solar_savings_pct": 9.68598,
-    "total_charged": 28.42105,
-    "total_discharged": 25.62
+    "battery_solar_cost": 249.69681,
+    "base_to_battery_solar_savings": 26.82419,
+    "base_to_battery_solar_savings_pct": 9.7006,
+    "total_charged": 28.6205,
+    "total_discharged": 25.8
   },
   "expected_behavior": {
     "description": "High consumption without solar: grid-charge off-peak, support heavy loads",

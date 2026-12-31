@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Added
 
 - **Replan now button on the dashboard** — rebuild the plan from current prices, forecasts and battery level without waiting for the next 15-minute run. ([#990](https://github.com/johanzander/bess-manager/pull/990)) (thanks [@pookey](https://github.com/pookey))
+- **Force mode: override the plan until you clear it** — hold the battery in Storing Solar, Powering Home, Selling to Grid, Charging from Grid or Standby from the Dashboard or over `/api/force-mode`. The optimizer keeps planning in the background, and a banner shows while the override is active. ([#879](https://github.com/johanzander/bess-manager/pull/879)) (thanks [@pookey](https://github.com/pookey))
 
 ### Changed
 

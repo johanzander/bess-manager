@@ -30,7 +30,7 @@ For the reasoning model and economics behind the algorithm's decisions — not j
 **Key Methods**:
 
 ```python
-def update_battery_schedule(current_period: int, prepare_next_day: bool = False) -> None
+def update_battery_schedule(prepare_next_day: bool = False) -> bool
 def adjust_charging_power() -> None
 def update_settings(settings: dict) -> None
 def get_current_daily_view(current_period: int | None = None) -> DailyView

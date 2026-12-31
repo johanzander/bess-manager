@@ -1,6 +1,6 @@
 // Unified API client for dashboard data
 import api from '../lib/api';
-import { FormattedValue, PerformanceResult } from '../types';
+import { FormattedValue, ForceModeState, PerformanceResult } from '../types';
 
 // A request older than this may have stalled (e.g. a dropped connection), so the
 // next poll sends its own instead of waiting on it.
@@ -41,6 +41,21 @@ export const fetchDashboardData = (date?: string, resolution?: string) => {
     });
   inFlightDashboardRequests.set(key, { startedAt: Date.now(), request });
   return request;
+};
+
+export const getForceMode = async (): Promise<ForceModeState> => {
+  const response = await api.get('/api/force-mode');
+  return response.data;
+};
+
+export const setForceMode = async (mode: string): Promise<ForceModeState> => {
+  const response = await api.put('/api/force-mode', { mode });
+  return response.data;
+};
+
+export const clearForceMode = async (): Promise<ForceModeState> => {
+  const response = await api.delete('/api/force-mode');
+  return response.data;
 };
 
 /**

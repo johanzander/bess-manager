@@ -279,7 +279,7 @@ def test_the_schedule_update_never_reads_past_days_from_the_recorder(
         return real_collect(period, target_date)
 
     monkeypatch.setattr(manager.sensor_collector, "collect_energy_data", collect)
-    manager.update_battery_schedule(0)
+    manager._update_battery_schedule(0)
     assert past_day_requests == []
     view = manager.daily_view_store.load_day(day)
     assert view is not None and view.finalization_pending

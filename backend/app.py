@@ -23,8 +23,8 @@ from fastapi.staticfiles import StaticFiles
 from loguru import logger
 
 # Import BESS system modules
-from core.bess import time_utils
 from core.bess.battery_system_manager import BatterySystemManager
+from core.bess.exceptions import SystemConfigurationError
 from core.bess.ha_api_controller import HomeAssistantAPIController
 from core.bess.period_target import ApplyTrigger
 from core.bess.settings_store import SettingsStore
@@ -210,8 +210,48 @@ class BESSController:
         # when the user completes the setup wizard).
         if self.system.is_configured:
             self._apply_settings(merged)
+            self._restore_force_mode()
 
         logger.info("BESS Controller initialized with early settings loading")
+
+    def _restore_force_mode(self) -> None:
+        """Re-apply the persisted force-mode override before the first optimization run."""
+        mode = self.settings_store.get_section("force_mode")["mode"]
+        if mode is None:
+            return
+        try:
+            self.system.set_force_mode(mode)
+        except SystemConfigurationError as e:
+            logger.error(
+                "Persisted force mode {} is no longer supported, clearing it: {}",
+                mode,
+                e,
+            )
+            self.settings_store.save_section(
+                "force_mode", {"mode": None, "activated_at": None}
+            )
+            self.ha_controller.failure_tracker.record_failure(
+                category="force_mode",
+                operation=f"Restore forced mode {mode} at startup",
+                error=e,
+            )
+
+    def forget_dropped_force_mode(self) -> None:
+        """Clear the persisted force mode once the live system has dropped it.
+
+        A platform switch drops a force mode the new platform cannot run
+        (BatterySystemManager._drop_unsupported_force_mode). Without this the
+        saved mode outlives the drop, and a restart on a platform that
+        supports it again would silently restore the override. Call after
+        any inverter platform or control-mode switch.
+        """
+        if self.system.force_mode is not None:
+            return
+        if self.settings_store.get_section("force_mode")["mode"] is None:
+            return
+        self.settings_store.save_section(
+            "force_mode", {"mode": None, "activated_at": None}
+        )
 
     def _init_ha_controller(
         self,
@@ -390,9 +430,7 @@ class BESSController:
 
         # Quarterly schedule update (every 15 minutes: 0, 15, 30, 45)
         def update_schedule_quarterly():
-            now = time_utils.now()
-            current_period = time_utils.timestamp_to_period_index(now)
-            self.system.update_battery_schedule(current_period=current_period)
+            self.system.update_battery_schedule()
 
         self.scheduler.add_job(
             update_schedule_quarterly,
@@ -430,11 +468,7 @@ class BESSController:
 
         # Next day preparation (daily at 23:55)
         def prepare_next_day():
-            now = time_utils.now()
-            current_period = time_utils.timestamp_to_period_index(now)
-            self.system.update_battery_schedule(
-                current_period=current_period, prepare_next_day=True
-            )
+            self.system.update_battery_schedule(prepare_next_day=True)
 
         self.scheduler.add_job(
             prepare_next_day,
@@ -531,9 +565,7 @@ class BESSController:
             return
 
         self.startup_status = "Running optimization..."
-        now = time_utils.now()
-        current_period = time_utils.timestamp_to_period_index(now)
-        self.system.update_battery_schedule(current_period=current_period)
+        self.system.update_battery_schedule()
         self.startup_status = "Starting scheduler..."
         self.start_scheduler()
         self.startup_complete = True

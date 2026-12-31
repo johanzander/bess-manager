@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 
-- **Replan now button on the dashboard** — rebuild the plan from current prices, forecasts and battery level without waiting for the next 15-minute run. (thanks [@pookey](https://github.com/pookey))
+- **Replan now button on the dashboard** — rebuild the plan from current prices, forecasts and battery level without waiting for the next 15-minute run. ([#990](https://github.com/johanzander/bess-manager/pull/990)) (thanks [@pookey](https://github.com/pookey))
 
 ### Changed
 

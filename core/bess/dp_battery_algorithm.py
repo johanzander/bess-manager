@@ -56,6 +56,7 @@ __all__ = [
 
 
 import logging
+from copy import copy
 from dataclasses import dataclass
 from enum import Enum
 
@@ -413,6 +414,30 @@ class PeriodFlows:
     grid_exported: float
     clipped_solar: float
     energy_stored: float
+
+
+def _charge_limited_settings(
+    battery_settings: BatterySettings, period_max_charge: float | None
+) -> BatterySettings:
+    """The settings one period's charge physics run under: the nominal ones, with
+    the charge rate cut to the period's limit (temperature derating).
+
+    Every charge formula -- `_period_flows`, `_state_transition`, the two numpy
+    mirrors and the PWL seeds -- reads its rate from `max_charge_power_kw`, so
+    limiting it here is what makes them all agree. It binds solar as well as grid
+    charging: the battery accepts no more either way.
+
+    Command lattices must still come from the *nominal* settings: a rate register
+    is a percentage of the nominal power, whatever the temperature.
+    """
+    if (
+        period_max_charge is None
+        or period_max_charge >= battery_settings.max_charge_power_kw
+    ):
+        return battery_settings
+    limited = copy(battery_settings)
+    limited.max_charge_power_kw = period_max_charge
+    return limited
 
 
 def _period_flows(
@@ -1033,6 +1058,43 @@ def _price_flows(
     return -total_cost, new_cost_basis
 
 
+def _record_charge_commands(
+    period_data: list[PeriodData],
+    actions: list[float],
+    battery_settings: BatterySettings,
+    dt: float,
+    max_charge_power_per_period: list[float],
+    import_cap_kwh: list[float | None] | None,
+    charge_step_kw: float,
+) -> None:
+    """Record what to ask the inverter for where temperature derating holds the
+    plan below it.
+
+    The derated rate is an estimate of what the battery will accept, not a limit
+    BESS has to enforce: the battery's own BMS does that. Commanding the estimate
+    would turn a pessimistic curve into slower charging, so the command is the
+    charge the period would have had without it. That still carries the import cap,
+    which nothing physical enforces.
+    """
+    for t, (pd, action) in enumerate(zip(period_data, actions, strict=True)):
+        if (
+            action <= POWER_TOLERANCE_KW
+            or max_charge_power_per_period[t] >= battery_settings.max_charge_power_kw
+        ):
+            continue
+        pd.decision.charge_command_kwh = _period_flows(
+            power=action,
+            soe=pd.energy.battery_soe_start,
+            next_soe=pd.energy.battery_soe_end,
+            home_consumption=pd.energy.home_consumption,
+            solar_production=pd.energy.solar_production,
+            battery_settings=battery_settings,
+            dt=dt,
+            import_cap_kwh=import_cap_kwh[t] if import_cap_kwh is not None else None,
+            charge_step_kw=charge_step_kw,
+        ).battery_charged
+
+
 def _record_marginal_value(
     decision,
     *,
@@ -1465,6 +1527,7 @@ def _run_dynamic_programming(
         period_discharge_blocked = (
             discharge_blocked is not None and discharge_blocked[t]
         )
+        period_settings = _charge_limited_settings(battery_settings, period_max_charge)
         if period_max_charge is not None:
             charge_feasible = charge_feasible_base & (
                 ~is_charge | (power_row <= period_max_charge)
@@ -1510,7 +1573,7 @@ def _run_dynamic_programming(
         next_soe = _state_transition_grid(
             soe_col,
             power_row,
-            battery_settings,
+            period_settings,
             dt,
             solar_production=solar_production[t],
             home_consumption=home_consumption[t],
@@ -1525,7 +1588,7 @@ def _run_dynamic_programming(
             soe_col,
             next_soe,
             home_consumption=home_consumption[t],
-            battery_settings=battery_settings,
+            battery_settings=period_settings,
             dt=dt,
             current_buy_price=buy_price[t],
             current_sell_price=sell_price[t],
@@ -1592,7 +1655,7 @@ def _run_dynamic_programming(
                     soe_col,
                     soe_col,
                     home_consumption=home_consumption[t],
-                    battery_settings=battery_settings,
+                    battery_settings=period_settings,
                     dt=dt,
                     current_buy_price=buy_price[t],
                     current_sell_price=sell_price[t],
@@ -1633,7 +1696,7 @@ def _run_dynamic_programming(
             next_soe_cover = _state_transition_grid(
                 soe_col,
                 cover_col,
-                battery_settings,
+                period_settings,
                 dt,
                 solar_production=solar_production[t],
                 home_consumption=home_consumption[t],
@@ -1650,7 +1713,7 @@ def _run_dynamic_programming(
                     soe_col,
                     next_soe_cover,
                     home_consumption=home_consumption[t],
-                    battery_settings=battery_settings,
+                    battery_settings=period_settings,
                     dt=dt,
                     current_buy_price=buy_price[t],
                     current_sell_price=sell_price[t],
@@ -1968,6 +2031,7 @@ def _create_idle_schedule(
     battery_settings: BatterySettings,
     dt: float,
     currency: str,
+    max_charge_power_per_period: list[float] | None = None,
 ) -> OptimizationResult:
     """
     Create an all-IDLE schedule where battery passively charges from excess solar.
@@ -2002,7 +2066,14 @@ def _create_idle_schedule(
         next_soe = _state_transition(
             current_soe,
             0.0,
-            battery_settings,
+            _charge_limited_settings(
+                battery_settings,
+                (
+                    max_charge_power_per_period[t]
+                    if max_charge_power_per_period is not None
+                    else None
+                ),
+            ),
             dt=dt,
             solar_production=solar_production[t],
             home_consumption=home_consumption[t],
@@ -2827,7 +2898,14 @@ def optimize_battery_schedule(
                 next_soe=soe_trajectory[window.end + 1],
                 home_consumption=home_consumption[window.end],
                 solar_production=solar_production[window.end],
-                battery_settings=battery_settings,
+                battery_settings=_charge_limited_settings(
+                    battery_settings,
+                    (
+                        max_charge_power_per_period[window.end]
+                        if max_charge_power_per_period is not None
+                        else None
+                    ),
+                ),
                 dt=dt,
                 import_cap_kwh=(
                     import_cap_kwh[window.end] if import_cap_kwh is not None else None
@@ -2851,6 +2929,17 @@ def optimize_battery_schedule(
             currency=currency,
             export_curtailment_active=export_curtailment_active,
             discharge_blocked=discharge_blocked_per_period,
+        )
+
+    if max_charge_power_per_period is not None:
+        _record_charge_commands(
+            hourly_results,
+            actions,
+            battery_settings,
+            dt,
+            max_charge_power_per_period,
+            import_cap_kwh,
+            capabilities.charge_rate_step_kw(battery_settings),
         )
 
     # Step 3: Calculate economic summary directly from PeriodData
@@ -2935,6 +3024,7 @@ def optimize_battery_schedule(
         battery_settings=battery_settings,
         dt=dt,
         currency=currency,
+        max_charge_power_per_period=max_charge_power_per_period,
     )
 
     # When export_curtailment_active, the DP's action selection optimized
@@ -2968,6 +3058,7 @@ def optimize_battery_schedule(
             battery_settings=battery_settings,
             dt=dt,
             currency=currency,
+            max_charge_power_per_period=max_charge_power_per_period,
         ).economic_summary.battery_solar_cost
 
     # Both sides must also be credited for energy left at the boundary, or the

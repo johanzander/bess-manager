@@ -694,7 +694,10 @@ class InverterController(ABC):
                 self.compute_rates_for_period(period, battery_action_kw)
             )
             charge_rate = self.compute_charge_rate(
-                intent, self.INTENT_TO_CONTROL[intent], battery_action_kw
+                intent,
+                self.INTENT_TO_CONTROL[intent],
+                self._planned_charge_command_kwh(period, battery_action_kwh)
+                / period_duration_hours,
             )
         else:
             control = self.INTENT_TO_CONTROL[intent]
@@ -718,6 +721,19 @@ class InverterController(ABC):
                 self._planned_discharge_authorized(period),
             ),
         }
+
+    def _planned_charge_command_kwh(self, period: int, action_kwh: float) -> float:
+        """The energy the period write asks for, for display: ``action_kwh``
+        unless temperature derating limits the plan below the command
+        (`DecisionData.charge_command_kwh`)."""
+        schedule = self.current_schedule
+        if schedule is None or period >= len(schedule.period_data):
+            return action_kwh
+        planned = schedule.period_data[period]
+        if planned is None:
+            return action_kwh
+        command_kwh: float | None = planned.decision.charge_command_kwh
+        return action_kwh if command_kwh is None else command_kwh
 
     def _planned_at_reserve_floor(self, period: int) -> bool:
         """Whether the *plan* has the battery on its reserve floor entering
@@ -894,6 +910,7 @@ class InverterController(ABC):
         planned_loads: list[float] | None = None,
         solar_to_battery: list[float] | None = None,
         grid_to_battery: list[float] | None = None,
+        charge_commands: list[float] | None = None,
     ) -> list[dict]:
         """Get period groups with full control parameters for display/API.
 
@@ -923,6 +940,11 @@ class InverterController(ABC):
             grid_to_battery: Optional per-period grid energy into the battery
                              in kWh (#866). Summed into each group's
                              grid_to_battery_kwh for display only.
+            charge_commands: Per-period energy to command in kWh
+                             (DecisionData.commanded_action_kwh), which sets the
+                             charge rate. Required with `actions` when derating
+                             may limit the plan; None uses the actions, or the
+                             current schedule's own commands.
 
         Returns:
             List of period groups with all control parameters and time strings
@@ -958,7 +980,13 @@ class InverterController(ABC):
             action_kw = action_kwh / 0.25
 
             _, discharge_rate = self._map_intent_to_rates(intent, action_kw)
-            charge_rate = self.compute_charge_rate(intent, control, action_kw)
+            if charge_commands is not None and period < len(charge_commands):
+                command_kwh = charge_commands[period]
+            elif actions is None:
+                command_kwh = self._planned_charge_command_kwh(period, action_kwh)
+            else:
+                command_kwh = action_kwh
+            charge_rate = self.compute_charge_rate(intent, control, command_kwh / 0.25)
             block_passive_charging = control["charge_rate"] == 0
             mode_fields = self._mode_display_fields(
                 intent,

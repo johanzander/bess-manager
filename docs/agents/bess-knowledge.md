@@ -866,7 +866,12 @@ doesn't match the schedule:
   `_get_temperature_derated_charge_limits`). If the weather entity isn't
   configured, this **silently returns no derating** rather than failing —
   so its absence in one installation vs. presence in another is expected,
-  not a bug.
+  not a bug. The limit binds grid and solar charging in every solver
+  (`_charge_limited_settings`), but it shapes the *plan* only: a
+  GRID_CHARGING period still commands the power it would have had without
+  derating, within the import cap (`DecisionData.charge_command_kwh`), because
+  the curve estimates what the battery accepts and its BMS does the limiting.
+  So `Action=2.80 kW` in the log beside a 100% charge rate is correct.
 - **`charging_power_rate` setting is cosmetic after startup (known
   limitation, not a documented mechanism)**: this settings-page value only
   seeds the initial charge-power target once, before the first control

@@ -97,11 +97,13 @@ def planned_rates(
     intent = period_data.decision.strategic_intent
     # A quarter is 0.25 h on every day, DST included (time_utils.PERIOD_HOURS).
     battery_action_kw = (period_data.decision.battery_action or 0.0) / PERIOD_HOURS
+    # Above the planned power only where temperature derating limits the plan.
+    charge_command_kw = period_data.decision.commanded_action_kwh / PERIOD_HOURS
     grid_charge, discharge_rate, block_passive_charging = inverter.compute_rates(
         intent, battery_action_kw
     )
     charge_rate = inverter.compute_charge_rate(
-        intent, inverter.INTENT_TO_CONTROL[intent], battery_action_kw
+        intent, inverter.INTENT_TO_CONTROL[intent], charge_command_kw
     )
     return PlannedRates(
         battery_action_kw,

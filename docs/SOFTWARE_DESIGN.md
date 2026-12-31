@@ -308,7 +308,7 @@ The DP algorithm uses **backward induction** to find the globally optimal batter
 
 **Actions**: Discretized charge/discharge power levels, filtered by physical constraints (available energy, remaining capacity, power limits, temperature derating).
 
-**Temperature derating**: on cold days, max charge power can be capped below the configured limit via a weather-forecast-driven derating curve (`core/bess/battery_system_manager.py:1917-1966`, `_get_temperature_derated_charge_limits`). If the weather entity isn't configured, this silently returns no derating rather than failing — an installation without a weather entity behaves as if derating doesn't exist, by design, not by error.
+**Temperature derating**: on cold days, max charge power can be capped below the configured limit via a weather-forecast-driven derating curve (`core/bess/battery_system_manager.py:1917-1966`, `_get_temperature_derated_charge_limits`). If the weather entity isn't configured, this silently returns no derating rather than failing — an installation without a weather entity behaves as if derating doesn't exist, by design, not by error. The limit applies to grid and solar charging in the plan; the inverter is still asked for the power it would have had without it (within the import cap), and the battery's BMS does the limiting.
 
 **`charging_power_rate` limitation**: this settings-page value only seeds the initial charge-power target before the first control cycle; every cycle after that, `adjust_charging_power()` (`core/bess/battery_system_manager.py:2037-2064`) derives the actual hardware rate from `INTENT_TO_CONTROL` (always 0% or 100%), never re-reading the configured percentage. Tracked as a known bug in `TODO.md`, not a documented feature.
 

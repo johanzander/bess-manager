@@ -28,6 +28,10 @@ directions rather than eta-biased -- in 111 rule disagreements it priced stored 
 being paid. Against a 20-step reference price the median error falls from 6.7% to
 2.7%. The 100 closes are the correction the issue does not lead a reader to expect.
 
+The staircase itself came from the backward pass looking V up on the nearest grid
+point. It interpolates now (`test_backward_pass_conversion_loss.py`), so the figures
+above describe V as it was at #683.
+
 Like `test_discharge_gate_authorization_526.py`, these are built from real
 optimizer-produced schedules rather than hand-assembled decisions, because the failure
 mode is precisely that a branch is reachable by real DP output while a synthetic unit

@@ -100,6 +100,7 @@ def planned_rates(
         period_data.decision.strategic_intent,
         (period_data.decision.battery_action or 0.0) / PERIOD_HOURS,
         inverter,
+        charge_command_kw=period_data.decision.commanded_action_kwh / PERIOD_HOURS,
     )
 
 
@@ -112,19 +113,26 @@ def commanded_rates(
     battery_action_kw)``, otherwise its plan row's (#879)."""
     if forced is None:
         return planned_rates(period_data, inverter)
-    return command_rates(forced[0], forced[1], inverter)
+    return command_rates(forced[0], forced[1], inverter, charge_command_kw=forced[1])
 
 
 def command_rates(
-    intent: str, battery_action_kw: float, inverter: "InverterController"
+    intent: str,
+    battery_action_kw: float,
+    inverter: "InverterController",
+    charge_command_kw: float,
 ) -> PlannedRates:
     """The rate mapping of one intent and battery power, whether a plan row's
-    or a force mode's (#879)."""
+    or a force mode's (#879).
+
+    ``charge_command_kw`` sets the charge rate. It exceeds the planned power only
+    where temperature derating limits the plan
+    (`DecisionData.charge_command_kwh`)."""
     grid_charge, discharge_rate, block_passive_charging = inverter.compute_rates(
         intent, battery_action_kw
     )
     charge_rate = inverter.compute_charge_rate(
-        intent, inverter.INTENT_TO_CONTROL[intent], battery_action_kw
+        intent, inverter.INTENT_TO_CONTROL[intent], charge_command_kw
     )
     return PlannedRates(
         battery_action_kw,

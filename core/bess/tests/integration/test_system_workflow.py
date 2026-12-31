@@ -119,17 +119,22 @@ class TestCompleteWorkflows:
             "tou_segments": [],
         }
 
-        # No historical data needed for prepare_next_day=True (tomorrow's schedule)
-
-        # Execute complete workflow with explicit current_period
-        success = quarterly_battery_system.update_battery_schedule(
-            current_period=0, prepare_next_day=True
-        )
+        # No historical data needed at period 0
+        success = quarterly_battery_system.update_battery_schedule(current_period=0)
         assert success, "Should create and apply schedule"
 
         # Verify optimization was performed
         latest_schedule = quarterly_battery_system.schedule_store.get_latest_schedule()
         assert latest_schedule is not None, "Should have created schedule"
+
+        # Charging may start too late to be written yet (TOU segments are
+        # deferred until 45 minutes out), so run its first charging period.
+        charging_period = next(
+            i
+            for i, period in enumerate(latest_schedule.optimization_result.period_data)
+            if period.decision.strategic_intent == "GRID_CHARGING"
+        )
+        quarterly_battery_system._apply_period_schedule(charging_period)
 
         # Verify hardware received commands (should have some calls due to arbitrage opportunities)
         total_calls = (
@@ -142,6 +147,7 @@ class TestCompleteWorkflows:
         assert (
             total_calls > 0
         ), f"Should send hardware commands, got calls: {mock_controller.calls}"
+        assert mock_controller.calls["grid_charge"][-1] is True
 
     def test_sensor_to_storage_workflow(self, battery_system, sample_new_hourly_data):
         """Test workflow: sensor data → processing → storage."""

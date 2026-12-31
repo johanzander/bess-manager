@@ -261,12 +261,11 @@ alternative for that same slot** — never by its gross value, and never against
 "do nothing = 0".
 
 The opportunity cost of a stored kWh is its **forward-looking `shadow_price`** (the
-DP's value-to-go, priced per kWh **delivered** since #683), floored by
-`sell_price / discharge_efficiency` when upcoming solar will replenish the battery
-for free. Mind that denominator: `shadow_price` is directly comparable to
-`buy_price`, but sits a factor `1/η` above `sell_price`, so comparing it to a raw
-`sell_price` makes every export look like a 5.3% loss. It is **not** the sunk
-`cost_basis`, and **not** zero.
+DP's value-to-go, priced per kWh **delivered** since #683). It is directly
+comparable to both `buy_price` and `sell_price`: a kWh delivered to the house or to
+the grid takes the same `1/η` out of the battery, so spare energy is worth exactly
+`sell_price`. (Until the backward pass interpolated `V`, a rounding bias made it
+read `sell_price / η`.) It is **not** the sunk `cost_basis`, and **not** zero.
 
 Operational forms of the one law:
 
@@ -458,14 +457,12 @@ reduces to exactly that test. #683 is filed as a units mismatch; it is not one,
 and where `V` is smooth the new rule is algebraically identical to the old.
 
 What was wrong is **estimation**. Even after #571 the reading was a *one-cell*
-backward difference, and that cannot price this value function accurately. `SOE_STEP_KWH` (0.025) equals `POWER_STEP_KW × dt`, while converting
-stored energy into delivered energy carries `η`. `V` is therefore a staircase
-whose riser is one whole delivery step and which is flat once every `1/(1-η)`
-cells, so a one-cell difference lands on a riser most of the time and reports the
-*undiscounted* price — and on a flat cell reports far too little. `_value_of_delivering_below` prices the **delivery**
-instead: delivering `SOE_STEP_KWH` costs `SOE_STEP_KWH/η` of stored energy, so the
-interpolant is read across exactly the span the discharge consumes and the
-staircase averages out by construction. The result is per delivered kWh, which is
+backward difference, and `V` was then a staircase (the next section says why), flat
+once every `1/(1-η)` cells. A one-cell difference landed on a riser most of the time
+and reported the *undiscounted* price, and on a flat cell reported far too little.
+`_value_of_delivering_below` prices the **delivery** instead: delivering
+`SOE_STEP_KWH` costs `SOE_STEP_KWH/η` of stored energy, so the interpolant is read
+across exactly the span the discharge consumes. The result is per delivered kWh, which is
 why the rule above *loses* its `η` rather than gaining one.
 
 Measured effect on the fixture corpus (2508 periods, 39 fixtures): planned
@@ -481,19 +478,29 @@ price being paid. Against a 20-step reference price the median error falls from
 decision is unchanged, which is why the median new/old ratio across all periods
 is `1/η`.
 
+**The bias that survived #683: a backward pass without conversion loss.** Both
+fixes above changed how `V` is *read*. `V` itself was still built by looking the
+next state up on the **nearest** grid point. Delivering one step consumes
+`1/η` = 1.05 cells, which rounds to 1, so any discharge of up to nine steps
+(0.225 kWh a quarter) was free of loss, and charging had the same flaw through
+`η_charge`. Over enough periods the DP could split a discharge into free pieces, so
+`V`'s slope was `buy` rather than `buy × η` over many kWh, and no reading of it could
+recover the difference. Signature in a bundle: `shadow_price` = `buy_price / η` on a
+flat tariff, with LOAD_SUPPORT at a few percent while the house imports. The pass now
+interpolates (`_interpolate_value_grid`), as the replay always has. #450 tried this
+and reverted it, on a grid four times coarser in state × action and with a shadow
+price per *stored* kWh, where the correct 0.285 was read as a miss of 0.30.
+
 What this works out to in practice — important for analysis:
 - During SOLAR_EXPORT the battery is full and exporting surplus, so its marginal
-  kWh **of stored energy** is only worth the **export (sell) price** — the
-  surplus refills it for free (replenishment).  Since #683 the reported
-  `shadow_price` is per kWh *delivered*, so it reads ≈ `sell_price ÷
-  discharge_efficiency` (e.g. 0.3158 for a 0.30 sell price at η = 0.95), not
-  ≈ `sell_price`.  This is a change of denomination only: the gate condition
-  in terms of `buy` and `sell` is unchanged, because `buy ≥ sell/η` is the
-  same test as the old `buy × η ≥ sell`.
+  kWh is only worth the **export (sell) price**. `shadow_price` is per kWh
+  *delivered*, so spare energy reads ≈ `sell_price`. Energy that solar has to put
+  back for later use reads a little higher: refilling it costs the export that
+  solar would have earned, plus conversion losses and wear.
 - **Normal prices** (`buy > sell`): the gate is **100** — covering the dip from
   the battery beats buying from grid, because solar refills the battery.  This
   is the usual case.
-- **Inverted prices** (export premium or negative buy, i.e. `sell ≥ buy×eff`):
+- **Inverted prices** (export premium or negative buy, i.e. `sell > buy`):
   the gate is **0** — the energy is worth more exported than the cheap grid
   import it would replace, so export it and buy the dip from grid.
 
@@ -892,7 +899,14 @@ doesn't match the schedule:
   `_get_temperature_derated_charge_limits`). If the weather entity isn't
   configured, this **silently returns no derating** rather than failing —
   so its absence in one installation vs. presence in another is expected,
-  not a bug.
+  not a bug. The limit binds grid and solar charging in every solver
+  (`_charge_limited_settings`), but it shapes the *plan* only: a
+  GRID_CHARGING period still commands the power it would have had without
+  derating, within the import cap (`DecisionData.charge_command_kwh`), because
+  the curve estimates what the battery accepts and its BMS does the limiting.
+  So `Action=2.80 kW` in the log beside a 100% charge rate is correct. Two
+  cases do follow the limit: solar surplus at or above it leaves no planned
+  grid top-up, and a limit near 0 kW plans SOLAR_EXPORT, which blocks charging.
 - **`charging_power_rate` setting is cosmetic after startup (known
   limitation, not a documented mechanism)**: this settings-page value only
   seeds the initial charge-power target once, before the first control

@@ -804,3 +804,46 @@ class TestScheduleDataBatteryModeNotFabricated:
         for entry in schedule:
             assert entry["batteryMode"] == "load_first"
         assert body["modeDistribution"] == {"loadFirst": 24}
+
+
+class TestScheduleShowsTheCommandedChargeRate:
+    """Temperature derating lowers the planned charge, not the command, so both
+    days' rows must show the rate that is written, not the planned power."""
+
+    def test_today_and_tomorrow_rows_use_the_command(self) -> None:
+        from core.bess.growatt_min_controller import GrowattMinController
+        from core.bess.schedule_store import ScheduleStore
+        from core.bess.settings import BatterySettings
+
+        today_count = time_utils.get_period_count(time_utils.today())
+        intents = ["IDLE"] * (today_count - 1) + ["GRID_CHARGING"]
+        controller = GrowattMinController(
+            BatterySettings(max_charge_power_kw=5.0, max_discharge_power_kw=5.0)
+        )
+        periods = []
+        for index in (today_count - 1, today_count):
+            period = _flow_period(index, 3.0, 3.5, "GRID_CHARGING", grid=0.5)
+            period.decision.battery_action = 0.5  # 2 kW planned
+            period.decision.charge_command_kwh = 1.25  # 5 kW commanded
+            periods.append(period)
+        store = ScheduleStore()
+        store.store_schedule(
+            OptimizationResult(input_data={}, period_data=periods),
+            optimization_period=today_count - 1,
+        )
+        ctrl = _make_controller("growatt_server_min")
+        sm = ctrl.system._inverter_controller
+        sm.strategic_intents = intents
+        sm.get_detailed_period_groups.side_effect = (
+            controller.get_detailed_period_groups
+        )
+        ctrl.system.schedule_store = store
+        app_module: Any = sys.modules["app"]
+        app_module.bess_controller = ctrl
+
+        body = _client.get("/api/growatt/detailed_schedule").json()
+
+        for groups in (body["periodGroups"], body["tomorrowPeriodGroups"]):
+            charging = [g for g in groups if g["dominantIntent"] == "GRID_CHARGING"]
+            assert [g["chargePowerRate"] for g in charging] == [100]
+            assert charging[0]["totalActionKwh"] == pytest.approx(0.5)

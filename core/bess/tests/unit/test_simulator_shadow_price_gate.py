@@ -40,7 +40,7 @@ BUY_PRICE = (
 )
 HOME_CONSUMPTION = [1.5] * N
 SOLAR_PRODUCTION = [0.0] * N
-LOAD_SUPPORT_PERIOD = 10  # DP plans a partial (14%) LOAD_SUPPORT discharge here
+LOAD_SUPPORT_PERIOD = 40  # quarter-hour index: DP plans LOAD_SUPPORT here
 
 
 def _battery(initial_soe: float) -> dict:
@@ -57,10 +57,14 @@ def _battery(initial_soe: float) -> dict:
 
 
 def _optimize():
+    # Quarter-hour periods, as production plans: at 1 h one discharge step spans
+    # four SoE cells, so the value function is too jagged for its slope (the
+    # shadow price this file reads) to mean anything.
     scenario = {
-        "base_prices": BUY_PRICE,
-        "home_consumption": HOME_CONSUMPTION,
-        "solar_production": SOLAR_PRODUCTION,
+        "base_prices": [p for p in BUY_PRICE for _ in range(4)],
+        "home_consumption": [h / 4 for h in HOME_CONSUMPTION for _ in range(4)],
+        "solar_production": [s / 4 for s in SOLAR_PRODUCTION for _ in range(4)],
+        "period_duration_hours": 0.25,
         "battery": _battery(initial_soe=15.0),
     }
     inp = _scenario_inputs(scenario)

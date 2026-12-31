@@ -453,7 +453,7 @@ def test_measures_a_real_near_miss_on_a_scenario_with_no_flags_at_all():
     its own coverage -- so the near-miss segment is the only thing that can
     tell us whether the silence was earned. On this fixture it is not
     entirely: re-solving the five periods around the closest miss is worth a
-    real, non-zero amount (measured 0.0535 SEK at #512's finer grid), which
+    real, non-zero amount (measured 0.00072 SEK), which
     is exactly the kind of finding the suite has to be able to surface.
     (The fixture is swapped from historical_2024_08_16_high_spread_no_solar,
     whose near-miss the finer grid closed to exactly zero.)
@@ -489,7 +489,9 @@ def test_measures_a_real_near_miss_on_a_scenario_with_no_flags_at_all():
     # shrank, i.e. the grid DP leaves slightly *less* on the table here now
     # that the exact-cover candidate is in the action space -- still
     # positive, which is what this test asserts the existence of.
-    assert delta == pytest.approx(0.051273, abs=1e-5)
+    # Re-pinned again when the backward pass started interpolating V: 0.051273
+    # -> 0.000720 SEK, for the same reason and still positive.
+    assert delta == pytest.approx(0.000720, abs=1e-5)
 
 
 @pytest.mark.slow
@@ -554,7 +556,7 @@ def test_measure_scenario_reports_a_real_non_zero_near_miss():
 
     Same fixture and segment as
     `test_measures_a_real_near_miss_on_a_scenario_with_no_flags_at_all` above,
-    which independently pins the delta at 0.051273 SEK by calling
+    which independently pins the delta at 0.000720 SEK by calling
     `replay_schedule`/`segment_reference_cost` directly. This test exercises
     the same numbers through the public `measure_scenario` entry point, so a
     wiring mistake in `measure_scenario` itself (wrong segment, wrong slice,
@@ -569,7 +571,7 @@ def test_measure_scenario_reports_a_real_non_zero_near_miss():
     assert sum(measurement.margin_ratio_counts.values()) == len(
         scenario["home_consumption"]
     )
-    assert measurement.financial_impact_sek == pytest.approx(0.051273, abs=1e-5)
+    assert measurement.financial_impact_sek == pytest.approx(0.000720, abs=1e-5)
 
 
 @pytest.mark.slow

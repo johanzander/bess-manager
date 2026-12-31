@@ -361,11 +361,11 @@
   },
   "expected_results": {
     "base_cost": 92.20526,
-    "battery_solar_cost": -14.73026,
-    "base_to_battery_solar_savings": 106.93552,
-    "base_to_battery_solar_savings_pct": 115.97551,
+    "battery_solar_cost": -16.1883,
+    "base_to_battery_solar_savings": 108.39355,
+    "base_to_battery_solar_savings_pct": 117.5568,
     "total_charged": 5.7,
-    "total_discharged": 8.11648,
+    "total_discharged": 8.64214,
     "_note": "Re-pinned after #466's risk-aware load-covering IDLE tie-break: 46 periods change (mostly IDLE->LOAD_SUPPORT near-ties, plus downstream SOE-trajectory cascades into a few SOLAR_EXPORT->SOLAR_STORAGE and BATTERY_EXPORT->LOAD_SUPPORT periods), improving battery_solar_cost from -15.85187 to -16.01343. total_charged/total_discharged were re-derived from the current run as part of this refresh too."
   },
   "expected_behavior": {

@@ -530,12 +530,15 @@ def test_hybrid_wiring_is_no_op_when_no_ties_detected(caplog):
     # candidate changing what this fixture plans. The fast-path assertion
     # above is what this test is for and is unaffected -- the detector still
     # flags nothing.
+    #
+    # Re-pinned when the backward pass started interpolating V: +0.030 SEK, on a
+    # corpus that got 1.18 cheaper overall. Still no tie window.
     assert result.economic_summary.battery_solar_cost == pytest.approx(
-        158.13671158, abs=1e-4
+        158.16667, abs=1e-4
     )
     # Savings = grid_only_cost - battery_solar_cost, so this moves with it.
     assert result.economic_summary.grid_to_battery_solar_savings == pytest.approx(
-        62.97779, abs=1e-3
+        62.94783, abs=1e-3
     )
 
 

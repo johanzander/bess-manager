@@ -37,7 +37,8 @@ pytestmark = pytest.mark.slow
 # that fixture no longer splices a window whose boundary passively charges. A
 # corpus scan for this test's stated precondition -- a spliced exit whose next
 # period derives `battery_charged` from the SOE delta rather than from a
-# commanded action -- leaves exactly one fixture, this one.
+# commanded action -- left exactly one fixture. Re-picked by the same scan when
+# the backward pass started interpolating V: window (73, 78), boundary 78.
 #
 # Note the precondition is narrower than "the period charges": several fixtures
 # have a boundary period charging a clean commanded amount (3.75 kWh on
@@ -48,8 +49,8 @@ pytestmark = pytest.mark.slow
 # Here the un-drifted boundary absorbs nothing and the drifted one absorbs
 # 0.0041 kWh, so a stale record shows up as 0.0 against 0.0041: the signal is
 # the entire reported quantity rather than a fraction of it.
-FIXTURE = "regression_2026_08_02_043728"
-BOUNDARY_PERIOD = 42
+FIXTURE = "realworld_2026_04_29_195900"
+BOUNDARY_PERIOD = 78
 
 # Well inside the pin's tolerance band, far above float noise.
 PIN_DRIFT_KWH = 0.004

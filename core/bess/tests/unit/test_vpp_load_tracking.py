@@ -165,14 +165,17 @@ class TestTheReservationIsHeld:
             )
 
     def test_corpus_wide_overshoot_is_eliminated(self) -> None:
-        """The 10.66 kWh, across every fixture that reaches the branch.
+        """The overshoot, across every fixture that reaches the branch.
+
+        Summed per fixture, not netted: a fixture whose released battery empties
+        early delivers less than its plan later, which would hide the overshoot.
 
         A per-fixture test can be satisfied by a special case; this one cannot.
         It also pins the lower bound corpus-wide, so a change that bounded
         delivery by emptying the plan would fail here rather than look like an
         improvement.
         """
-        total_planned = total_released = total_tracked = 0.0
+        total_planned = total_tracked = total_overshoot = 0.0
         touched = 0
 
         for path in sorted(DATA_DIR.glob("*.json")):
@@ -187,7 +190,7 @@ class TestTheReservationIsHeld:
 
             assert tracked <= planned + 1e-6, f"{name}: overshoot survived"
             total_planned += planned
-            total_released += released
+            total_overshoot += max(0.0, released - planned)
             total_tracked += tracked
 
         assert touched >= 20, (
@@ -195,7 +198,7 @@ class TestTheReservationIsHeld:
             f"corpus claim rests on breadth, so this is a real regression"
         )
         assert (
-            total_released > total_planned + 5.0
+            total_overshoot > 5.0
         ), "the corpus no longer exhibits the overshoot this feature removes"
         assert total_tracked <= total_planned + 1e-6
         assert (

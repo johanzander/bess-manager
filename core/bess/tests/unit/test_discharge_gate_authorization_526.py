@@ -18,6 +18,7 @@ test on the gate function looks fine.
 import pytest
 
 from core.bess.dp_battery_algorithm import has_value_cell_below
+from core.bess.dp_constants import SHADOW_PRICE_NOISE_REL
 from core.bess.tests.helpers import run_scenario
 from core.bess.tests.unit.test_scenarios import (
     build_scenario_inputs,
@@ -101,7 +102,8 @@ def test_computed_periods_authorize_on_the_economics(scenario_name):
         if id(pd) in floor_periods or period >= len(buy_prices):
             continue
         evaluated += 1
-        expected = buy_prices[period] >= pd.decision.shadow_price
+        shadow = pd.decision.shadow_price
+        expected = buy_prices[period] >= shadow - abs(shadow) * SHADOW_PRICE_NOISE_REL
         assert pd.decision.intra_period_discharge_allowed is expected, (
             f"period {period} of {scenario_name}: authorization "
             f"{pd.decision.intra_period_discharge_allowed} disagrees with "

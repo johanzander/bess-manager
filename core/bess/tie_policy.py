@@ -142,7 +142,7 @@ def _row_load_covering_discharge(
     discharge that covers no more than this period's forecast net load.
 
     Rationale (spec 2026-08-07-idle-tie-break-design.md): within epsilon --
-    the value noise the DP's own SOE grid-snapping injects -- the DP cannot
+    the value noise the DP's own SOE grid injects -- the DP cannot
     rank the options, but they are not symmetric in risk. A load-covering
     discharge fails safe: the inverter tracks *actual* load, absorbing a
     consumption forecast miss for free. IDLE fails unsafe: discharge is
@@ -360,7 +360,7 @@ def _row_canonical_among_indistinguishable(
     Economic bound: zero in *model* value by construction -- the row only ever
     reorders candidates the objective cannot separate -- but not zero in
     realized cost, because an exact tie in *interpolated* value is not an
-    exact tie in realized cost. The residual is grid-snapping interpolation
+    exact tie in realized cost. The residual is grid interpolation
     error, the same noise epsilon exists for, and it goes both ways. Measured
     across the 38-fixture corpus 2026-08-16, 4 fixtures move:
 

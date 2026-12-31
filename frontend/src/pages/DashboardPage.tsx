@@ -236,11 +236,6 @@ export default function DashboardPage({
     }
   }, [fetchData]);
 
-  const handleReplanned = useCallback(() => {
-    setPlanVersion(version => version + 1);
-    fetchData();
-  }, [fetchData]);
-
   useEffect(() => {
     fetchData();
     // A historical day is static — fetch once, don't poll. Otherwise poll every
@@ -248,7 +243,7 @@ export default function DashboardPage({
     if (isHistorical) return;
     const interval = setInterval(() => fetchData(), isInitializing ? 3000 : 60000);
     return () => clearInterval(interval);
-  }, [fetchData, isInitializing, isHistorical]);
+  }, [fetchData, isInitializing, isHistorical, planVersion]);
 
   // Check if we have valid dashboard data
   const hasValidData = dashboardData && dashboardData.hourlyData && dashboardData.hourlyData.length > 0;
@@ -348,7 +343,7 @@ export default function DashboardPage({
               Last updated: {lastUpdate.toLocaleTimeString()}
             </div>
             {!isHistorical && !isInitializing && (
-              <ReplanButton onReplanned={handleReplanned} />
+              <ReplanButton onReplanned={() => setPlanVersion(version => version + 1)} />
             )}
           </div>
 

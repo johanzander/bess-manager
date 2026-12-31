@@ -204,4 +204,30 @@ describe('DashboardPage replan now', () => {
       expect(screen.queryByRole('button', { name: 'Replan now' })).not.toBeInTheDocument(),
     );
   });
+
+  it('keeps a past day on screen when a replan started today finishes', async () => {
+    let finishReplan!: (value: unknown) => void;
+    vi.spyOn(api, 'post').mockReturnValue(new Promise((resolve) => (finishReplan = resolve)));
+    renderDashboard();
+    await screen.findByTestId('battery-mode-timeline');
+    fireEvent.click(screen.getByRole('button', { name: 'Replan now' }));
+    const prevDayButton = screen
+      .getAllByRole('button')
+      .find((b) => b.querySelector('svg.lucide-chevron-left'));
+    fireEvent.click(prevDayButton as HTMLElement);
+    const iso = toISODate(yesterday);
+    await waitFor(() =>
+      expect(screen.getByTestId('battery-mode-timeline')).toHaveTextContent(iso),
+    );
+
+    const loadsBefore = dashboardLoads;
+    finishReplan({ data: { success: true } });
+
+    await waitFor(() => expect(dashboardLoads).toBeGreaterThan(loadsBefore));
+    const lastLoad = vi
+      .mocked(api.get)
+      .mock.calls.filter(([url]) => url === '/api/dashboard')
+      .at(-1);
+    expect(lastLoad?.[1]?.params).toMatchObject({ date: iso });
+  });
 });

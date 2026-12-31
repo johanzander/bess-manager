@@ -3,15 +3,17 @@
 import threading
 import time
 from datetime import date
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from core.bess import time_utils
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.price_manager import MockSource
+from core.bess.sensor_collector import SensorCollector
 from core.bess.tests.conftest import MockHomeAssistantController, MockSensorCollector
 from core.bess.tests.helpers import at_period
+from core.bess.tests.unit.test_sensor_collector_gapfill import _make_ha_controller
 from core.bess.time_utils import get_period_count
 
 PERIOD = 40
@@ -102,3 +104,47 @@ def test_replan_waits_for_a_running_update_then_plans_the_period_it_is_now() -> 
 
     assert most_running[0] == 1
     assert planned == [PERIOD, PERIOD + 1]
+
+
+def test_replan_inside_a_quarter_leaves_recorded_energy_right() -> None:
+    """A quarter's energy is the counter change between its two boundaries. A
+    replan in between must neither re-record the quarter before it nor take
+    energy out of the one it falls in."""
+    system = _make_system(MockSource([1.0] * 100))
+    ha = _make_ha_controller()
+    ha.get_battery_charged_lifetime.return_value = 100.0
+    ha.get_battery_discharged_lifetime.return_value = 50.0
+    ha.get_solar_production_lifetime.return_value = 200.0
+    ha.get_grid_export_lifetime.return_value = 10.0
+    ha.get_battery_soc.return_value = 45.0
+    system.sensor_collector = SensorCollector(ha, system.battery_settings)
+
+    def imported(period: int) -> float:
+        recorded = system.historical_store.get_period(period)
+        assert recorded is not None
+        return recorded.energy.grid_imported
+
+    # Only the bookkeeping before the optimization is under test, on an update
+    # that is not the first since startup.
+    with (
+        patch.object(system, "_current_schedule", MagicMock()),
+        patch.object(system, "_run_optimization", return_value=None),
+    ):
+        ha.get_grid_import_lifetime.return_value = 300.0
+        with at_period(PERIOD - 1, minute=0):
+            system.sensor_collector.warm_readings_cache()
+        ha.get_grid_import_lifetime.return_value = 301.0
+        with at_period(PERIOD, minute=0):
+            system.refresh_prices()
+            system.update_battery_schedule(PERIOD)
+        assert imported(PERIOD - 1) == pytest.approx(1.0)
+
+        ha.get_grid_import_lifetime.return_value = 301.6
+        with at_period(PERIOD, minute=10):
+            system.replan()
+        ha.get_grid_import_lifetime.return_value = 301.9
+        with at_period(PERIOD + 1, minute=0):
+            system.update_battery_schedule(PERIOD + 1)
+
+    assert imported(PERIOD - 1) == pytest.approx(1.0)
+    assert imported(PERIOD) == pytest.approx(0.9)

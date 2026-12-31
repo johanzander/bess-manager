@@ -2627,7 +2627,12 @@ class BatterySystemManager:
             f"Period: {period} ({format_period(period)}), is_first_run: {is_first_run}, prepare_next_day: {prepare_next_day}"
         )
 
-        if not is_first_run and period > 0 and not prepare_next_day:
+        if (
+            not is_first_run
+            and period > 0
+            and not prepare_next_day
+            and not self.sensor_collector.holds_opening_readings(period)
+        ):
             prev_period = period - 1
             logger.info(
                 f"Collecting data for previous period: {prev_period} ({format_period(prev_period)})"

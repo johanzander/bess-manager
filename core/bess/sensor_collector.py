@@ -63,6 +63,8 @@ class SensorCollector:
         # Simple cache: last known cumulative sensor readings (for current - previous = delta)
         self._last_readings: dict[str, float] | None = None
         self._last_readings_day: date | None = None
+        # The quarter of that day these readings start.
+        self._last_readings_opens: int | None = None
 
         # Cumulative sensors we track from the HA recorder.
         # Only the 5 core energy sensors + battery_soc are collected.
@@ -182,6 +184,18 @@ class SensorCollector:
         )
         return resolved_ids
 
+    def holds_opening_readings(self, period: int) -> bool:
+        """Whether the readings that start today's ``period`` are already taken.
+
+        They also end the quarter before it, so once they are held that quarter
+        has been collected. Collecting it again later in ``period`` would count
+        energy from ``period`` in it, and move the start of ``period``.
+        """
+        return (
+            self._last_readings_day == time_utils.today()
+            and self._last_readings_opens == period
+        )
+
     def collect_energy_data(
         self, period: int, target_date: date | None = None
     ) -> EnergyData:
@@ -280,6 +294,7 @@ class SensorCollector:
             # leave the rest of the day reading its starts from the recorder.
             self._last_readings = current_readings
             self._last_readings_day = requested_date
+            self._last_readings_opens = period + 1
 
             # Get previous readings: use cache if available, otherwise query the HA recorder
             if baseline is None:
@@ -500,6 +515,7 @@ class SensorCollector:
         if not historical_day:
             self._last_readings = current_readings
             self._last_readings_day = requested_date
+            self._last_readings_opens = period + 1
         logger.debug(
             f"Period {period}: Updated cache with current readings for next period"
         )
@@ -898,6 +914,9 @@ class SensorCollector:
         if readings:
             self._last_readings = readings
             self._last_readings_day = time_utils.today()
+            self._last_readings_opens = time_utils.timestamp_to_period_index(
+                time_utils.now()
+            )
             logger.info(
                 "Sensor readings cache warmed from live sensors (%d sensors)",
                 len(readings),

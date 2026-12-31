@@ -234,7 +234,10 @@ sell_price = spot_price * export_rate - tax_reduction
 The scheduler runs `update_battery_schedule()` at every period boundary
 (`:00`, `:15`, `:30`, `:45`); electricity prices are refreshed separately at
 `:05`, `:20`, `:35` and `:50`, so each cycle reads a cache filled minutes
-earlier.
+earlier. **Replan now** (`POST /api/schedule/replan`) and saving price settings
+run the same update on demand, after refreshing prices. Updates run one at a
+time. One that falls inside a quarter does not collect energy data again: a
+quarter's energy is measured between its two boundaries.
 
 ```text
 

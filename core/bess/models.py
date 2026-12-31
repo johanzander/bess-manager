@@ -366,6 +366,10 @@ class DecisionData:
     battery_action: float | None = (
         None  # kWh per period - planned battery energy action (+ charge, - discharge)
     )
+    charge_command_kwh: float | None = (
+        None  # kWh per period to ask the inverter for when temperature derating
+        # holds battery_action below it. None: command battery_action itself.
+    )
     cost_basis: float = 0.0  # per kWh - cost basis of stored energy
     shadow_price: float = (
         0.0  # SEK per kWh DELIVERED - marginal opportunity value of stored
@@ -399,6 +403,14 @@ class DecisionData:
         # what actuation will do, distinct from a genuinely profitable
         # SOLAR_EXPORT.
     )
+
+    @property
+    def commanded_action_kwh(self) -> float:
+        """The battery energy to command: the planned action, or the larger charge
+        to ask for when only temperature derating holds the plan below it."""
+        if self.charge_command_kwh is not None:
+            return self.charge_command_kwh
+        return self.battery_action or 0.0
 
     @classmethod
     def from_observed_flows(cls, energy_data: EnergyData) -> "DecisionData":

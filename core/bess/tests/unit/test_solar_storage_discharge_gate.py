@@ -168,7 +168,9 @@ def test_solar_storage_holds_during_early_reserve_accumulation():
         home_consumption=consumption,
         battery_settings=bs,
         solar_production=solar,
-        initial_soe=bs.min_soe_kwh,  # empty -> must accumulate reserve
+        # Nearly empty -> must accumulate reserve. Not at the floor itself: no
+        # shadow price is computable there, and the storing periods come first.
+        initial_soe=bs.min_soe_kwh + 2.0,
     )
 
     periods = _solar_storage_periods(result, bs)

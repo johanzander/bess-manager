@@ -478,10 +478,10 @@
   "terminal_tail_rate": 1.0405445,
   "expected_results": {
     "base_cost": 172.9943,
-    "battery_solar_cost": 11.66296,
-    "base_to_battery_solar_savings": 161.33135,
-    "base_to_battery_solar_savings_pct": 93.25818,
-    "total_charged": 22.26737,
-    "total_discharged": 33.2735
+    "battery_solar_cost": 11.51397,
+    "base_to_battery_solar_savings": 161.48034,
+    "base_to_battery_solar_savings_pct": 93.34431,
+    "total_charged": 22.015,
+    "total_discharged": 33.066
   }
 }

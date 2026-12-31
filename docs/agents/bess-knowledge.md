@@ -871,7 +871,9 @@ doesn't match the schedule:
   GRID_CHARGING period still commands the power it would have had without
   derating, within the import cap (`DecisionData.charge_command_kwh`), because
   the curve estimates what the battery accepts and its BMS does the limiting.
-  So `Action=2.80 kW` in the log beside a 100% charge rate is correct.
+  So `Action=2.80 kW` in the log beside a 100% charge rate is correct. Two
+  cases do follow the limit: solar surplus at or above it leaves no planned
+  grid top-up, and a limit near 0 kW plans SOLAR_EXPORT, which blocks charging.
 - **`charging_power_rate` setting is cosmetic after startup (known
   limitation, not a documented mechanism)**: this settings-page value only
   seeds the initial charge-power target once, before the first control

@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
-- **Temperature derating now limits the planned charge** — on cold days the plan still assumed full charge power, so it started charging too late and left the battery short. The inverter is still asked for full power, and the battery decides what it takes. (thanks [@pookey](https://github.com/pookey))
+- **Temperature derating now limits the planned charge** — on cold days the plan still assumed full charge power, so it started charging too late and left the battery short. Grid charging is still requested at the same power as before, and the battery decides what it takes. (thanks [@pookey](https://github.com/pookey))
 - **Growatt SPH (GEN3) via SolaX Modbus: charge and discharge power now match the plan** — these inverters scale power commands by the inverter's rating, not the battery's limit. After upgrading, set the new "Inverter Rated Power" in Settings → Battery; BESS does not control the inverter until it is set. GEN4 (MIN/MOD/MID) is unaffected. ([#976](https://github.com/johanzander/bess-manager/issues/976))
 - **AI assistant button no longer goes missing after a slow first load** — if the first check fails (e.g. opening BESS in the companion app), BESS retries and the button appears. ([#979](https://github.com/johanzander/bess-manager/issues/979))
 - **Dashboard no longer gets slower the longer BESS runs** — outdated plans are cleared from memory, and dashboard widgets share one request. ([#981](https://github.com/johanzander/bess-manager/issues/981))

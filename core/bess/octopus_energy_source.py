@@ -66,6 +66,11 @@ class OctopusEnergySource(PriceSource):
     def prices_are_final(self) -> bool:
         return True
 
+    @property
+    def prices_change_at_short_notice(self) -> bool:
+        # Intelligent Octopus Go adds and withdraws cheap slots during the day.
+        return True
+
     def get_prices_for_date(self, target_date: date) -> list[float]:
         """Get import rates from Octopus Energy for the specified date.
 

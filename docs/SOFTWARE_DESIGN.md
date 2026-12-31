@@ -234,7 +234,8 @@ sell_price = spot_price * export_rate - tax_reduction
 The scheduler runs `update_battery_schedule()` at every period boundary
 (`:00`, `:15`, `:30`, `:45`); electricity prices are refreshed separately at
 `:05`, `:20`, `:35` and `:50`, so each cycle reads a cache filled minutes
-earlier.
+earlier. A price source can declare `prices_change_at_short_notice` (Octopus
+does); its prices are read once more 30 seconds before each boundary.
 
 ```text
 

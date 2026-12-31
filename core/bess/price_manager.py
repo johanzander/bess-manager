@@ -82,6 +82,15 @@ class PriceSource:
         return False
 
     @property
+    def prices_change_at_short_notice(self) -> bool:
+        """Whether a price can change minutes before it applies.
+
+        When True, prices are read once more just before each quarterly run.
+        Default is False (day-ahead prices are fixed once published).
+        """
+        return False
+
+    @property
     def prices_include_vat(self) -> bool:
         """Whether this source's spot prices are published VAT-inclusive.
 

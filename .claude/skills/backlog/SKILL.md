@@ -373,7 +373,7 @@ than sorted alphabetically, and printed in that order. Who does what:
 | `announce_verification` | **Verify the PR resolves the issue first — see "Verify before a public write", rules 2–3; `Refs` is not a fix.** Rank 1, right after escalations. An issue is *In Verification* — its fix is on `main` and in a beta build — but that state lives only in the Project field, so a reporter reading the issue sees no sign it is fixed (#683 sat here for weeks with only stale WIP notes). Fires **once**: as the PO, comment the fix status (merged in #N, shipped in beta, closes on the stable release) and apply the `awaiting-release` label, which suppresses it thereafter — **and move the card to *In Verification* in the same pass**: the label silences this action, so a card left behind here is only ever caught by `move_card`. The issue still closes only on the graduation PR |
 | `mark_ready` | Route through `/advance-pr <n>` — its `draft, APPROVED, green` row runs exactly `gh pr ready <n>`, then report it. APPROVED, green, still a draft: the loop stopped one command short. **The one action no board decision can defer**, because it is a pipeline failure, not a priority call |
 | `awaiting_maintainer` | nothing; report it. Out of draft **and its last verdict is an APPROVED on the current head commit** is the finish line — the maintainer's merge is all that is left |
-| `request_review` | out of draft and unreviewed: never reviewed, or commits landed after the last verdict (an APPROVED or CHANGES_REQUESTED covers the commit it was given on; a later merge of main is not new code, the same call as advance-pr's push-after-approval rule). **Fire it without asking** — see Autonomous spend. Same-repo PRs: `scripts/request-pr-review.sh <n>`. Fork PRs: the bot refuses them, so run `/code-review <n>` locally and post the verdict as a **formal review**, `scripts/gh-agent.sh --as dev pr review <n> --approve` or `--request-changes` with the findings, never a plain comment, which the next pass cannot read. **Never report an unreviewed PR as ready to merge** — the draft flag is not a review |
+| `request_review` | out of draft and unreviewed: never reviewed, or commits landed after the last verdict (an APPROVED or CHANGES_REQUESTED covers the commit it was given on; a later merge of main is not new code, the same call as advance-pr's push-after-approval rule). **Fire it without asking** — see Autonomous spend. Same-repo PRs: `scripts/request-pr-review.sh <n>`. Fork PRs: the bot refuses them, so run `/review-pr <n>` locally and post the verdict as a **formal review**, `scripts/gh-agent.sh --as dev pr review <n> --approve` or `--request-changes` with the findings, never a plain comment, which the next pass cannot read. **Never report an unreviewed PR as ready to merge** — the draft flag is not a review |
 | `rework_review` | changes requested on the current head. Same-repo (out of draft): hand back to `/implement-issue <n>` (the linked issue) to address them. Fork, **draft or not**: nothing — only the contributor can push to their branch, no session of ours holds its context, and once they push and take it out of draft it turns into `request_review`. A fork is never `resume_implementation`, even when an issue it mentions is on the board (#879) |
 | `resolve_conflict` | `CONFLICTING`, which also means the PR produced **no CI run at all**. A conflicted **draft** routes to `/advance-pr <n>` — only it performs the board write that records a semantic-conflict escalation, where `sweep-prs` would only report into a chat transcript and write nothing. A conflicted **non-draft** PR has already left the review loop, so it still goes to `sweep-prs`, or resolve directly if the diff is ours |
 | `undiffable_pr` | `gh pr diff` failed for this PR, so the in-flight file set is incomplete and Ready items with a predicted touch-set read `collision_unknown` until it clears. Re-run the digest; if it recurs, the PR itself needs attention (deleted fork head, rate limit) |
@@ -425,7 +425,7 @@ passes listed a fork review and a mechanical `/advance-pr` as "say if you want
 it" and did neither, although the table above authorises both. So, unattended:
 
 - **Execute** every action whose row says what to do and that needs no
-  maintainer decision: `request_review` (a fork's local `/code-review` too —
+  maintainer decision: `request_review` (a fork's local `/review-pr` too —
   see Autonomous spend), `mark_ready`, `resume_implementation` when its detail
   is `/advance-pr <n>`, `resolve_conflict`, `prune_worktree`,
   `autonomous_analyze`, `refire_analyze`, `announce_verification`,
@@ -701,7 +701,7 @@ draft carrying `CHANGES_REQUESTED` is never this — it is
 unreviewed — never reviewed, or with commits after its last verdict — gets its
 review fired by the pass, not proposed: Stage 4 via
 `scripts/request-pr-review.sh` for a same-repo PR (posts as `dev`, which
-`pr-review.yml`'s gate accepts), a local `/code-review` posted as a formal
+`pr-review.yml`'s gate accepts), a local `/review-pr` posted as a formal
 `gh-agent.sh --as dev pr review` for a fork. The bound is in the script: once
 a PR carries 3 verdicts (`APPROVED` or `CHANGES_REQUESTED`; `COMMENTED` decides
 nothing and does not count), more commits produce `escalated_new_commits`, not another

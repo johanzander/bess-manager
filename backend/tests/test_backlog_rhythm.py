@@ -1958,12 +1958,12 @@ def test_a_same_repo_pr_is_reviewed_by_the_bot(tmp_path: Path) -> None:
 def test_a_fork_pr_is_reviewed_locally(tmp_path: Path) -> None:
     """pr-review.yml refuses fork PRs (the bot runs with repository secrets),
     so `request-pr-review.sh` on a fork ends with nothing reviewed. A fork is
-    reviewed by a local /code-review, posted as a formal verdict so the next
+    reviewed by a local /review-pr, posted as a formal verdict so the next
     pass can read it (#956)."""
     pr = _pr(933, isDraft=False, isCrossRepository=True, reviews=[])
     action = next(a for a in _run(tmp_path, [], [pr])["actions"] if a.get("pr") == 933)
     assert action["action"] == "request_review"
-    assert "/code-review 933" in action["detail"]
+    assert "/review-pr 933" in action["detail"]
     assert "gh-agent.sh --as dev pr review 933" in action["detail"]
     assert "request-pr-review.sh" not in action["detail"]
 

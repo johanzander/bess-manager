@@ -5,7 +5,7 @@
 #
 # Every code PR is reviewed by its author's agent before it opens -- the
 # `code-review` skill interactively, a fresh review agent in CI/headless
-# implement-issue runs, `/code-review` for a fork contributor (CLAUDE.md). That
+# implement-issue runs, `/review-pr` for a fork contributor (CLAUDE.md). That
 # review applies the same bar as the Stage 4 bot, so its findings land before
 # the PR instead of across review rounds. Nothing can prove the review ran;
 # this gate makes skipping it a visible choice instead of a silent default.
@@ -42,9 +42,9 @@ fi
 cat >&2 <<'EOF'
 This PR changes code but its body has no filled-in `## Local review` section.
 
-Before opening a PR that changes code, run `/code-review` locally in Claude
+Before opening a PR that changes code, run `/review-pr <pr-number>` locally
 Code (or an equivalent review), fix what it finds, and summarise the outcome
-under a `## Local review` heading -- e.g. "Ran /code-review: 3 findings,
-all fixed" or "Ran /code-review: no findings".
+under a `## Local review` heading -- e.g. "Ran /review-pr: 3 findings,
+all fixed" or "Ran /review-pr: no findings".
 EOF
 exit 1

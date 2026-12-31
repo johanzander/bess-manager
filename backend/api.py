@@ -1539,6 +1539,7 @@ async def get_growatt_detailed_schedule():
         try:
             today_soc_values: list[float | None] = []
             today_actions: list[float] = []
+            today_charge_commands: list[float] = []
             today_curtailed: list[bool] = []
             today_planned_loads: list[float] = []
             today_solar_to_battery: list[float] = []
@@ -1582,16 +1583,23 @@ async def get_growatt_detailed_schedule():
                             else None
                         )
                         today_actions.append(pd_today.decision.battery_action or 0.0)
+                        today_charge_commands.append(
+                            pd_today.decision.commanded_action_kwh
+                        )
                         today_curtailed.append(pd_today.decision.curtailed)
                         today_planned_loads.append(_planned_load_kwh(pd_today))
                     else:
                         today_soc_values.append(None)
                         today_actions.append(0.0)
+                        today_charge_commands.append(0.0)
                         today_curtailed.append(False)
                         today_planned_loads.append(0.0)
             raw_groups = schedule_manager.get_detailed_period_groups(
                 intents=today_intents,
                 actions=today_actions if today_actions else None,
+                charge_commands=(
+                    today_charge_commands if today_charge_commands else None
+                ),
                 soc_values=today_soc_values if today_soc_values else None,
                 curtailed=today_curtailed if today_curtailed else None,
                 planned_loads=today_planned_loads if today_planned_loads else None,
@@ -1647,6 +1655,7 @@ async def get_growatt_detailed_schedule():
                 )
                 tomorrow_intents: list[str] = []
                 tomorrow_actions: list[float] = []
+                tomorrow_charge_commands: list[float] = []
                 tomorrow_soc_values: list[float | None] = []
                 tomorrow_curtailed: list[bool] = []
                 tomorrow_planned_loads: list[float] = []
@@ -1667,6 +1676,9 @@ async def get_growatt_detailed_schedule():
                     if pd is not None:
                         tomorrow_intents.append(pd.decision.strategic_intent)
                         tomorrow_actions.append(pd.decision.battery_action or 0.0)
+                        tomorrow_charge_commands.append(
+                            pd.decision.commanded_action_kwh
+                        )
                         soe = pd.energy.battery_soe_end
                         tomorrow_soc_values.append(
                             (soe / battery_settings.total_capacity * 100.0)
@@ -1685,6 +1697,7 @@ async def get_growatt_detailed_schedule():
                     raw_tomorrow_groups = schedule_manager.get_detailed_period_groups(
                         intents=tomorrow_intents,
                         actions=tomorrow_actions,
+                        charge_commands=tomorrow_charge_commands,
                         soc_values=tomorrow_soc_values,
                         curtailed=tomorrow_curtailed,
                         planned_loads=tomorrow_planned_loads,

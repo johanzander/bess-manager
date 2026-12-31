@@ -18,7 +18,9 @@
 # pass reads the whole list.
 #
 # The fingerprint is each action's subject and verb (`PR #939 rework_review`),
-# never its `why:` line, which carries day counts that change daily.
+# never its `why:` line, which carries day counts that change daily. An action
+# about a reply also carries when it was posted (`##880 unanswered_reply @...`),
+# so a newer reply on the same issue is new.
 #
 # Schedule it (macOS; launchd runs missed jobs after sleep, cron does not):
 #   see the install lines at the top of
@@ -90,7 +92,7 @@ elif tooling=$(printf '%s\n' "$out" | grep -m1 '^  TOOLING freshness unknown'); 
     echo "$(stamp)$tooling" >> "$log"
 fi
 
-current=$(printf '%s\n' "$out" | grep -E '^  (PR #|##)[0-9]+ [a-z_]+$' | sed 's/^  //' | sort -u)
+current=$(printf '%s\n' "$out" | grep -E '^  (PR #|##)[0-9]+ [a-z_]+( @[0-9TZ:-]+)?$' | sed 's/^  //' | sort -u)
 touch "$state/last"
 new=$(comm -13 "$state/last" <(printf '%s\n' "$current" | sed '/^$/d'))
 

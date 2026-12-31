@@ -407,6 +407,7 @@ jq -n \
       else {
         author: ($c.author.login // "unknown"),
         days: days_since($c.createdAt),
+        at: $c.createdAt,
         # "Reporter replied" is the actionable case: they are answering us, so
         # a wait on them may now be satisfied.
         is_reporter: (($c.author.login // "") == $author),

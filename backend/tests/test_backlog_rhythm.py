@@ -149,7 +149,9 @@ def _actions_for(result: dict, number: int) -> set[str]:
 def test_quiet_backlog_is_a_noop(tmp_path: Path) -> None:
     """A quiet fleet must cost nothing to observe, or the loop is not worth
     running on a timer."""
-    result = _run(tmp_path, [_item(1, labels=["bug"], last_comment=_comment(1))])
+    result = _run(
+        tmp_path, [_item(1, labels=["bug"], last_comment=_po_comment(1, marker=None))]
+    )
     assert result["due"] == 0
     assert result["actions"] == []
 
@@ -178,7 +180,14 @@ def test_nudge_warns_then_close_after_the_grace_period(tmp_path: Path) -> None:
     nudge = _actions_for(
         _run(
             tmp_path,
-            [_item(2, labels=["b"], awaiting="reporter", last_comment=_comment(14))],
+            [
+                _item(
+                    2,
+                    labels=["b"],
+                    awaiting="reporter",
+                    last_comment=_comment(14, author="johanzander"),
+                )
+            ],
         ),
         2,
     )
@@ -198,7 +207,12 @@ def test_an_issue_is_never_closed_without_a_warning(tmp_path: Path) -> None:
     """However long it has been quiet, an issue whose last word is not the
     PO's warning gets the warning first -- never a close out of the blue.
     #777 sat 74 days on a maintainer question nobody had chased."""
-    item = _item(777, labels=["b"], awaiting="reporter", last_comment=_comment(74))
+    item = _item(
+        777,
+        labels=["b"],
+        awaiting="reporter",
+        last_comment=_comment(74, author="johanzander"),
+    )
     actions = _actions_for(_run(tmp_path, [item]), 777)
     assert "nudge_reporter" in actions
     assert "close_stale" not in actions
@@ -259,7 +273,12 @@ def test_the_chase_still_fires_without_a_pr(tmp_path: Path) -> None:
 
 
 def test_below_threshold_does_not_chase(tmp_path: Path) -> None:
-    item = _item(4, labels=["b"], awaiting="reporter", last_comment=_comment(13))
+    item = _item(
+        4,
+        labels=["b"],
+        awaiting="reporter",
+        last_comment=_comment(13, author="johanzander"),
+    )
     assert _actions_for(_run(tmp_path, [item]), 4) == set()
 
 
@@ -272,7 +291,9 @@ def test_quiet_time_is_measured_from_the_last_comment(tmp_path: Path) -> None:
         labels=["b"],
         awaiting="reporter",
         last_activity_days=0,  # something touched it today...
-        last_comment=_comment(40),  # ...but nobody has spoken in 40 days
+        last_comment=_comment(
+            40, author="johanzander"
+        ),  # ...but nobody has spoken in 40 days
     )
     assert "nudge_reporter" in _actions_for(_run(tmp_path, [item]), 5)
 
@@ -1634,9 +1655,10 @@ def test_a_failing_digest_still_prints_the_tooling_line(tmp_path: Path) -> None:
 # --- the WIP limit --------------------------------------------------------
 
 
-def test_over_the_wip_limit_suppresses_dispatch(tmp_path: Path) -> None:
-    """Unbounded WIP is the state that produced 8 open drafts, 6 of them
-    conflicting. Above the limit, nothing new starts."""
+def test_over_the_wip_limit_still_lists_ready_work(tmp_path: Path) -> None:
+    """The limit is advice to whoever picks the next item, never a filter. It
+    used to drop every Ready item, which hid a P1 (#981) behind three
+    contributor PRs nobody here could finish."""
     in_flight = [
         _item(
             900 + i,
@@ -1651,11 +1673,12 @@ def test_over_the_wip_limit_suppresses_dispatch(tmp_path: Path) -> None:
         column="Ready for Dev",
         board_status="Ready for Dev",
         labels=["bug", "analyzed"],
-        priority="P2",
+        priority="P1",
+        predicted_files=["core/bess/x.py"],
     )
     result = _run(tmp_path, [*in_flight, ready])
     assert result["wip"] == {"count": 3, "limit": 3, "over": True}
-    assert "dispatchable" not in _actions_for(result, 910)
+    assert "dispatchable" in _actions_for(result, 910)
 
 
 def test_under_the_limit_dispatch_is_allowed(tmp_path: Path) -> None:
@@ -1774,11 +1797,10 @@ def test_two_ready_items_that_overlap_are_clustered(tmp_path: Path) -> None:
 # --- undiffable PRs suppress the whole collision gate -----------------------
 
 
-def test_an_undiffable_pr_suppresses_dispatchable_entirely(tmp_path: Path) -> None:
+def test_an_undiffable_pr_marks_ready_work_unverified(tmp_path: Path) -> None:
     """One PR whose diff could not be read means the in-flight file set is
-    incomplete, so collision cannot be safely evaluated for ANY candidate --
-    not just the ones that would clash with the missing PR's files. Dispatch
-    is held fleet-wide, the same way over-WIP holds it."""
+    incomplete, so no candidate can be called collision-free -- but it is
+    still listed, with that caveat."""
     ready = _item(
         1010,
         column="Ready for Dev",
@@ -1790,6 +1812,7 @@ def test_an_undiffable_pr_suppresses_dispatchable_entirely(tmp_path: Path) -> No
     result = _run(tmp_path, [ready], undiffable_prs=[614])
     actions = _actions_for(result, 1010)
     assert "dispatchable" not in actions
+    assert "collision_unknown" in actions
 
 
 def test_an_undiffable_pr_emits_one_action_per_pr(tmp_path: Path) -> None:
@@ -1935,12 +1958,12 @@ def test_a_same_repo_pr_is_reviewed_by_the_bot(tmp_path: Path) -> None:
 def test_a_fork_pr_is_reviewed_locally(tmp_path: Path) -> None:
     """pr-review.yml refuses fork PRs (the bot runs with repository secrets),
     so `request-pr-review.sh` on a fork ends with nothing reviewed. A fork is
-    reviewed by a local /code-review, posted as a formal verdict so the next
+    reviewed by a local /review-pr, posted as a formal verdict so the next
     pass can read it (#956)."""
     pr = _pr(933, isDraft=False, isCrossRepository=True, reviews=[])
     action = next(a for a in _run(tmp_path, [], [pr])["actions"] if a.get("pr") == 933)
     assert action["action"] == "request_review"
-    assert "/code-review 933" in action["detail"]
+    assert "/review-pr 933" in action["detail"]
     assert "gh-agent.sh --as dev pr review 933" in action["detail"]
     assert "request-pr-review.sh" not in action["detail"]
 
@@ -2252,3 +2275,155 @@ def test_a_gh_warning_on_success_is_not_counted_as_a_commit(tmp_path: Path) -> N
         tmp_path, 'echo "A new release of gh is available" >&2\necho "$A"\n'
     )
     assert tooling == {"behind": 0, "ref": "origin/main", "error": None}
+
+
+# --- nothing is hidden ------------------------------------------------------
+
+
+def _text(tmp_path: Path, items: list, **env: str) -> str:
+    """The human-readable output, which is what the PO actually reads."""
+    _run(tmp_path, items)  # writes the digest and PR fixtures
+    return subprocess.run(
+        ["bash", str(SCRIPT)],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={
+            "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+            "RHYTHM_DIGEST_FILE": str(tmp_path / "digest.json"),
+            "RHYTHM_PRS_FILE": str(tmp_path / "prs.json"),
+            **env,
+        },
+    ).stdout
+
+
+def test_every_open_issue_appears_in_every_pass(tmp_path: Path) -> None:
+    """The invariant behind #981: a rule may rank or annotate an item, but no
+    rule, limit or missing rule may make one disappear."""
+    columns = ["Backlog", "Analysis", "Ready for Dev", "In Progress", "In Review"]
+    waits = [None, "reporter", "upstream", "discussion", "maintainer"]
+    items = [
+        _item(
+            100 + 10 * c + w,
+            title=f"title-{100 + 10 * c + w}",
+            column=column,
+            board_status=column,
+            awaiting=wait,
+            awaiting_source="board" if wait else None,
+            priority="P4" if w % 2 else "P1",
+            blocked=bool(w % 2),
+        )
+        for c, column in enumerate(columns)
+        for w, wait in enumerate(waits)
+    ]
+    out = _text(tmp_path, items, RHYTHM_WIP_LIMIT="1")
+    for item in items:
+        assert re.search(rf"#{item['number']}\b", out), item["number"]
+        assert item["title"] in out
+
+
+def test_items_no_rule_matched_are_listed_highest_priority_first(
+    tmp_path: Path,
+) -> None:
+    """#688 was a P1 sitting in Backlog that no rule described."""
+    result = _run(
+        tmp_path,
+        [_item(1, priority="P3"), _item(2, priority="P1"), _item(3, priority=None)],
+    )
+    # 3 already has a `set_priority` action, so it is not repeated here.
+    assert [i["issue"] for i in result["unlisted"]] == [2, 1]
+
+
+def test_the_roster_never_starts_a_gate_pass(tmp_path: Path) -> None:
+    """backlog-gate.sh starts a paid session for each new `##N action` line.
+    The roster is context for a pass, not a reason to start one."""
+    out = _text(tmp_path, [_item(1)])
+    assert "#1" in out
+    assert not re.search(r"^  (PR #|##)[0-9]+ [a-z_]+", out, re.MULTILINE)
+
+
+def test_an_unanswered_outside_reply_is_reported_whatever_the_card_says(
+    tmp_path: Path,
+) -> None:
+    """Only `Awaiting: reporter` used to notice a reply. #880 got a new failure
+    log while parked on upstream; #812 and #911 got theirs from someone other
+    than the reporter."""
+    items = [
+        _item(
+            880,
+            awaiting="upstream",
+            awaiting_source="board",
+            last_comment=_comment(14, is_reporter=True, author="reporter"),
+        ),
+        _item(812, last_comment=_comment(9, author="contributor")),
+    ]
+    result = _run(tmp_path, items)
+    assert "unanswered_reply" in _actions_for(result, 880)
+    assert "unanswered_reply" in _actions_for(result, 812)
+
+
+def test_our_own_last_word_is_not_an_unanswered_reply(tmp_path: Path) -> None:
+    items = [
+        _item(1, last_comment=_po_comment(3, marker=None)),
+        _item(2, last_comment=_comment(3, author="johanzander")),
+        _item(3, last_comment=None),
+    ]
+    assert _run(tmp_path, items)["actions"] == []
+
+
+def test_a_reply_is_reported_once(tmp_path: Path) -> None:
+    """`recheck_ready` and a maintainer escalation already say read the thread."""
+    reply = _comment(2, is_reporter=True, author="reporter")
+    items = [
+        _item(1, awaiting="reporter", awaiting_source="board", last_comment=reply),
+        _item(2, awaiting="maintainer", awaiting_source="board", last_comment=reply),
+    ]
+    result = _run(tmp_path, items)
+    assert _actions_for(result, 1) == {"recheck_ready"}
+    assert _actions_for(result, 2) == {"escalated"}
+
+
+def test_an_outsiders_reply_is_read_not_nudged_over(tmp_path: Path) -> None:
+    """On a card awaiting the reporter, someone else may hold the last word.
+    `recheck_ready` does not cover that, and nudging the reporter over it would
+    bury what they said."""
+    item = _item(
+        812,
+        awaiting="reporter",
+        awaiting_source="board",
+        last_comment=_comment(20, author="contributor"),
+    )
+    assert _actions_for(_run(tmp_path, [item]), 812) == {"unanswered_reply"}
+
+
+def test_a_newer_reply_changes_the_action_line(tmp_path: Path) -> None:
+    """backlog-gate.sh starts a pass when an action line is new, so a second
+    reply on an issue already listed must not print the same line."""
+    lines = []
+    for at in ("2026-12-15T11:57:00Z", "2026-12-18T08:00:00Z"):
+        reply = {**_comment(1, author="contributor"), "at": at}
+        out = _text(tmp_path, [_item(880, last_comment=reply)])
+        lines += [line for line in out.splitlines() if "##880" in line]
+    assert lines == [
+        "  ##880 unanswered_reply @2026-12-15T11:57:00Z",
+        "  ##880 unanswered_reply @2026-12-18T08:00:00Z",
+    ]
+
+
+def test_a_known_collision_is_named_even_when_another_pr_is_undiffable(
+    tmp_path: Path,
+) -> None:
+    ready = _item(
+        1012,
+        column="Ready for Dev",
+        board_status="Ready for Dev",
+        labels=["bug", "analyzed"],
+        predicted_files=["core/bess/x.py"],
+    )
+    result = _run(
+        tmp_path,
+        [ready],
+        in_flight_files={"core/bess/x.py": [700]},
+        undiffable_prs=[614],
+    )
+    assert _actions_for(result, 1012) == {"queued_behind"}

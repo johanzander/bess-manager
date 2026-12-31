@@ -11,7 +11,7 @@ interface UseDashboardDataResult {
 
 /**
  * Shared hook for dashboard data fetching.
- * Centralizes all /api/dashboard calls to prevent duplicate requests.
+ * Each caller polls on its own; fetchDashboardData shares overlapping requests.
  *
  * @param date - Optional date filter
  * @param resolution - Data resolution: 'hourly' (24 periods) or 'quarter-hourly' (96 periods). Defaults to 'quarter-hourly'.

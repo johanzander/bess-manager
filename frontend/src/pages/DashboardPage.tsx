@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { Fragment, useState, useEffect, useCallback } from 'react';
 import { BatteryLevelChart } from '../components/BatteryLevelChart';
 import { EnergyFlowChart } from '../components/EnergyFlowChart';
 import { BatteryModeTimeline } from '../components/BatteryModeTimeline';
@@ -6,6 +6,7 @@ import { BatterySettings, ElectricitySettings } from '../types';
 import { Clock, AlertCircle } from 'lucide-react';
 import EnergyFlowCards from '../components/EnergyFlowCards';
 import SystemStatusCard from '../components/SystemStatusCard';
+import ReplanButton from '../components/ReplanButton';
 import AlertBanner from '../components/AlertBanner';
 import DeprecationBanner from '../components/DeprecationBanner';
 import { RuntimeFailureAlerts } from '../components/RuntimeFailureAlerts';
@@ -83,6 +84,9 @@ export default function DashboardPage({
   const [initStatus, setInitStatus] = useState<string>("");
   const [lastUpdate, setLastUpdate] = useState<Date>(new Date());
   const [isInitialLoad, setIsInitialLoad] = useState(true);
+  // Widgets below poll on their own; a new key remounts them, so a replan shows
+  // at once instead of at each widget's next poll.
+  const [planVersion, setPlanVersion] = useState(0);
 
   // User preferences (resolution, etc.)
   const { dataResolution, setDataResolution, showSellPrice, setShowSellPrice } = useUserPreferences();
@@ -232,6 +236,11 @@ export default function DashboardPage({
     }
   }, [fetchData]);
 
+  const handleReplanned = useCallback(() => {
+    setPlanVersion(version => version + 1);
+    fetchData();
+  }, [fetchData]);
+
   useEffect(() => {
     fetchData();
     // A historical day is static — fetch once, don't poll. Otherwise poll every
@@ -338,6 +347,9 @@ export default function DashboardPage({
               <Clock className="h-4 w-4 mr-1" />
               Last updated: {lastUpdate.toLocaleTimeString()}
             </div>
+            {!isHistorical && !isInitializing && (
+              <ReplanButton onReplanned={handleReplanned} />
+            )}
           </div>
 
           <div className="flex flex-col items-end gap-3">
@@ -402,7 +414,7 @@ export default function DashboardPage({
 
       {/* Main Content */}
       {hasValidData ? (
-        <>
+        <Fragment key={planVersion}>
           {/* System Overview. For a past day SystemStatusCard shows only that
               day's Cost & Savings; the live power/battery tiles are today-only. */}
           <div className="space-y-6">
@@ -459,7 +471,7 @@ export default function DashboardPage({
               />
             </div>
           </div>
-        </>
+        </Fragment>
       ) : !isInitializing ? (
         <div className="text-center py-8">
           <AlertCircle className="h-12 w-12 text-gray-400 dark:text-gray-500 mx-auto mb-4" />

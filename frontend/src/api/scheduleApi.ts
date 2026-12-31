@@ -44,6 +44,16 @@ export const fetchDashboardData = (date?: string, resolution?: string) => {
 };
 
 /**
+ * Rebuild the plan now. Resolves once the new plan is in place. Dashboard
+ * requests already in flight may carry the old plan, so later callers must not
+ * share them.
+ */
+export const replanNow = async (): Promise<void> => {
+  await api.post('/api/schedule/replan');
+  inFlightDashboardRequests.clear();
+};
+
+/**
  * Fetch ISO dates (YYYY-MM-DD) that have dashboard data available, for greying
  * out unavailable days in a date picker instead of erroring on selection.
  */

@@ -134,3 +134,74 @@ describe('DashboardPage historical day navigation', () => {
     expect(screen.getByTestId('system-status-card')).toHaveTextContent(iso);
   });
 });
+
+describe('DashboardPage replan now', () => {
+  let dashboardLoads: number;
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(scheduleApi, 'fetchAvailableDashboardDates').mockResolvedValue([
+      toISODate(yesterday),
+      toISODate(today),
+    ]);
+    dashboardLoads = 0;
+    vi.spyOn(api, 'get').mockImplementation((url: string) => {
+      if (url === '/api/dashboard') {
+        dashboardLoads += 1;
+        return Promise.resolve({ data: { hourlyData: [{ hour: 0 }] } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+  });
+
+  it('replans, says so and reloads the dashboard', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } });
+    renderDashboard();
+    await screen.findByTestId('battery-mode-timeline');
+    const timelineBefore = screen.getByTestId('battery-mode-timeline');
+    const loadsBefore = dashboardLoads;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Replan now' }));
+
+    expect(await screen.findByText('Plan updated')).toBeInTheDocument();
+    expect(post).toHaveBeenCalledWith('/api/schedule/replan');
+    await waitFor(() => expect(dashboardLoads).toBeGreaterThan(loadsBefore));
+    // Self-polling widgets are remounted, so they fetch the new plan too.
+    expect(screen.getByTestId('battery-mode-timeline')).not.toBe(timelineBefore);
+  });
+
+  it('cannot be pressed again while a replan runs', async () => {
+    vi.spyOn(api, 'post').mockReturnValue(new Promise(() => {}));
+    renderDashboard();
+    await screen.findByTestId('battery-mode-timeline');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Replan now' }));
+
+    expect(await screen.findByRole('button', { name: 'Replanning…' })).toBeDisabled();
+  });
+
+  it('reports a failed replan and can be retried', async () => {
+    vi.spyOn(api, 'post').mockRejectedValue(new Error('500'));
+    renderDashboard();
+    await screen.findByTestId('battery-mode-timeline');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Replan now' }));
+
+    expect(await screen.findByText(/Replan failed/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Replan now' })).toBeEnabled();
+  });
+
+  it('is not offered on a past day', async () => {
+    renderDashboard();
+    await screen.findByTestId('battery-mode-timeline');
+    const prevDayButton = screen
+      .getAllByRole('button')
+      .find((b) => b.querySelector('svg.lucide-chevron-left'));
+    fireEvent.click(prevDayButton as HTMLElement);
+
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Replan now' })).not.toBeInTheDocument(),
+    );
+  });
+});

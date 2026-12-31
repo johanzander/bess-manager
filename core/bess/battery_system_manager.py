@@ -329,6 +329,9 @@ class BatterySystemManager:
         # the minute tick compares with the last *attempted* target so a
         # failed write is retried by the timed retries, not every minute.
         self._control_lock = threading.Lock()
+        # Serialises schedule updates: the scheduler and API-triggered replans
+        # run them on different threads, and must not interleave their writes.
+        self._schedule_update_lock = threading.Lock()
         self._last_attempted: PeriodTarget | None = None
         self._last_applied: PeriodTarget | None = None
         self._pending_failure: PendingFailure | None = None
@@ -937,10 +940,33 @@ class BatterySystemManager:
         self.historical_store.clear()
         self._fetch_and_initialize_historical_data()
 
+    def replan(self) -> bool:
+        """Refresh prices and rebuild the plan now, not at the next quarterly run.
+
+        Prices are refreshed first: free-import windows are only fetched there.
+        The period is read once any running update has finished, because that
+        wait may have crossed into the next quarter.
+        """
+        self.refresh_prices()
+        with self._schedule_update_lock:
+            return self._update_battery_schedule(
+                time_utils.timestamp_to_period_index(time_utils.now()),
+                prepare_next_day=False,
+            )
+
     def update_battery_schedule(
         self, current_period: int, prepare_next_day: bool = False
     ) -> bool:
-        """Main schedule update method for quarterly resolution."""
+        """Main schedule update method for quarterly resolution.
+
+        One update runs at a time; a call made during another waits for it.
+        """
+        with self._schedule_update_lock:
+            return self._update_battery_schedule(current_period, prepare_next_day)
+
+    def _update_battery_schedule(
+        self, current_period: int, prepare_next_day: bool
+    ) -> bool:
         if not self.is_configured:
             logger.warning(
                 "update_battery_schedule called on unconfigured system — skipping"

@@ -8,6 +8,7 @@ asserted in core/bess/tests/unit/test_force_mode.py.
 import threading
 from typing import Any
 
+from core.bess import time_utils
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.force_mode import FORCE_MODE_REBUILD_FAILURE
 from core.bess.period_target import ApplyTrigger
@@ -28,12 +29,12 @@ def test_forced_export_reaches_the_inverter_and_clearing_restores_the_plan(
     mock_controller: MockHomeAssistantController,
 ) -> None:
     system = quarterly_battery_system
-    assert system.update_battery_schedule(current_period=CURRENT_PERIOD)
+    assert system._update_battery_schedule(current_period=CURRENT_PERIOD)
     planned = _intents_from_now(system)
     assert set(planned) != {"BATTERY_EXPORT"}
 
     system.set_force_mode("BATTERY_EXPORT")
-    assert system.update_battery_schedule(current_period=CURRENT_PERIOD)
+    assert system._update_battery_schedule(current_period=CURRENT_PERIOD)
 
     assert set(_intents_from_now(system)) == {"BATTERY_EXPORT"}
     assert mock_controller.calls["discharge_rate"][-1] == 100
@@ -50,7 +51,7 @@ def test_forced_export_reaches_the_inverter_and_clearing_restores_the_plan(
     assert plan_intents != {"BATTERY_EXPORT"}
 
     system.set_force_mode(None)
-    assert system.update_battery_schedule(current_period=CURRENT_PERIOD)
+    assert system._update_battery_schedule(current_period=CURRENT_PERIOD)
 
     assert _intents_from_now(system) == planned
 
@@ -61,7 +62,7 @@ def test_next_day_preparation_forces_tomorrow_from_its_first_period(
     system = quarterly_battery_system
     system.set_force_mode("SOLAR_STORAGE")
 
-    assert system.update_battery_schedule(current_period=0, prepare_next_day=True)
+    assert system._update_battery_schedule(current_period=0, prepare_next_day=True)
 
     assert system._inverter_controller is not None
     assert set(system._inverter_controller.strategic_intents) == {"SOLAR_STORAGE"}
@@ -77,7 +78,7 @@ def test_clear_during_a_running_cycle_is_not_overwritten_by_it(
     the forced schedule back over the plan.
     """
     system = quarterly_battery_system
-    assert system.update_battery_schedule(current_period=CURRENT_PERIOD)
+    assert system._update_battery_schedule(current_period=CURRENT_PERIOD)
     planned = _intents_from_now(system)
     system.set_force_mode("BATTERY_EXPORT")
 
@@ -85,7 +86,7 @@ def test_clear_during_a_running_cycle_is_not_overwritten_by_it(
 
     def clear_and_replan() -> None:
         system.set_force_mode(None)
-        system.update_battery_schedule(current_period=CURRENT_PERIOD)
+        system.update_battery_schedule()
         replan_done.set()
 
     real_get_price_data = system._get_price_data
@@ -99,8 +100,9 @@ def test_clear_during_a_running_cycle_is_not_overwritten_by_it(
         return real_get_price_data(*args, **kwargs)
 
     system._get_price_data = get_price_data_with_a_clear_landing  # type: ignore[method-assign]
-    assert system.update_battery_schedule(current_period=CURRENT_PERIOD)
-    replan.join(timeout=30)
+    with at_period(CURRENT_PERIOD):
+        assert system.update_battery_schedule()
+        replan.join(timeout=30)
     assert not replan.is_alive()
 
     assert system.force_mode is None
@@ -134,10 +136,7 @@ def test_a_health_recheck_does_not_wait_for_a_running_build(
         return real_get_price_data(*args, **kwargs)
 
     system._get_price_data = slow_get_price_data  # type: ignore[method-assign]
-    build = threading.Thread(
-        target=system.update_battery_schedule,
-        kwargs={"current_period": CURRENT_PERIOD},
-    )
+    build = threading.Thread(target=system.update_battery_schedule)
     build.start()
     assert build_started.wait(timeout=5)
 
@@ -166,7 +165,7 @@ def test_a_successful_update_clears_an_earlier_force_mode_rebuild_failure(
         error=RuntimeError("not supported"),
     )
 
-    assert system.update_battery_schedule(current_period=CURRENT_PERIOD)
+    assert system._update_battery_schedule(current_period=CURRENT_PERIOD)
 
     assert {f.category for f in system.get_runtime_failures()} == {"force_mode"}
 
@@ -179,7 +178,7 @@ def test_next_day_preparation_keeps_a_force_mode_rebuild_failure(
     system = quarterly_battery_system
     _record_rebuild_failure(system)
 
-    assert system.update_battery_schedule(current_period=0, prepare_next_day=True)
+    assert system._update_battery_schedule(current_period=0, prepare_next_day=True)
 
     assert _rebuild_failure_shown(system)
 
@@ -195,7 +194,7 @@ def test_a_failed_period_write_keeps_a_force_mode_rebuild_failure(
         raise ConnectionError("inverter unreachable")
 
     mock_controller.set_discharging_power_rate = unreachable  # type: ignore[method-assign]
-    assert system.update_battery_schedule(current_period=CURRENT_PERIOD)
+    assert system._update_battery_schedule(current_period=CURRENT_PERIOD)
 
     assert _rebuild_failure_shown(system)
 
@@ -208,7 +207,7 @@ def test_a_minute_tick_write_keeps_a_force_mode_rebuild_failure(
     failed rebuild left behind are still the old ones."""
     system = quarterly_battery_system
     with at_period(CURRENT_PERIOD):
-        assert system.update_battery_schedule(current_period=CURRENT_PERIOD)
+        assert system._update_battery_schedule(current_period=CURRENT_PERIOD)
         _record_rebuild_failure(system)
         mock_controller.get_discharge_inhibit_active = lambda: True  # type: ignore[method-assign]
 
@@ -230,3 +229,60 @@ def _rebuild_failure_shown(system: BatterySystemManager) -> bool:
     return any(
         f.category == FORCE_MODE_REBUILD_FAILURE for f in system.get_runtime_failures()
     )
+
+
+def test_an_update_that_waited_past_a_quarter_commands_the_new_quarter(
+    quarterly_battery_system: BatterySystemManager,
+    mock_controller: MockHomeAssistantController,
+) -> None:
+    """A forced replan can wait behind a running update until after the quarter
+    has changed; it must command the quarter it runs in, not the one it was
+    asked in."""
+    system = quarterly_battery_system
+    asked = threading.Event()
+
+    class WatchedLock:
+        """The update lock, reporting when the waiting update reaches it."""
+
+        def __init__(self) -> None:
+            self._lock = threading.Lock()
+
+        def __enter__(self) -> None:
+            asked.set()
+            self._lock.acquire()
+
+        def __exit__(self, *_: object) -> None:
+            self._lock.release()
+
+    lock = WatchedLock()
+    system._schedule_update_lock = lock  # type: ignore[assignment]
+    lock._lock.acquire()
+    with at_period(CURRENT_PERIOD, minute=14) as clock:
+        update = threading.Thread(target=system.update_battery_schedule)
+        update.start()
+        assert asked.wait(timeout=5)
+        clock.return_value = time_utils.period_index_to_timestamp(CURRENT_PERIOD + 1)
+        lock._lock.release()
+        update.join(timeout=30)
+
+    assert not update.is_alive()
+    assert system._last_attempted is not None
+    assert system._last_attempted.period_index == CURRENT_PERIOD + 1
+
+
+def test_the_schedule_shows_the_forced_charge_rate_not_the_plans(
+    quarterly_battery_system: BatterySystemManager,
+) -> None:
+    system = quarterly_battery_system
+    system.set_force_mode("GRID_CHARGING")
+    assert system._update_battery_schedule(current_period=CURRENT_PERIOD)
+    inverter = system._inverter_controller
+    assert inverter is not None and inverter.current_schedule is not None
+    for row in inverter.current_schedule.period_data:
+        if row is not None:
+            row.decision.charge_command_kwh = 0.1  # the unforced plan's request
+
+    settings = inverter.get_period_settings(CURRENT_PERIOD + 4)
+
+    assert settings["strategic_intent"] == "GRID_CHARGING"
+    assert settings["charge_rate"] == 100

@@ -67,7 +67,7 @@ class ScheduleStore:
         self._persist_path = persist_path or PERSIST_PATH
         self._persisted_intents: dict[int, str] = {}  # period -> intent
         # Today's periods that ran under a user force mode, keyed by period
-        # start: the intent actually commanded, which history records instead
+        # start instant (UTC): the intent actually commanded, which history records instead
         # of the plan's (core/bess/force_mode.py).
         self._forced_intents: dict[datetime, str] = {}
 
@@ -201,12 +201,12 @@ class ScheduleStore:
         forced_intents = {
             start: forced
             for start, forced in self._forced_intents.items()
-            if start.date() == today
+            if start.astimezone(time_utils.TIMEZONE).date() == today
         }
         if intent is None:
-            forced_intents.pop(period_start, None)
+            forced_intents.pop(period_start.astimezone(UTC), None)
         else:
-            forced_intents[period_start] = intent
+            forced_intents[period_start.astimezone(UTC)] = intent
         # Every period write records its period, forced or not: only a change
         # is worth a disk write.
         if forced_intents == self._forced_intents:
@@ -217,7 +217,7 @@ class ScheduleStore:
     def get_forced_intent(self, period_start: datetime) -> str | None:
         """The force-mode intent the period starting at ``period_start`` was
         commanded with, or None when it followed the plan."""
-        return self._forced_intents.get(period_start)
+        return self._forced_intents.get(period_start.astimezone(UTC))
 
     def _save_to_disk(self) -> None:
         """Persist today's strategic intents to survive restart.
@@ -258,7 +258,7 @@ class ScheduleStore:
             "forced_intents": {
                 start.isoformat(): intent
                 for start, intent in self._forced_intents.items()
-                if start.date() == today
+                if start.astimezone(time_utils.TIMEZONE).date() == today
             },
         }
 
@@ -303,7 +303,7 @@ class ScheduleStore:
             self._persisted_intents = {int(k): v for k, v in period_intents.items()}
             # Absent in a file written before force mode existed.
             self._forced_intents = {
-                datetime.fromisoformat(start): intent
+                datetime.fromisoformat(start).astimezone(UTC): intent
                 for start, intent in data.get("forced_intents", {}).items()
             }
             logger.info(

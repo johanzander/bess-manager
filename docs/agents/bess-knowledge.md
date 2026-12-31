@@ -878,7 +878,9 @@ doesn't match the schedule:
   (`period_import_caps_kwh` / `period_export_caps_kwh`, fuse only: no
   peak-shaving or Power Down session caps) against the period's own forecast
   load and solar from its plan row, floored to the command lattice
-  (`forced_period_action_kwh`). A set or clear reconciles the current period
+  (`forced_period_action_kwh`). A forced GRID_CHARGING period whose forecast
+  load leaves no fuse room is commanded, logged and recorded as SOLAR_STORAGE
+  (`forced_intent`). A set or clear reconciles the current period
   at once (`ApplyTrigger.FORCE_MODE`, from the API), then replans; a retry
   re-derives the period, so it never replays a cleared mode. The TOU /
   period-list sync still runs from a substituted schedule (`apply_force_mode`,

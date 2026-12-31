@@ -9,9 +9,11 @@ assert the command that lands on the inverter instead -- the same stance as
 `test_vpp_idle_gate_release.py`.
 """
 
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
+from unittest.mock import patch
 
 import pytest
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -250,6 +252,21 @@ class TestForcedOutcomes:
         step = rated_kw / 100 * DT
         assert FUSE_KWH - step < grid_import <= FUSE_KWH
 
+    def test_forced_grid_charge_stops_when_the_load_leaves_no_fuse_room(self) -> None:
+        """Too little room for one charge step: the import is the house's own."""
+        settings = make_battery_settings()
+        home = FUSE_KWH - settings.max_charge_power_kw / 100 * DT / 2
+        forced = _force(
+            _plan("IDLE", 0.0), "GRID_CHARGING", settings, _fused_home(), home=home
+        )
+
+        result = _run(forced, settings, solar=0.0, home=home, soe=10.0)
+
+        assert not any(command.grid_charge for command in _commands(forced, settings))
+        assert max(p.energy.grid_imported for p in result.period_data) == pytest.approx(
+            home
+        )
+
     def test_forced_export_keeps_export_under_the_fuse_when_opted_in(self) -> None:
         settings = make_battery_settings()
         forced = _force(
@@ -319,10 +336,11 @@ def _store_plan_period(
     discharge_allowed: bool,
     grid_exported: float = 0.0,
     sell_price: float = 0.5,
+    home: float = 0.0,
 ) -> None:
     energy = EnergyData(
         solar_production=grid_exported,
-        home_consumption=0.0,
+        home_consumption=home,
         battery_charged=0.0,
         battery_discharged=0.0,
         grid_imported=0.0,
@@ -384,6 +402,33 @@ class TestWritePathFollowsTheOverride:
         commanded_kw = controller.calls["discharge_rate"][-1] / 100 * max_kw
         fuse_kw = FUSE_KWH / DT
         assert fuse_kw - max_kw / 100 < commanded_kw <= fuse_kw
+
+    @pytest.mark.parametrize("load_over_fuse", [1.0, 1.5])
+    @pytest.mark.parametrize(
+        "platform",
+        ["growatt_server_min", "solax_modbus_growatt_sph", "solax_modbus_native"],
+    )
+    def test_forced_grid_charge_with_no_fuse_room_charges_nothing(
+        self, platform: str, load_over_fuse: float
+    ) -> None:
+        """A zero-power grid charge has no rate of its own, so it would be
+        written as full power on top of a load already at the fuse."""
+        bsm, controller = _make_bsm(platform)
+        bsm.battery_settings.inverter_rated_power_kw = 10.0  # GEN3 needs it (#976)
+        bsm.home_settings = _fused_home()
+        bsm.set_force_mode("GRID_CHARGING")
+        _store_plan_period(
+            bsm, "IDLE", discharge_allowed=False, home=FUSE_KWH * load_over_fuse
+        )
+
+        bsm._apply_period_schedule(PERIOD)
+
+        assert True not in controller.calls["grid_charge"]
+        assert not [w for w in controller.calls["vpp_calls"] if w > 0]
+        assert not [
+            c for c in controller.calls["growatt_vpp_periods"] if c["power_pct"] > 0
+        ]
+        assert bsm._commanded_intent_for_period(PERIOD) == "SOLAR_STORAGE"
 
     def test_forced_grid_charge_sets_the_charge_rate(self) -> None:
         """The minute charge-power adjustment follows the forced command too,
@@ -549,6 +594,28 @@ class TestWritePathFollowsTheOverride:
 
         assert restarted._commanded_intent_for_period(PERIOD) == "GRID_CHARGING"
 
+    def test_the_repeated_dst_hour_keeps_one_forced_intent_per_quarter(
+        self, tmp_path: Path
+    ) -> None:
+        """02:00 happens twice on the autumn clock change; only the second one
+        was forced."""
+        tz = time_utils.TIMEZONE
+        first = datetime(2026, 10, 25, 2, 0, tzinfo=tz)
+        second = first.replace(fold=1)
+        path = tmp_path / "strategic_intents.json"
+        with patch.object(time_utils, "today", return_value=first.date()):
+            store = ScheduleStore(persist_path=path)
+            store.store_schedule(
+                OptimizationResult(input_data={}, period_data=[]),
+                optimization_period=0,
+            )
+            store.set_forced_intent(second, "GRID_CHARGING")
+            restarted = ScheduleStore(persist_path=path)
+
+        for each in (store, restarted):
+            assert each.get_forced_intent(first) is None
+            assert each.get_forced_intent(second) == "GRID_CHARGING"
+
     def test_a_retry_after_a_clear_writes_the_plan_not_the_forced_command(
         self,
     ) -> None:
@@ -597,9 +664,11 @@ class TestForceModeLifecycle:
             ("growatt_server_min", set()),
             ("growatt_server_sph", set()),
             ("solax_modbus_growatt_min", set()),
-            ("huawei_solar_luna2000", set()),
-            # Its LOAD_SUPPORT rate is a forced power, not a ceiling.
-            ("solax_modbus_native", {"LOAD_SUPPORT"}),
+            # Its export slot is the load-support slot (#925).
+            ("huawei_solar_luna2000", {"BATTERY_EXPORT"}),
+            # Its LOAD_SUPPORT rate is a forced power, not a ceiling; its IDLE
+            # is self-use, which holds nothing.
+            ("solax_modbus_native", {"LOAD_SUPPORT", "IDLE"}),
             # Export slots and holds are built from the plan's period_data.
             ("solis_modbus", {"BATTERY_EXPORT", "IDLE"}),
         ],

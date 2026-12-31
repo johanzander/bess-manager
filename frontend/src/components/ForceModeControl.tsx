@@ -67,7 +67,8 @@ export default function ForceModeControl() {
           </p>
           <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">
             The optimizer plan is overridden until you return to automatic. Selling to Grid and
-            Charging from Grid run at up to maximum power (within your fuse limit) until cleared.
+            Charging from Grid run at up to maximum power until cleared. Fuse protection applies
+            only as far as your inverter supports it.
           </p>
           <div className="flex gap-2 mt-3">
             <button

@@ -1685,14 +1685,14 @@ class TestNotApplyBranchRefreshesCurrentSchedule:
 
             mock_apply_schedule.side_effect = fake_apply_schedule
 
-            assert system.update_battery_schedule(0, prepare_next_day=False) is True
+            assert system._update_battery_schedule(0, prepare_next_day=False) is True
             assert system._inverter_controller.current_schedule is first_schedule
 
             # Second cycle: should_apply=False (TOU/VPP intents unchanged),
             # but the DP produced different action magnitudes. The not-apply
             # branch must still refresh current_schedule so the next
             # _apply_period_schedule call reads the fresh actions.
-            assert system.update_battery_schedule(1, prepare_next_day=False) is True
+            assert system._update_battery_schedule(1, prepare_next_day=False) is True
 
         assert system._inverter_controller.current_schedule is second_schedule
         assert system._inverter_controller.current_schedule.actions == [5.0, 6.0]
@@ -1727,7 +1727,7 @@ class TestNotApplyBranchRefreshesCurrentSchedule:
                 "core.bess.battery_system_manager.print_optimization_results"
             ) as mock_print,
         ):
-            assert system.update_battery_schedule(0, prepare_next_day=False) is True
+            assert system._update_battery_schedule(0, prepare_next_day=False) is True
 
         mock_log.assert_called_once_with(0)
         mock_print.assert_called_once()
@@ -1813,7 +1813,7 @@ class TestNotApplyBranchRefreshesCurrentSchedule:
                 "core.bess.battery_system_manager.print_optimization_results"
             ) as mock_print,
         ):
-            assert system.update_battery_schedule(0, prepare_next_day=False) is True
+            assert system._update_battery_schedule(0, prepare_next_day=False) is True
 
         mock_log.assert_called_once_with(0)
         mock_print.assert_called_once()
@@ -1848,7 +1848,7 @@ class TestNotApplyBranchRefreshesCurrentSchedule:
                 "core.bess.battery_system_manager.print_optimization_results"
             ) as mock_print,
         ):
-            assert system.update_battery_schedule(0, prepare_next_day=False) is True
+            assert system._update_battery_schedule(0, prepare_next_day=False) is True
 
         mock_log.assert_not_called()
         mock_print.assert_not_called()
@@ -2090,8 +2090,8 @@ class TestQuietCycleReconcilesHardware:
         with patch.object(
             system._inverter_controller, "reconcile_hardware", return_value=(0, 0)
         ) as reconcile:
-            system.update_battery_schedule(current_period=10)
-            system.update_battery_schedule(current_period=10)
+            system._update_battery_schedule(current_period=10)
+            system._update_battery_schedule(current_period=10)
 
         assert (
             reconcile.called
@@ -2105,14 +2105,14 @@ class TestQuietCycleReconcilesHardware:
         the next cycle has already retried and cleared the flag, which is the
         mechanism working rather than the failure being lost.
         """
-        system.update_battery_schedule(current_period=10)  # first cycle applies
+        system._update_battery_schedule(current_period=10)  # first cycle applies
 
         with patch.object(
             system._inverter_controller,
             "reconcile_hardware",
             side_effect=Exception("Growatt device_id not configured"),
         ):
-            system.update_battery_schedule(current_period=10)  # quiet cycle
+            system._update_battery_schedule(current_period=10)  # quiet cycle
 
         assert (
             system._hardware_write_pending is True
@@ -2147,7 +2147,7 @@ class TestOptimizerReadsPriceCacheOnly:
         with patch.object(
             system._price_manager.price_source, "get_prices_for_date"
         ) as fetch:
-            system.update_battery_schedule(current_period=60)
+            system._update_battery_schedule(current_period=60)
 
         assert not fetch.called, "optimizer fetched prices instead of reading the cache"
 

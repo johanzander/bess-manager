@@ -147,6 +147,19 @@ def forced_period_action_kwh(
     return 0.0
 
 
+def forced_intent(mode: str, action_kwh: float) -> str:
+    """The intent a period under ``mode`` is commanded with, given its action.
+
+    It is the mode itself, except where the forecast leaves no room under the
+    fuse for even one charge step: a GRID_CHARGING command with no power has
+    no rate of its own and is written as full power, so that period is
+    commanded as SOLAR_STORAGE, which never charges from the grid. IDLE would
+    not do: a VPP hold asks for 1% charge."""
+    if mode == "GRID_CHARGING" and action_kwh <= 0:
+        return "SOLAR_STORAGE"
+    return mode
+
+
 def _capped(full_kwh: float, cap_kwh: float | None, room_kwh: float) -> float:
     """``full_kwh``, cut to what a grid cap leaves once the house's own flow
     is counted: ``room_kwh`` is how much it widens (+) or narrows (-) the cap.
@@ -196,10 +209,11 @@ def apply_force_mode(
         home_consumption,
         solar_production,
     )
-    forced_count = period_count - from_period
 
     actions = list(schedule.actions[:from_period]) + forced_actions[from_period:]
-    intents = list(schedule.strategic_intents[:from_period]) + [mode] * forced_count
+    intents = list(schedule.strategic_intents[:from_period]) + [
+        forced_intent(mode, action) for action in forced_actions[from_period:]
+    ]
 
     return DPSchedule(
         actions=actions,

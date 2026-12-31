@@ -71,8 +71,12 @@ class SolaxController(InverterController):
 
     # LOAD_SUPPORT's rate is a forced power here, not a load-following
     # ceiling (_vpp_display_state / _write_period_to_hardware), so a forced
-    # LOAD_SUPPORT at the full ceiling would export at full power.
-    SUPPORTED_FORCE_MODES: ClassVar[frozenset[str]] = FORCE_MODES - {"LOAD_SUPPORT"}
+    # LOAD_SUPPORT at the full ceiling would export at full power. IDLE only
+    # disables VPP, which is self-use: the battery would still serve the house.
+    SUPPORTED_FORCE_MODES: ClassVar[frozenset[str]] = FORCE_MODES - {
+        "LOAD_SUPPORT",
+        "IDLE",
+    }
 
     def __init__(self, battery_settings: BatterySettings) -> None:
         """Initialise the SolaX controller."""

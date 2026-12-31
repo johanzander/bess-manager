@@ -58,7 +58,7 @@ describe('ForceModeControl', () => {
     renderControl();
     fireEvent.click(await screen.findByRole('button', { name: 'Standby' }));
     expect(setForceMode).not.toHaveBeenCalled();
-    expect(screen.getByText(/up to maximum power \(within your fuse limit\) until cleared/)).toBeInTheDocument();
+    expect(screen.getByText(/up to maximum power until cleared/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Force Standby' }));
     await waitFor(() => expect(setForceMode).toHaveBeenCalledWith('IDLE'));
@@ -70,7 +70,7 @@ describe('ForceModeControl', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Standby' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(setForceMode).not.toHaveBeenCalled();
-    expect(screen.queryByText(/up to maximum power \(within your fuse limit\) until cleared/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/up to maximum power until cleared/)).not.toBeInTheDocument();
   });
 
   it('shows a clear button only when active', async () => {

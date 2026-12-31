@@ -734,9 +734,15 @@ class InverterController(ABC):
     def _planned_charge_command_kwh(self, period: int, action_kwh: float) -> float:
         """The energy the period write asks for, for display: ``action_kwh``
         unless temperature derating limits the plan below the command
-        (`DecisionData.charge_command_kwh`)."""
+        (`DecisionData.charge_command_kwh`). A forced period does not follow
+        the plan: its action is the command."""
         schedule = self.current_schedule
-        if schedule is None or period >= len(schedule.period_data):
+        if schedule is None:
+            return action_kwh
+        forced_from = schedule.forced_from_period
+        if forced_from is not None and period >= forced_from:
+            return action_kwh
+        if period >= len(schedule.period_data):
             return action_kwh
         planned = schedule.period_data[period]
         if planned is None:

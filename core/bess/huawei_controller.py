@@ -31,6 +31,7 @@ from . import time_utils
 from .dp_schedule import DPSchedule
 from .exceptions import SystemConfigurationError
 from .execution_model import LOAD_SUPPORT_UNMODELLED
+from .force_mode import FORCE_MODES
 from .inverter_controller import InverterController
 from .settings import BatterySettings
 
@@ -131,6 +132,10 @@ class HuaweiController(InverterController):
     load_support_delivery: ClassVar[str] = LOAD_SUPPORT_UNMODELLED
 
     CONTROL_MODEL: ClassVar[str] = "period_list"
+
+    # BATTERY_EXPORT is written as the same "-" slot as LOAD_SUPPORT, which
+    # does not export (#925).
+    SUPPORTED_FORCE_MODES: ClassVar[frozenset[str]] = FORCE_MODES - {"BATTERY_EXPORT"}
 
     MAX_TOU_PERIODS = 14
 

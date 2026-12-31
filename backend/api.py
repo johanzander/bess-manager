@@ -383,10 +383,7 @@ def _rebuild_schedule(
     try:
         if refresh_prices:
             bess_controller.system.refresh_prices()
-        now = time_utils.now()
-        applied = bess_controller.system.update_battery_schedule(
-            current_period=time_utils.timestamp_to_period_index(now)
-        )
+        applied = bess_controller.system.update_battery_schedule()
     except Exception as e:
         error: Exception = e
     else:
@@ -1711,6 +1708,8 @@ async def get_growatt_detailed_schedule():
             if bess_controller.system.schedule_store.get_latest_schedule():
                 today_period_count_local = get_period_count(time_utils.today())
                 planned_intents = schedule_manager.strategic_intents
+                commanded = schedule_manager.current_schedule
+                forced_from = commanded.forced_from_period if commanded else None
                 today_intents = []
                 # Resolved by exact timestamp (not positional index -
                 # optimization_period) so a standalone next-day schedule
@@ -1745,10 +1744,19 @@ async def get_growatt_detailed_schedule():
                             if battery_settings.total_capacity > 0
                             else None
                         )
-                        today_actions.append(pd_today.decision.battery_action or 0.0)
-                        today_charge_commands.append(
-                            pd_today.decision.commanded_action_kwh
-                        )
+                        if forced_from is not None and period_idx >= forced_from:
+                            # The intent is the force mode's, so its power is
+                            # too: the store keeps the unforced plan.
+                            forced_kwh = commanded.actions[period_idx]
+                            today_actions.append(forced_kwh)
+                            today_charge_commands.append(forced_kwh)
+                        else:
+                            today_actions.append(
+                                pd_today.decision.battery_action or 0.0
+                            )
+                            today_charge_commands.append(
+                                pd_today.decision.commanded_action_kwh
+                            )
                         today_curtailed.append(pd_today.decision.curtailed)
                         today_planned_loads.append(_planned_load_kwh(pd_today))
                     else:
@@ -3884,11 +3892,7 @@ async def setup_complete(payload: APISetupCompletePayload):
                     "Historical backfill failed after setup: %s", backfill_err
                 )
             try:
-                now = time_utils.now()
-                current_period = time_utils.timestamp_to_period_index(now)
-                bess_controller.system.update_battery_schedule(
-                    current_period=current_period
-                )
+                bess_controller.system.update_battery_schedule()
                 logger.info("Schedule built with historical data after wizard setup")
             except Exception as sched_err:
                 logger.warning("Could not build schedule after backfill: %s", sched_err)

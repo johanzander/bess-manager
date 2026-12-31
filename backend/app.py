@@ -23,7 +23,6 @@ from fastapi.staticfiles import StaticFiles
 from loguru import logger
 
 # Import BESS system modules
-from core.bess import time_utils
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.exceptions import SystemConfigurationError
 from core.bess.ha_api_controller import HomeAssistantAPIController
@@ -431,9 +430,7 @@ class BESSController:
 
         # Quarterly schedule update (every 15 minutes: 0, 15, 30, 45)
         def update_schedule_quarterly():
-            now = time_utils.now()
-            current_period = time_utils.timestamp_to_period_index(now)
-            self.system.update_battery_schedule(current_period=current_period)
+            self.system.update_battery_schedule()
 
         self.scheduler.add_job(
             update_schedule_quarterly,
@@ -471,11 +468,7 @@ class BESSController:
 
         # Next day preparation (daily at 23:55)
         def prepare_next_day():
-            now = time_utils.now()
-            current_period = time_utils.timestamp_to_period_index(now)
-            self.system.update_battery_schedule(
-                current_period=current_period, prepare_next_day=True
-            )
+            self.system.update_battery_schedule(prepare_next_day=True)
 
         self.scheduler.add_job(
             prepare_next_day,
@@ -572,9 +565,7 @@ class BESSController:
             return
 
         self.startup_status = "Running optimization..."
-        now = time_utils.now()
-        current_period = time_utils.timestamp_to_period_index(now)
-        self.system.update_battery_schedule(current_period=current_period)
+        self.system.update_battery_schedule()
         self.startup_status = "Starting scheduler..."
         self.start_scheduler()
         self.startup_complete = True

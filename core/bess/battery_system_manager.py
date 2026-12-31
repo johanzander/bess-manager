@@ -49,6 +49,7 @@ from .execution_model import PlatformCapabilities
 from .force_mode import (
     FORCE_MODE_REBUILD_FAILURE,
     apply_force_mode,
+    forced_intent,
     forced_period_action_kwh,
 )
 from .growatt_min_controller import GrowattMinController
@@ -1033,19 +1034,21 @@ class BatterySystemManager:
         self.historical_store.clear()
         self._fetch_and_initialize_historical_data()
 
-    def update_battery_schedule(
-        self, current_period: int, prepare_next_day: bool = False
-    ) -> bool:
+    def update_battery_schedule(self, prepare_next_day: bool = False) -> bool:
         """Main schedule update method for quarterly resolution.
 
         One update runs at a time; a call made while another is running waits
         for it, so the later call's view of the settings is what is commanded.
+        The period is read once the wait is over: it may have crossed a quarter.
         """
         with self._schedule_update_lock:
-            return self._update_battery_schedule(current_period, prepare_next_day)
+            return self._update_battery_schedule(
+                time_utils.timestamp_to_period_index(time_utils.now()),
+                prepare_next_day,
+            )
 
     def _update_battery_schedule(
-        self, current_period: int, prepare_next_day: bool
+        self, current_period: int, prepare_next_day: bool = False
     ) -> bool:
         if not self.is_configured:
             logger.warning(
@@ -4338,7 +4341,7 @@ class BatterySystemManager:
             solar_kwh=period_data.energy.solar_production,
             dt=time_utils.PERIOD_HOURS,
         )
-        return mode, action_kwh / time_utils.PERIOD_HOURS
+        return forced_intent(mode, action_kwh), action_kwh / time_utils.PERIOD_HOURS
 
     def _dismiss_superseded_rebuild_failure(self) -> None:
         """Clear a failed force-mode rebuild once a later schedule update has

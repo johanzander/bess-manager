@@ -40,7 +40,8 @@ still forces a rate for it, this controller now releases VPP control instead.
   the discharge inhibit's zero rate; holds like IDLE, released at the
   reserve floor like IDLE)
 - SOLAR_STORAGE (rate=0, block_passive_charging=False) -> remote_control
-  disabled (load_first self-use -- battery may absorb solar surplus)
+  disabled (load_first self-use -- battery may absorb solar surplus), or
+  IDLE's +1% hold while the discharge inhibit is active (#868)
 - IDLE (rate=0) -> power=+1%, remote_control ENABLED (battery-first hold,
   per the Growatt VPP protocol V2.01 section 3.5 -- #466: load_first
   self-use discharges the battery to cover house load, but the DP's own
@@ -282,6 +283,10 @@ class SolaxModbusGrowattController(GrowattMinController):
                 release the hold -- see _intent_to_vpp. Unlike
                 at_reserve_floor it is the plan's decision, not a live
                 reading.
+            inhibit_active: The live discharge inhibit. TOU mode ignores
+                this: there the post-inhibit rate already says it. VPP mode
+                uses it to hold SOLAR_STORAGE (#868), whose rate is 0 with or
+                without the inhibit.
 
         Returns:
             Tuple of (success, error_message). error_message is empty on success.
@@ -296,6 +301,7 @@ class SolaxModbusGrowattController(GrowattMinController):
                 target.at_reserve_floor,
                 target.charge_rate,
                 target.discharge_authorized,
+                target.inhibit_active,
             )
         return self._apply_period_tou(controller, target)
 
@@ -375,10 +381,11 @@ class SolaxModbusGrowattController(GrowattMinController):
         load_tracking_active: bool = False,
         charge_rate: int = 100,
         discharge_authorized: bool = False,
+        inhibit_active: bool = False,
     ) -> tuple[int, bool]:
         """Map (grid_charge, discharge_rate, block_passive_charging,
-        strategic_intent, at_reserve_floor, discharge_authorized) to
-        (power_pct, remote_control_enabled).
+        strategic_intent, at_reserve_floor, discharge_authorized,
+        inhibit_active) to (power_pct, remote_control_enabled).
 
         - grid_charge=True                       -> +charge_rate% (#754 --
           the DP's own planned rate, e.g. throttled below 100 by the fuse
@@ -489,6 +496,14 @@ class SolaxModbusGrowattController(GrowattMinController):
           #413's release below, unchanged. See core/bess/vpp_load_tracking.py.
         - grid_charge=False, rate=0, block=False  -> 0%, remote control DISABLED
           (load_first self-use -- SOLAR_STORAGE, battery may absorb solar)
+        - grid_charge=False, intent=SOLAR_STORAGE, inhibit_active=True -> +1%,
+          remote control ENABLED (#868). The release above also covers any
+          deficit from the battery, so with solar below load it fed the very
+          EV the inhibit is there to keep the battery out of. The rate cannot
+          carry the inhibit here -- it is 0 either way -- so the inhibit is
+          its own input. Releases at the reserve floor like IDLE (#592).
+          How much solar surplus the battery still absorbs under this hold is
+          not hardware-verified (#887); surplus it does not take is exported.
         - grid_charge=False, rate>0 (otherwise, i.e. BATTERY_EXPORT)
           -> -rate% (discharge/export)
         """
@@ -507,6 +522,12 @@ class SolaxModbusGrowattController(GrowattMinController):
                     if at_reserve_floor or discharge_authorized
                     else (1, True)
                 )
+            if (
+                strategic_intent == "SOLAR_STORAGE"
+                and inhibit_active
+                and not at_reserve_floor
+            ):
+                return VPP_HOLD_POWER_PCT, True
             return 0, block_passive_charging
         return -discharge_rate, True
 
@@ -602,6 +623,7 @@ class SolaxModbusGrowattController(GrowattMinController):
         at_reserve_floor: bool = False,
         charge_rate: int = 100,
         discharge_authorized: bool = False,
+        inhibit_active: bool = False,
     ) -> tuple[bool, str]:
         """Write one period's VPP power command.
 
@@ -630,6 +652,7 @@ class SolaxModbusGrowattController(GrowattMinController):
             at_reserve_floor,
             charge_rate=charge_rate,
             discharge_authorized=discharge_authorized,
+            inhibit_active=inhibit_active,
         )
 
         needs_write = remote_control_enabled or (

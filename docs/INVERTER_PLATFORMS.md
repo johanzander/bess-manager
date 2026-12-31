@@ -320,7 +320,10 @@ semantics" below):
   remote control **enabled** (`battery_first` hold, released at the reserve
   floor like `IDLE` — issue [#881](https://github.com/johanzander/bess-manager/issues/881))
 - `SOLAR_STORAGE` (rate=0, `block_passive_charging=False`) → remote
-  control disabled (`load_first`/self-use — battery may absorb solar surplus)
+  control disabled (`load_first`/self-use — battery may absorb solar surplus).
+  With the discharge inhibit active → `vpp_power=+1%`, remote control
+  **enabled** (`battery_first` hold, released at the reserve floor like `IDLE`
+  — issue [#868](https://github.com/johanzander/bess-manager/issues/868))
 - `IDLE` (rate=0) → `vpp_power=+1%`, remote control **enabled**
   (`battery_first` hold — see "IDLE semantics" below)
 - `SOLAR_EXPORT` (rate=0, `block_passive_charging=True`) → `vpp_power=0`,
@@ -366,6 +369,17 @@ EV included, and drained the battery to its floor (issue
 [#881](https://github.com/johanzander/bess-manager/issues/881)). A zero-rate
 `LOAD_SUPPORT` period now holds with `IDLE`'s `battery_first` command instead
 — the same "no discharge" a zero `load_first` ceiling means on TOU.
+
+`SOLAR_STORAGE` had the same gap (issue
+[#868](https://github.com/johanzander/bess-manager/issues/868)): released, it
+covers any deficit when solar falls below load, and its rate is 0 with or
+without the inhibit, so the inhibit is passed to the mapping as its own input.
+It holds the same way while the inhibit is active. **Not yet
+real-hardware-validated**: how much solar surplus the battery absorbs under
+this hold (see issue [#887](https://github.com/johanzander/bess-manager/issues/887)).
+`SOLAR_EXPORT` and an inhibited `BATTERY_EXPORT` still map to `grid_first`,
+which serves house load from the battery (#118), so the inhibit does not cover
+them yet.
 
 **SOLAR_EXPORT semantics (fixed — issue [#355](https://github.com/johanzander/bess-manager/issues/355)):**
 The Growatt VPP protocol

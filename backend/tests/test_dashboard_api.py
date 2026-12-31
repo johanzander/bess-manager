@@ -760,42 +760,6 @@ class TestSystemHealthRecheck:
 
 
 # ===========================================================================
-# POST /api/schedule/replan
-# ===========================================================================
-
-
-class TestReplan:
-    def test_replans_and_reports_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        ctrl = _make_started_controller()
-        ctrl.system.replan.return_value = True
-        monkeypatch.setattr(sys.modules["app"], "bess_controller", ctrl)
-
-        resp = _client.post("/api/schedule/replan")
-
-        assert resp.status_code == 200
-        ctrl.system.replan.assert_called_once()
-
-    def test_a_plan_that_could_not_be_built_is_an_error(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        ctrl = _make_started_controller()
-        ctrl.system.replan.return_value = False
-        monkeypatch.setattr(sys.modules["app"], "bess_controller", ctrl)
-
-        resp = _client.post("/api/schedule/replan")
-
-        assert resp.status_code == 500
-        assert "plan" in resp.json()["detail"]
-
-    def test_unconfigured_returns_503(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(
-            sys.modules["app"], "bess_controller", _unconfigured_controller()
-        )
-        resp = _client.post("/api/schedule/replan")
-        assert resp.status_code == 503
-
-
-# ===========================================================================
 # GET /api/dashboard-health-summary
 # ===========================================================================
 

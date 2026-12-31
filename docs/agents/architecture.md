@@ -61,7 +61,6 @@ All endpoints return camelCase JSON via `convert_keys_to_camel_case()`.
 | `GET /api/dashboard` | Unified real-time + daily data |
 | `GET /api/system-health` | Component diagnostics |
 | `GET /api/schedule` | Current inverter schedule |
-| `POST /api/schedule/replan` | Refresh prices and rebuild the plan now |
 | `GET /api/decisions` | Hourly strategy analysis |
 | `GET /api/debug` | Full debug data export (used for mock HA scenarios) |
 

@@ -307,6 +307,7 @@ def _replan_in_background(bess_controller: Any) -> None:
 
     Mirrors setup-complete's post-save schedule build, so a pricing edit shows
     in the plan now rather than at the next price refresh and quarterly run.
+    Prices are refreshed first: free-import windows are only fetched there.
     """
 
     _rebuild_schedule_in_background(
@@ -380,11 +381,9 @@ def _rebuild_schedule(
     report_failure_as: str | None,
 ) -> None:
     try:
-        applied = (
-            bess_controller.system.replan()
-            if refresh_prices
-            else bess_controller.system.update_battery_schedule()
-        )
+        if refresh_prices:
+            bess_controller.system.refresh_prices()
+        applied = bess_controller.system.update_battery_schedule()
     except Exception as e:
         error: Exception = e
     else:
@@ -2129,25 +2128,6 @@ async def recheck_system_health():
     except Exception as e:
         logger.error(f"Error refreshing system health: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-@router.post("/api/schedule/replan")
-def replan_now() -> dict[str, bool]:
-    """Rebuild the plan from current prices, forecasts and battery level.
-
-    Answers once the new plan is in place, so the caller can reload it. Not
-    ``async``: the optimization takes seconds and would block the event loop.
-    """
-    from app import bess_controller
-
-    _require_configured_system(bess_controller)
-
-    if not bess_controller.system.replan():
-        raise HTTPException(
-            status_code=500,
-            detail="The plan could not be rebuilt. Check the add-on log.",
-        )
-    return {"success": True}
 
 
 def _device_maps_from(controller: Any) -> tuple[dict, dict]:

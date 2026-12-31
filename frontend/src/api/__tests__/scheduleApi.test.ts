@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import api from '../../lib/api'
-import { fetchDashboardData, replanNow } from '../scheduleApi'
+import { fetchDashboardData } from '../scheduleApi'
 
 const deferred = () => {
   let resolve!: (value: unknown) => void
@@ -106,22 +106,5 @@ describe('fetchDashboardData', () => {
     } finally {
       vi.useRealTimers()
     }
-  })
-})
-
-describe('replanNow', () => {
-  it('stops later callers sharing a request that predates the new plan', async () => {
-    const beforeReplan = deferred()
-    vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } } as never)
-    vi.spyOn(api, 'get')
-      .mockReturnValueOnce(beforeReplan.promise as never)
-      .mockResolvedValueOnce({ data: { plan: 'new' } } as never)
-
-    const early = fetchDashboardData()
-    await replanNow()
-
-    expect(await fetchDashboardData()).toEqual({ plan: 'new' })
-    beforeReplan.resolve({ data: { plan: 'old' } })
-    await early
   })
 })

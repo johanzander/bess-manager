@@ -17,12 +17,6 @@ Once installed and configured, access your BESS Manager dashboard through:
 
 The main dashboard provides a real-time overview of your energy system:
 
-#### Replan now
-
-BESS rebuilds the plan every 15 minutes. Press **Replan now** at the top of the dashboard to rebuild it immediately, for example when prices change at short notice. On Intelligent Octopus Go, a cheap slot can be added a few minutes before it starts, and waiting for the next run would miss part of it. BESS fetches current prices, reads the battery level and forecasts, and sends the new plan to the inverter.
-
-To trigger it from an automation, send `POST /api/schedule/replan` to the add-on.
-
 #### System Status Card
 
 - **Current SOC**: Battery charge percentage and energy (kWh)

@@ -1034,14 +1034,6 @@ class BatterySystemManager:
         self.historical_store.clear()
         self._fetch_and_initialize_historical_data()
 
-    def replan(self) -> bool:
-        """Refresh prices and rebuild the plan now, not at the next quarterly run.
-
-        Prices are refreshed first: free-import windows are only fetched there.
-        """
-        self.refresh_prices()
-        return self.update_battery_schedule()
-
     def update_battery_schedule(self, prepare_next_day: bool = False) -> bool:
         """Main schedule update method for quarterly resolution.
 

@@ -153,7 +153,7 @@ def test_stored_schedule_period_data_carries_the_breakdown(
         system.controller, "get_consumption_overlay_blocks", lambda: [block]
     )
 
-    assert system.update_battery_schedule(current_period=0, prepare_next_day=False)
+    assert system._update_battery_schedule(current_period=0, prepare_next_day=False)
 
     stored = system.schedule_store.get_latest_schedule()
     assert stored is not None
@@ -188,7 +188,7 @@ def test_daily_view_attaches_planned_breakdown_to_elapsed_periods(
     )
 
     # Plan the whole day from period 0, so periods 4..7 are planned with the block.
-    assert system.update_battery_schedule(current_period=0, prepare_next_day=False)
+    assert system._update_battery_schedule(current_period=0, prepare_next_day=False)
 
     # Period 5 has now elapsed: record real sensor data for it.
     measured = EnergyData(

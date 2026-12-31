@@ -130,7 +130,7 @@ def test_refresh_keeps_the_short_day_when_the_refetch_fails() -> None:
 def test_schedule_builds_on_a_short_day() -> None:
     system = _make_system(ShortSellMockSource())
 
-    assert system.update_battery_schedule(current_period=40, prepare_next_day=False)
+    assert system._update_battery_schedule(current_period=40, prepare_next_day=False)
     schedule = system._current_schedule
     assert schedule is not None
     assert TOMORROW_BUY not in schedule.prices
@@ -141,10 +141,10 @@ def test_schedule_builds_on_a_short_day() -> None:
 def test_period_past_the_trimmed_end_does_not_crash() -> None:
     """Once the clock passes the last priced period the cycle gives up cleanly."""
     system = _make_system(ShortSellMockSource())
-    assert system.update_battery_schedule(current_period=40, prepare_next_day=False)
+    assert system._update_battery_schedule(current_period=40, prepare_next_day=False)
 
     last = get_period_count(time_utils.today()) - 1
-    system.update_battery_schedule(current_period=last, prepare_next_day=False)
+    system._update_battery_schedule(current_period=last, prepare_next_day=False)
 
 
 def test_tomorrow_unaffected() -> None:

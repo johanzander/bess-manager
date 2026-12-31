@@ -120,7 +120,7 @@ class TestCompleteWorkflows:
         }
 
         # No historical data needed at period 0
-        success = quarterly_battery_system.update_battery_schedule(current_period=0)
+        success = quarterly_battery_system._update_battery_schedule(current_period=0)
         assert success, "Should create and apply schedule"
 
         # Verify optimization was performed
@@ -191,7 +191,7 @@ class TestCompleteWorkflows:
         populate_historical_data(quarterly_battery_system, 0, current_hour - 1)
 
         # Execute workflow with explicit current_period
-        success = quarterly_battery_system.update_battery_schedule(
+        success = quarterly_battery_system._update_battery_schedule(
             current_period=current_period, prepare_next_day=False
         )
         assert success, "Should complete forecast to optimization workflow"
@@ -229,7 +229,7 @@ class TestDailyViewGeneration:
         populate_historical_data(quarterly_battery_system, 0, current_hour - 1)
 
         # Create schedule for future hours with explicit current_period
-        success = quarterly_battery_system.update_battery_schedule(
+        success = quarterly_battery_system._update_battery_schedule(
             current_period=current_period, prepare_next_day=False
         )
         assert success, "Should create schedule"
@@ -285,7 +285,7 @@ class TestDailyViewGeneration:
         populate_historical_data(quarterly_battery_system, 0, current_hour - 1)
 
         # Create schedule for future hours with explicit current_period
-        success = quarterly_battery_system.update_battery_schedule(
+        success = quarterly_battery_system._update_battery_schedule(
             current_period=current_period, prepare_next_day=False
         )
         assert success, "Should create schedule from hour 14"
@@ -326,7 +326,7 @@ class TestDailyViewGeneration:
         populate_historical_data(quarterly_battery_system, 0, current_hour - 1)
 
         # Create schedule with explicit current_period
-        success = quarterly_battery_system.update_battery_schedule(
+        success = quarterly_battery_system._update_battery_schedule(
             current_period=current_period, prepare_next_day=False
         )
         assert success, "Should create schedule"
@@ -363,7 +363,7 @@ class TestSystemResilience:
         controller.solar_forecast = [0.0] * 12 + [None] * 6 + [0.0] * 6
 
         try:
-            success = battery_system.update_battery_schedule(
+            success = battery_system._update_battery_schedule(
                 current_period=0, prepare_next_day=True
             )
             # Should either succeed with default values or fail gracefully
@@ -389,7 +389,7 @@ class TestPerformanceWorkflows:
 
         # Time the optimization with explicit current_period
         start_time = time.time()
-        success = quarterly_battery_system.update_battery_schedule(
+        success = quarterly_battery_system._update_battery_schedule(
             current_period=current_period, prepare_next_day=False
         )
         end_time = time.time()
@@ -426,7 +426,7 @@ class TestDataFlowValidation:
         populate_historical_data(quarterly_battery_system, 0, current_hour - 1)
 
         # Execute complete workflow with explicit current_period
-        success = quarterly_battery_system.update_battery_schedule(
+        success = quarterly_battery_system._update_battery_schedule(
             current_period=current_period, prepare_next_day=False
         )
         assert success, "Should complete workflow"
@@ -469,7 +469,7 @@ class TestDataFlowValidation:
         # POPULATE HISTORICAL DATA for past hours
         populate_historical_data(quarterly_battery_system, 0, current_hour - 1)
 
-        success = quarterly_battery_system.update_battery_schedule(
+        success = quarterly_battery_system._update_battery_schedule(
             current_period=current_period, prepare_next_day=False
         )
         assert success, "Should create schedule"

@@ -1708,8 +1708,6 @@ async def get_growatt_detailed_schedule():
             if bess_controller.system.schedule_store.get_latest_schedule():
                 today_period_count_local = get_period_count(time_utils.today())
                 planned_intents = schedule_manager.strategic_intents
-                commanded = schedule_manager.current_schedule
-                forced_from = commanded.forced_from_period if commanded else None
                 today_intents = []
                 # Resolved by exact timestamp (not positional index -
                 # optimization_period) so a standalone next-day schedule
@@ -1744,10 +1742,10 @@ async def get_growatt_detailed_schedule():
                             if battery_settings.total_capacity > 0
                             else None
                         )
-                        if forced_from is not None and period_idx >= forced_from:
+                        forced_kwh = bess_controller.system.forced_action_kwh(pd_today)
+                        if forced_kwh is not None:
                             # The intent is the force mode's, so its power is
                             # too: the store keeps the unforced plan.
-                            forced_kwh = commanded.actions[period_idx]
                             today_actions.append(forced_kwh)
                             today_charge_commands.append(forced_kwh)
                         else:

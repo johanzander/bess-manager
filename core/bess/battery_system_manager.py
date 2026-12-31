@@ -4332,7 +4332,25 @@ class BatterySystemManager:
         mode = self._force_mode
         if mode is None:
             return None
-        action_kwh = forced_period_action_kwh(
+        action_kwh = self._forced_mode_action_kwh(mode, period_data)
+        return forced_intent(mode, action_kwh), action_kwh / time_utils.PERIOD_HOURS
+
+    def forced_action_kwh(self, period_data: PeriodData) -> float | None:
+        """The battery action a force mode gives this period, for display, or
+        None where the plan is followed: the recorded force of a period already
+        written, the active mode for the current and later ones."""
+        assert period_data.timestamp is not None
+        mode = self.schedule_store.get_forced_intent(period_data.timestamp)
+        if mode is None and period_data.timestamp.astimezone(
+            UTC
+        ) >= time_utils.current_period_start().astimezone(UTC):
+            mode = self._force_mode
+        if mode is None:
+            return None
+        return self._forced_mode_action_kwh(mode, period_data)
+
+    def _forced_mode_action_kwh(self, mode: str, period_data: PeriodData) -> float:
+        return forced_period_action_kwh(
             mode,
             self.battery_settings,
             self.home_settings,
@@ -4341,7 +4359,6 @@ class BatterySystemManager:
             solar_kwh=period_data.energy.solar_production,
             dt=time_utils.PERIOD_HOURS,
         )
-        return forced_intent(mode, action_kwh), action_kwh / time_utils.PERIOD_HOURS
 
     def _dismiss_superseded_rebuild_failure(self) -> None:
         """Clear a failed force-mode rebuild once a later schedule update has

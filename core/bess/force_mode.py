@@ -13,6 +13,7 @@ from .dp_battery_algorithm import period_export_caps_kwh, period_import_caps_kwh
 from .dp_schedule import DPSchedule
 from .execution_model import LATTICE_EPS, PlatformCapabilities, lattice_grid_charge
 from .settings import BatterySettings, HomeSettings
+from .time_utils import PERIOD_HOURS
 
 # Runtime-failure category for a replan after a force-mode change that did not
 # complete: the inverter kept the old command. A later successful write of the
@@ -71,17 +72,19 @@ def forced_actions_kwh(
     # Same duration convention as every reader of DPSchedule.actions
     # (get_period_settings and the TOU / period-list sync), so an uncapped
     # forced action converts back to exactly the maximum rate -- including on
-    # DST days, whose period count is not 96.
-    dt = 24.0 / period_count
+    # DST days, whose period count is not 96. The forecasts and the fuse are
+    # held to the real quarter-hour, as in the period write.
+    scale = 24.0 / period_count / PERIOD_HOURS
     return [
-        forced_period_action_kwh(
+        scale
+        * forced_period_action_kwh(
             mode,
             battery_settings,
             home_settings,
             capabilities,
             home_kwh=home_consumption[t],
             solar_kwh=solar_production[t],
-            dt=dt,
+            dt=PERIOD_HOURS,
         )
         for t in range(period_count)
     ]

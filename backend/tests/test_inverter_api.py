@@ -44,7 +44,7 @@ def _make_controller(platform: str) -> MagicMock:
     # would 500 every test hitting /api/inverter/status|schedule).
     sm.CONTROL_MODEL = "tou_register"
     sm.strategic_intents = ["IDLE"] * 96
-    sm.current_schedule = None
+    ctrl.system.forced_action_kwh.return_value = None
     sm.get_period_settings.return_value = {
         "batt_mode": "load_first",
         "strategic_intent": "IDLE",
@@ -871,9 +871,7 @@ class TestScheduleShowsTheCommandedChargeRate:
         ctrl = _make_controller("growatt_server_min")
         sm = ctrl.system._inverter_controller
         sm.strategic_intents = ["IDLE"] * last + ["GRID_CHARGING"]
-        sm.current_schedule = MagicMock(
-            forced_from_period=last, actions=[0.0] * last + [1.25]  # forced 5 kW
-        )
+        ctrl.system.forced_action_kwh.return_value = 1.25  # forced 5 kW
         sm.get_detailed_period_groups.side_effect = (
             controller.get_detailed_period_groups
         )

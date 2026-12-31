@@ -24,6 +24,7 @@ def make_intents(hourly: dict[int, str], default: str = "IDLE") -> list[str]:
 def make_schedule_mock(intents: list[str]) -> MagicMock:
     """Create a DPSchedule-like mock with the given intents."""
     schedule = MagicMock()
+    schedule.forced_from_period = None
     schedule.original_dp_results = {"strategic_intent": intents}
     schedule.actions = [0.0] * len(intents)
     return schedule

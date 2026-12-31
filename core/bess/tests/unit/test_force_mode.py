@@ -267,6 +267,20 @@ class TestForcedOutcomes:
             home
         )
 
+    @pytest.mark.parametrize("periods", [92, 96, 100])
+    def test_no_fuse_room_is_the_same_on_dst_days(self, periods: int) -> None:
+        """The slot schedule must agree with the period write, which always
+        works on a real quarter-hour."""
+        forced = _force(
+            _plan("IDLE", 0.0, periods),
+            "GRID_CHARGING",
+            make_battery_settings(),
+            _fused_home(),
+            home=FUSE_KWH,
+        )
+
+        assert set(forced.strategic_intents) == {"SOLAR_STORAGE"}
+
     def test_forced_export_keeps_export_under_the_fuse_when_opted_in(self) -> None:
         settings = make_battery_settings()
         forced = _force(
@@ -593,6 +607,39 @@ class TestWritePathFollowsTheOverride:
         restarted.schedule_store = ScheduleStore(persist_path=intents_file)
 
         assert restarted._commanded_intent_for_period(PERIOD) == "GRID_CHARGING"
+
+    def test_displayed_power_follows_what_each_period_was_commanded(self) -> None:
+        """A forced period keeps its power after it has passed and the mode is
+        cleared; one that ran the plan before the force has none."""
+        bsm, _ = _make_bsm()
+
+        def row(period: int) -> PeriodData:
+            return PeriodData(
+                period=period,
+                energy=EnergyData(
+                    solar_production=0.0,
+                    home_consumption=0.0,
+                    battery_charged=0.0,
+                    battery_discharged=0.0,
+                    grid_imported=0.0,
+                    grid_exported=0.0,
+                    battery_soe_start=10.0,
+                    battery_soe_end=10.0,
+                ),
+                timestamp=time_utils.period_index_to_timestamp(period),
+            )
+
+        _store_plan_period(bsm, "IDLE", discharge_allowed=False)
+        full_kwh = bsm.battery_settings.max_charge_power_kw * DT
+        with at_period(PERIOD):
+            bsm.set_force_mode("GRID_CHARGING")
+            bsm._apply_period_schedule(PERIOD)
+            assert bsm.forced_action_kwh(row(PERIOD - 1)) is None
+            assert bsm.forced_action_kwh(row(PERIOD + 1)) == pytest.approx(full_kwh)
+        with at_period(PERIOD + 1):
+            bsm.set_force_mode(None)
+            assert bsm.forced_action_kwh(row(PERIOD)) == pytest.approx(full_kwh)
+            assert bsm.forced_action_kwh(row(PERIOD + 1)) is None
 
     def test_the_repeated_dst_hour_keeps_one_forced_intent_per_quarter(
         self, tmp_path: Path

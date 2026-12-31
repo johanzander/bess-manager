@@ -6,13 +6,13 @@ a cold night the plan expected 5 kW from a battery taking 2, sold energy it need
 idled through half the cheap window.
 """
 
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
 import pytest
 
 from core.bess.dp_battery_algorithm import (
-    _charge_limited_settings,
     _create_idle_schedule,
     _run_dynamic_programming,
     optimize_battery_schedule,
@@ -29,6 +29,9 @@ from core.bess.pwl_window_dp import (
     run_pwl_window_backward_induction,
 )
 from core.bess.settings import BatterySettings
+from core.bess.simulation.inverter_simulator import derive_control_command, simulate
+from core.bess.tests.helpers import _scenario_inputs
+from core.bess.tests.unit.test_scenarios import load_test_scenario
 
 DT = 0.25
 CAP_KW = 2.0
@@ -121,7 +124,7 @@ def test_every_solver_treats_a_limit_as_a_slower_battery(solar: float) -> None:
     """The limited plan must be the plan of a battery whose own rate is the limit,
     in the grid pass and in the exact window solver alike."""
     settings = _settings()
-    slower = _charge_limited_settings(settings, CAP_KW)
+    slower = replace(settings, max_charge_power_kw=CAP_KW)
     horizon = 4
     series: dict[str, Any] = {
         "buy_price": [CHEAP, CHEAP, DAY, DAY],
@@ -243,3 +246,46 @@ def test_schedule_view_shows_the_rate_that_is_written() -> None:
         group = next(g for g in groups if g["start_period"] <= t <= g["end_period"])
         assert group["charge_rate"] == written == 100
     assert inverter._planned_charge_command_kwh(t, actions[t]) == pytest.approx(5 * DT)
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["historical_2025_01_12_evening_peak_no_solar", "synthetic_seasonal_winter"],
+)
+def test_slow_battery_achieves_the_planned_cost(scenario: str) -> None:
+    """Executed on a battery that accepts no more than the limit, the plan must
+    cost what it said. Planned at full power, it runs out of cheap periods."""
+    inputs = _scenario_inputs(load_test_scenario(scenario))
+    settings, dt = inputs["battery_settings"], inputs["period_duration_hours"]
+    horizon = len(inputs["buy_price"])
+    limit_kw = settings.max_charge_power_kw * 0.4
+
+    result = optimize_battery_schedule(
+        **inputs, max_charge_power_per_period=[limit_kw] * horizon
+    )
+    commands = [
+        derive_control_command(
+            p.decision.strategic_intent,
+            (p.decision.battery_action or 0.0) / dt,
+            settings,
+            intra_period_discharge_allowed=p.decision.intra_period_discharge_allowed,
+            planned_grid_imported_kwh=p.energy.grid_imported,
+        )
+        for p in result.period_data
+    ]
+    realized = simulate(
+        commands,
+        inputs["solar_production"],
+        inputs["home_consumption"],
+        inputs["buy_price"],
+        inputs["sell_price"],
+        inputs["initial_soe"],
+        replace(settings, max_charge_power_kw=limit_kw),
+        dt,
+    )
+
+    assert result.economic_summary is not None
+    assert "GRID_CHARGING" in [p.decision.strategic_intent for p in result.period_data]
+    assert realized.realized_cost == pytest.approx(
+        result.economic_summary.battery_solar_cost, abs=0.01
+    )

@@ -261,12 +261,11 @@ alternative for that same slot** — never by its gross value, and never against
 "do nothing = 0".
 
 The opportunity cost of a stored kWh is its **forward-looking `shadow_price`** (the
-DP's value-to-go, priced per kWh **delivered** since #683), floored by
-`sell_price / discharge_efficiency` when upcoming solar will replenish the battery
-for free. Mind that denominator: `shadow_price` is directly comparable to
-`buy_price`, but sits a factor `1/η` above `sell_price`, so comparing it to a raw
-`sell_price` makes every export look like a 5.3% loss. It is **not** the sunk
-`cost_basis`, and **not** zero.
+DP's value-to-go, priced per kWh **delivered** since #683). It is directly
+comparable to both `buy_price` and `sell_price`: a kWh delivered to the house or to
+the grid takes the same `1/η` out of the battery, so spare energy is worth exactly
+`sell_price`. (Until the backward pass interpolated `V`, a rounding bias made it
+read `sell_price / η`.) It is **not** the sunk `cost_basis`, and **not** zero.
 
 Operational forms of the one law:
 
@@ -458,14 +457,12 @@ reduces to exactly that test. #683 is filed as a units mismatch; it is not one,
 and where `V` is smooth the new rule is algebraically identical to the old.
 
 What was wrong is **estimation**. Even after #571 the reading was a *one-cell*
-backward difference, and that cannot price this value function accurately. `SOE_STEP_KWH` (0.025) equals `POWER_STEP_KW × dt`, while converting
-stored energy into delivered energy carries `η`. `V` is therefore a staircase
-whose riser is one whole delivery step and which is flat once every `1/(1-η)`
-cells, so a one-cell difference lands on a riser most of the time and reports the
-*undiscounted* price — and on a flat cell reports far too little. `_value_of_delivering_below` prices the **delivery**
-instead: delivering `SOE_STEP_KWH` costs `SOE_STEP_KWH/η` of stored energy, so the
-interpolant is read across exactly the span the discharge consumes and the
-staircase averages out by construction. The result is per delivered kWh, which is
+backward difference, and `V` was then a staircase (the next section says why), flat
+once every `1/(1-η)` cells. A one-cell difference landed on a riser most of the time
+and reported the *undiscounted* price, and on a flat cell reported far too little.
+`_value_of_delivering_below` prices the **delivery** instead: delivering
+`SOE_STEP_KWH` costs `SOE_STEP_KWH/η` of stored energy, so the interpolant is read
+across exactly the span the discharge consumes. The result is per delivered kWh, which is
 why the rule above *loses* its `η` rather than gaining one.
 
 Measured effect on the fixture corpus (2508 periods, 39 fixtures): planned
@@ -481,19 +478,29 @@ price being paid. Against a 20-step reference price the median error falls from
 decision is unchanged, which is why the median new/old ratio across all periods
 is `1/η`.
 
+**The bias that survived #683: a backward pass without conversion loss.** Both
+fixes above changed how `V` is *read*. `V` itself was still built by looking the
+next state up on the **nearest** grid point. Delivering one step consumes
+`1/η` = 1.05 cells, which rounds to 1, so any discharge of up to nine steps
+(0.225 kWh a quarter) was free of loss, and charging had the same flaw through
+`η_charge`. Over enough periods the DP could split a discharge into free pieces, so
+`V`'s slope was `buy` rather than `buy × η` over many kWh, and no reading of it could
+recover the difference. Signature in a bundle: `shadow_price` = `buy_price / η` on a
+flat tariff, with LOAD_SUPPORT at a few percent while the house imports. The pass now
+interpolates (`_interpolate_value_grid`), as the replay always has. #450 tried this
+and reverted it, on a grid four times coarser in state × action and with a shadow
+price per *stored* kWh, where the correct 0.285 was read as a miss of 0.30.
+
 What this works out to in practice — important for analysis:
 - During SOLAR_EXPORT the battery is full and exporting surplus, so its marginal
-  kWh **of stored energy** is only worth the **export (sell) price** — the
-  surplus refills it for free (replenishment).  Since #683 the reported
-  `shadow_price` is per kWh *delivered*, so it reads ≈ `sell_price ÷
-  discharge_efficiency` (e.g. 0.3158 for a 0.30 sell price at η = 0.95), not
-  ≈ `sell_price`.  This is a change of denomination only: the gate condition
-  in terms of `buy` and `sell` is unchanged, because `buy ≥ sell/η` is the
-  same test as the old `buy × η ≥ sell`.
+  kWh is only worth the **export (sell) price**. `shadow_price` is per kWh
+  *delivered*, so spare energy reads ≈ `sell_price`. Energy that solar has to put
+  back for later use reads a little higher: refilling it costs the export that
+  solar would have earned, plus conversion losses and wear.
 - **Normal prices** (`buy > sell`): the gate is **100** — covering the dip from
   the battery beats buying from grid, because solar refills the battery.  This
   is the usual case.
-- **Inverted prices** (export premium or negative buy, i.e. `sell ≥ buy×eff`):
+- **Inverted prices** (export premium or negative buy, i.e. `sell > buy`):
   the gate is **0** — the energy is worth more exported than the cheap grid
   import it would replace, so export it and buy the dip from grid.
 
@@ -860,6 +867,34 @@ doesn't match the schedule:
   `Observed` behavior shows no discharge despite `Intent: BATTERY_EXPORT` or
   `LOAD_SUPPORT`, check for an active discharge-inhibit sensor before
   suspecting the DP or the intent-to-hardware mapping.
+- **Force mode** (user override, `core/bess/force_mode.py`): an input to the
+  period reconcile (#952 spec §6.7). `_forced_command` reads the mode once per
+  reconcile and supplies the forced intent and power to
+  `derive_period_target`, which skips the plan-derived gates (intra-period
+  ceiling lift, IDLE hold release) for it; `_apply_export_curtailment` skips
+  the plan's curtail verdict and only releases a curtailment left on. The
+  inhibit still applies, and `adjust_charging_power` follows the forced rates
+  too. The forced power is full power held under the DP's fuse caps
+  (`period_import_caps_kwh` / `period_export_caps_kwh`, fuse only: no
+  peak-shaving or Power Down session caps) against the period's own forecast
+  load and solar from its plan row, floored to the command lattice
+  (`forced_period_action_kwh`). A forced GRID_CHARGING period whose forecast
+  load leaves no fuse room is commanded, logged and recorded as SOLAR_STORAGE
+  (`forced_intent`). A set or clear reconciles the current period
+  at once (`ApplyTrigger.FORCE_MODE`, from the API), then replans; a retry
+  re-derives the period, so it never replays a cleared mode. The TOU /
+  period-list sync still runs from a substituted schedule (`apply_force_mode`,
+  called in `update_battery_schedule` right after `_create_updated_schedule`).
+  Each reconcile records the commanded intent
+  (`ScheduleStore.set_forced_intent`, persisted in
+  `bess_strategic_intents.json`), so history after a restart still records
+  forced periods (`_commanded_intent_for_period`). The optimizer still plans,
+  and `schedule_store`/the daily view keep the *unforced* plan, so a bundle's
+  plan and the hardware disagree by design. A bundle header says **Force
+  Mode** when one was active at export. Check for `FORCE MODE ACTIVE` and
+  `FORCE MODE <intent> (planned: ...)` in the log before diagnosing a
+  plan/actual mismatch. Per-platform support:
+  `InverterController.SUPPORTED_FORCE_MODES`.
 - **Temperature derating**: charge power can be capped below the configured
   max on cold days via a weather-forecast-driven derating curve
   (`core/bess/battery_system_manager.py:1917-1966`,

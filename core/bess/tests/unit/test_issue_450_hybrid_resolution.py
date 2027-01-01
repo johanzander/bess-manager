@@ -47,7 +47,9 @@ def test_hybrid_resolution_improves_on_grid_dp():
     # #450's original reproduction fixture (regression_2026_08_02_043728) no
     # longer near-ties at #512's finer grid -- see the companion test below --
     # so the mechanism is asserted on a fixture that still does. Measured at
-    # the 0.1 kW / 0.025 kWh grid: window (14, 19), advantage +0.0600 SEK.
+    # the 0.1 kW / 0.025 kWh grid: window (2, 7), advantage +0.0909 SEK.
+    # (Re-picked from synthetic_consumption_high_no_solar when the backward pass
+    # started interpolating: the grid DP now ranks that window correctly alone.)
     #
     # Pinned at terminal_value_per_kwh = 0.0 explicitly, which is what this
     # fixture ran at when the advantage above was measured -- it is no longer
@@ -71,14 +73,14 @@ def test_hybrid_resolution_improves_on_grid_dp():
     # measured value of #450's hybrid path under realistic terminal values is
     # therefore close to nil, which is a question for #450, not for this test.
     result, grid_only = _optimize(
-        "synthetic_consumption_high_no_solar", terminal_value_per_kwh=0.0
+        "historical_2025_01_13_night_low_no_solar", terminal_value_per_kwh=0.0
     )
 
     advantage = grid_only.reward_objective_cost - result.reward_objective_cost
     assert advantage > 0.01, (
         f"hybrid window resolution is no longer improving on the grid DP "
-        f"(advantage {advantage:.9f} SEK, expected ~0.0600). Either tie "
-        f"detection stopped flagging this fixture's window (14, 19) or the "
+        f"(advantage {advantage:.9f} SEK, expected ~0.0909). Either tie "
+        f"detection stopped flagging this fixture's window (2, 7) or the "
         f"PWL resolution stopped being spliced in."
     )
 
@@ -88,7 +90,7 @@ def test_hybrid_resolution_improves_on_grid_dp():
     ), "reported summary drifted from the objective the DP actually minimised"
 
     # Absolute pin, tight enough to catch an unintended economics change.
-    assert result.reward_objective_cost == pytest.approx(249.70724, abs=1e-6)
+    assert result.reward_objective_cost == pytest.approx(202.72390, abs=1e-6)
 
 
 def test_450_original_fixture_no_longer_needs_resolution():

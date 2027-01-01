@@ -230,7 +230,7 @@ def test_shadow_price_is_continuous_in_soe():
     that prices a whole delivery (`SOE_STEP_KWH / eta` of SoE, spanning just over
     one cell), and the result is genuinely continuous rather than piecewise
     constant -- so constancy is no longer the right pin, and monotonicity is not
-    true either (the measured sweep reverses direction at 9.8750 -> 9.8800).
+    true either (the measured sweep reverses direction near 8.60).
 
     Continuity is pinned by *resolution scaling*, which needs no arbitrary
     threshold: sample the same interval four times as finely and the largest
@@ -242,7 +242,7 @@ def test_shadow_price_is_continuous_in_soe():
     min_soe = json.loads(ISSUE_571_FIXTURE.read_text())["battery"]["min_soe_kwh"]
     # Three whole cells starting at a grid point, so the sweep crosses two cell
     # boundaries -- where #571's discontinuity lived.
-    lo = min_soe + 322 * SOE_STEP_KWH
+    lo = min_soe + 271 * SOE_STEP_KWH
     span = 3 * SOE_STEP_KWH
     refinement = 4
     fine_n = 24
@@ -271,12 +271,12 @@ def test_shadow_price_still_varies_between_grid_cells():
     """Guard on the test above: equality within a cell must not come from a
     degenerate estimator that reports one value everywhere."""
     min_soe = json.loads(ISSUE_571_FIXTURE.read_text())["battery"]["min_soe_kwh"]
-    in_cell_323, in_cell_324 = 9.8800, 9.9200
-    assert int((in_cell_323 - min_soe) / SOE_STEP_KWH) == 323
-    assert int((in_cell_324 - min_soe) / SOE_STEP_KWH) == 324
+    in_cell_271, in_cell_272 = 8.5800, 8.6100
+    assert int((in_cell_271 - min_soe) / SOE_STEP_KWH) == 271
+    assert int((in_cell_272 - min_soe) / SOE_STEP_KWH) == 272
 
-    assert _shadow_price_at_start_soe(in_cell_323) != pytest.approx(
-        _shadow_price_at_start_soe(in_cell_324)
+    assert _shadow_price_at_start_soe(in_cell_271) != pytest.approx(
+        _shadow_price_at_start_soe(in_cell_272)
     )
 
 
@@ -296,7 +296,9 @@ def _set_intent(bsm: BatterySystemManager, period: int, intent: str) -> None:
     intents = ["IDLE"] * 96
     intents[period] = intent
     bsm._inverter_controller.strategic_intents = intents
-    bsm._inverter_controller.current_schedule = SimpleNamespace(actions=[0.0] * 96)
+    bsm._inverter_controller.current_schedule = SimpleNamespace(
+        forced_from_period=None, actions=[0.0] * 96
+    )
 
 
 def _store_authorization(bsm: BatterySystemManager, period: int, allowed: bool) -> None:
@@ -377,10 +379,10 @@ def _solar_export_periods(result):
 def test_solar_export_covers_dip_when_buy_exceeds_export():
     """Normal prices (buy comfortably above shadow). During the solar-surplus
     window the battery is at/near capacity and exporting surplus, so the
-    marginal *stored* kWh is worth only the export price. Since #683 the
-    recorded shadow price is denominated per kWh **delivered**, so it converges
-    to `sell_price / efficiency_discharge` in steady state -- the same economic
-    law in a different unit, per the documented law
+    marginal kWh is worth only the export price. The recorded shadow price is
+    per kWh **delivered** (#683), and a kWh delivered to the house instead of
+    exported gives up exactly one kWh of export: the discharge loss is paid
+    either way. So it converges to `sell_price`, per the documented law
     (see docs/agents/bess-knowledge.md and
     docs/superpowers/specs/2026-06-27-solar-export-discharge-rate-design.md).
 
@@ -396,11 +398,10 @@ def test_solar_export_covers_dip_when_buy_exceeds_export():
     The first period is a finite-horizon transient (a normal DP boundary
     effect near the horizon's terminal transition, not an economic constant)
     and is only checked for the gate property, not the exact value. The gate
-    still ALLOWS discharge (100) here because buy*eff_d clears the shadow
-    price either way.
+    still ALLOWS discharge (100) here because buy clears the shadow price
+    either way.
     """
     bs = make_battery_settings(efficiency_discharge=0.95)
-    eff_d = bs.efficiency_discharge
 
     buy = [1.0] * 8 + [5.0] * 8
     sell = [0.3] * 16
@@ -435,15 +436,10 @@ def test_solar_export_covers_dip_when_buy_exceeds_export():
             # solar-surplus window (battery at/near capacity, solar refills
             # it for free -- marginal kWh is worth only the export price).
             assert shadow > 0.0, f"period {t}: shadow_price not populated"
-            # #683: shadow_price is per kWh delivered, so the steady-state value
-            # of a stored kWh (the sell price) appears divided by eff_d.
-            assert shadow == pytest.approx(sell[t] / eff_d, abs=0.01), (
-                f"period {t}: shadow {shadow:.4f} should equal sell_price "
-                f"{sell[t]} / eff_d {eff_d} = {sell[t] / eff_d:.4f}"
-            )
-        # #683: both sides per kWh delivered, so no efficiency factor. This is
-        # the same condition as the old `shadow < buy * eff_d` on a per-SoE
-        # shadow price -- `buy >= sell/eta` and `buy * eta >= sell` agree.
+            assert shadow == pytest.approx(
+                sell[t], abs=0.001
+            ), f"period {t}: shadow {shadow:.4f} should equal sell_price {sell[t]}"
+        # #683: both sides per kWh delivered, so no efficiency factor.
         assert shadow < buy[t]
         assert result.period_data[t].decision.intra_period_discharge_allowed is True
 
@@ -472,7 +468,6 @@ def test_solar_export_holds_when_export_more_valuable():
     is the DP's true optimum at any grid resolution, not just an artifact.
     """
     bs = make_battery_settings(efficiency_discharge=0.95)
-    eff_d = bs.efficiency_discharge
 
     buy = [0.2] * 8 + [8.0] * 8  # export premium during solar hours, then a
     # much more expensive window right after -- preserving stored energy for
@@ -499,8 +494,8 @@ def test_solar_export_holds_when_export_more_valuable():
     assert periods, "scenario did not produce any SOLAR_EXPORT period"
     for t in periods:
         shadow = result.period_data[t].decision.shadow_price
-        assert shadow > buy[t] * eff_d, (
-            f"period {t}: shadow {shadow:.3f} should exceed buy*eff_d "
-            f"{buy[t] * eff_d:.3f} (export worth more than grid import)"
+        assert shadow > buy[t], (
+            f"period {t}: shadow {shadow:.3f} should exceed buy "
+            f"{buy[t]:.3f} (export worth more than grid import)"
         )
         assert result.period_data[t].decision.intra_period_discharge_allowed is False

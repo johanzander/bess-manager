@@ -81,7 +81,9 @@ def _set_intent(bsm: BatterySystemManager, period: int, intent: str) -> None:
     intents = ["IDLE"] * 96
     intents[period] = intent
     bsm._inverter_controller.strategic_intents = intents
-    bsm._inverter_controller.current_schedule = SimpleNamespace(actions=[0.0] * 96)
+    bsm._inverter_controller.current_schedule = SimpleNamespace(
+        forced_from_period=None, actions=[0.0] * 96
+    )
 
 
 def _store_period(
@@ -501,8 +503,9 @@ class TestDPCurtailmentDisplayFlagOnRealFieldReport:
             **{**inputs, "export_curtailment_active": True}
         )
 
-        # Fixture horizon starts at absolute period 36 (09:00); Frank's
-        # reported 13:45 and 14:15 slots are absolute periods 55 and 57.
+        # Fixture horizon starts at absolute period 36 (09:00). Frank reported
+        # 13:45 and 14:15. The plan now fills the battery without a pause, so
+        # the forced export he saw at 14:15 starts at 15:45 (period 63).
         by_period = {36 + i: pd for i, pd in enumerate(result.period_data)}
 
         # 13:45 planned as SOLAR_EXPORT at the time of Frank's report; the
@@ -514,9 +517,9 @@ class TestDPCurtailmentDisplayFlagOnRealFieldReport:
         assert period_1345.decision.strategic_intent == "SOLAR_STORAGE"
         assert period_1345.decision.curtailed is True
 
-        period_1415 = by_period[14 * 4 + 1]
-        assert period_1415.decision.strategic_intent == "SOLAR_EXPORT"
-        assert period_1415.decision.curtailed is True
+        period_1545 = by_period[15 * 4 + 3]
+        assert period_1545.decision.strategic_intent == "SOLAR_EXPORT"
+        assert period_1545.decision.curtailed is True
 
         # Sell price matches the reporter's observation (~-EUR0.021).
         assert period_1345.economic.sell_price == pytest.approx(-0.021, abs=0.001)

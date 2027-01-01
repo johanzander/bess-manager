@@ -59,7 +59,9 @@ def _set_intent(bsm: BatterySystemManager, period: int, intent: str) -> None:
     intents = ["IDLE"] * 96
     intents[period] = intent
     bsm._inverter_controller.strategic_intents = intents
-    bsm._inverter_controller.current_schedule = SimpleNamespace(actions=[0.0] * 96)
+    bsm._inverter_controller.current_schedule = SimpleNamespace(
+        forced_from_period=None, actions=[0.0] * 96
+    )
 
 
 def _store_authorization(bsm: BatterySystemManager, period: int, allowed: bool) -> None:
@@ -168,7 +170,9 @@ def test_solar_storage_holds_during_early_reserve_accumulation():
         home_consumption=consumption,
         battery_settings=bs,
         solar_production=solar,
-        initial_soe=bs.min_soe_kwh,  # empty -> must accumulate reserve
+        # Nearly empty -> must accumulate reserve. Not at the floor itself: no
+        # shadow price is computable there, and the storing periods come first.
+        initial_soe=bs.min_soe_kwh + 2.0,
     )
 
     periods = _solar_storage_periods(result, bs)

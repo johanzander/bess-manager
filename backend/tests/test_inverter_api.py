@@ -44,6 +44,7 @@ def _make_controller(platform: str) -> MagicMock:
     # would 500 every test hitting /api/inverter/status|schedule).
     sm.CONTROL_MODEL = "tou_register"
     sm.strategic_intents = ["IDLE"] * 96
+    ctrl.system.forced_action_kwh.return_value = None
     sm.get_period_settings.return_value = {
         "batt_mode": "load_first",
         "strategic_intent": "IDLE",
@@ -847,3 +848,40 @@ class TestScheduleShowsTheCommandedChargeRate:
             charging = [g for g in groups if g["dominantIntent"] == "GRID_CHARGING"]
             assert [g["chargePowerRate"] for g in charging] == [100]
             assert charging[0]["totalActionKwh"] == pytest.approx(0.5)
+
+    def test_a_forced_row_shows_the_forced_power(self) -> None:
+        """The store keeps the unforced plan, so its power is not the rate a
+        forced period is written with."""
+        from core.bess.growatt_min_controller import GrowattMinController
+        from core.bess.schedule_store import ScheduleStore
+        from core.bess.settings import BatterySettings
+
+        today_count = time_utils.get_period_count(time_utils.today())
+        last = today_count - 1
+        controller = GrowattMinController(
+            BatterySettings(max_charge_power_kw=5.0, max_discharge_power_kw=5.0)
+        )
+        planned = _flow_period(last, 3.0, 3.5, "GRID_CHARGING", grid=0.5)
+        planned.decision.battery_action = 0.5  # the plan's 2 kW
+        store = ScheduleStore()
+        store.store_schedule(
+            OptimizationResult(input_data={}, period_data=[planned]),
+            optimization_period=last,
+        )
+        ctrl = _make_controller("growatt_server_min")
+        sm = ctrl.system._inverter_controller
+        sm.strategic_intents = ["IDLE"] * last + ["GRID_CHARGING"]
+        ctrl.system.forced_action_kwh.return_value = 1.25  # forced 5 kW
+        sm.get_detailed_period_groups.side_effect = (
+            controller.get_detailed_period_groups
+        )
+        ctrl.system.schedule_store = store
+        app_module: Any = sys.modules["app"]
+        app_module.bess_controller = ctrl
+
+        body = _client.get("/api/growatt/detailed_schedule").json()
+
+        (row,) = [
+            g for g in body["periodGroups"] if g["dominantIntent"] == "GRID_CHARGING"
+        ]
+        assert row["chargePowerRate"] == 100

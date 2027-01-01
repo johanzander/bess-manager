@@ -6,12 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Force mode: override the plan until you clear it** — hold the battery in Storing Solar, Powering Home, Selling to Grid, Charging from Grid or Standby from the Dashboard or over `/api/force-mode`. The optimizer keeps planning in the background, and a banner shows while the override is active. ([#879](https://github.com/johanzander/bess-manager/pull/879)) (thanks [@pookey](https://github.com/pookey))
+
 ### Changed
 
 - **Pull-request reviews now share one local and CI skill** — local and bot reviews use the same checklist and verdict rules. ([#986](https://github.com/johanzander/bess-manager/issues/986))
 
 ### Fixed
 
+- **Battery no longer holds back on flat day rates** — the planner ignored part of the conversion loss, so with too little charge for the day it imported at full price to save energy for nothing. ([#985](https://github.com/johanzander/bess-manager/pull/985)) (thanks [@pookey](https://github.com/pookey))
 - **Temperature derating now limits the planned charge** — on cold days the plan still assumed full charge power, so it started charging too late and left the battery short. Grid charging is still requested at the same power as before, and the battery decides what it takes. ([#988](https://github.com/johanzander/bess-manager/pull/988)) (thanks [@pookey](https://github.com/pookey))
 - **Growatt SPH (GEN3) via SolaX Modbus: charge and discharge power now match the plan** — these inverters scale power commands by the inverter's rating, not the battery's limit. After upgrading, set the new "Inverter Rated Power" in Settings → Battery; BESS does not control the inverter until it is set. GEN4 (MIN/MOD/MID) is unaffected. ([#976](https://github.com/johanzander/bess-manager/issues/976))
 - **AI assistant button no longer goes missing after a slow first load** — if the first check fails (e.g. opening BESS in the companion app), BESS retries and the button appears. ([#979](https://github.com/johanzander/bess-manager/issues/979))

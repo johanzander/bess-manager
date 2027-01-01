@@ -97,11 +97,11 @@
   },
   "expected_results": {
     "base_cost": 67.67,
-    "battery_solar_cost": 14.74263,
-    "base_to_battery_solar_savings": 52.92737,
-    "base_to_battery_solar_savings_pct": 78.21393,
-    "total_charged": 28.42105,
-    "total_discharged": 25.62
+    "battery_solar_cost": 14.71483,
+    "base_to_battery_solar_savings": 52.95517,
+    "base_to_battery_solar_savings_pct": 78.25502,
+    "total_charged": 28.55402,
+    "total_discharged": 25.74
   },
   "expected_behavior": {
     "description": "Spring day: solar storage and export arbitrage with grid charging backup",

@@ -21,7 +21,7 @@ class TestScheduleCreation:
 
     def test_create_tomorrow_schedule(self, battery_system):
         """Test creating tomorrow's schedule returns PeriodData."""
-        success = battery_system.update_battery_schedule(0, prepare_next_day=True)
+        success = battery_system._update_battery_schedule(0, prepare_next_day=True)
         assert success, "Should create tomorrow's schedule"
 
         # Verify stored schedule uses new data structures
@@ -52,7 +52,7 @@ class TestScheduleCreation:
         """Test creating quarterly period update schedule (mid-day update)."""
         # Test period 32 = 8:00 AM (hour 8 * 4 periods/hour)
         current_period = 32
-        success = quarterly_battery_system.update_battery_schedule(
+        success = quarterly_battery_system._update_battery_schedule(
             current_period, prepare_next_day=False
         )
         assert success, "Should create quarterly update schedule"
@@ -77,7 +77,7 @@ class TestStrategicIntentClassification:
         self, battery_system_with_arbitrage
     ):
         """Test that strategic intents are properly classified with arbitrage opportunities."""
-        success = battery_system_with_arbitrage.update_battery_schedule(
+        success = battery_system_with_arbitrage._update_battery_schedule(
             0, prepare_next_day=True
         )
         assert success, "Should create schedule with arbitrage prices"
@@ -111,7 +111,7 @@ class TestStrategicIntentClassification:
 
     def test_grid_charging_intent(self, battery_system_with_arbitrage):
         """Test that GRID_CHARGING intent is classified correctly."""
-        success = battery_system_with_arbitrage.update_battery_schedule(
+        success = battery_system_with_arbitrage._update_battery_schedule(
             0, prepare_next_day=True
         )
         assert success, "Should create schedule"
@@ -132,7 +132,7 @@ class TestStrategicIntentClassification:
 
     def test_export_arbitrage_intent(self, battery_system_with_arbitrage):
         """Test that BATTERY_EXPORT intent is classified correctly."""
-        success = battery_system_with_arbitrage.update_battery_schedule(
+        success = battery_system_with_arbitrage._update_battery_schedule(
             0, prepare_next_day=True
         )
         assert success, "Should create schedule"
@@ -159,7 +159,7 @@ class TestStrategicIntentClassification:
             [0.0] * 6 + [10.0] * 8 + [0.0] * 10
         )  # High solar midday
 
-        success = battery_system.update_battery_schedule(0, prepare_next_day=True)
+        success = battery_system._update_battery_schedule(0, prepare_next_day=True)
         assert success, "Should create schedule with solar"
 
         latest_schedule = battery_system.schedule_store.get_latest_schedule()
@@ -184,7 +184,7 @@ class TestScheduleUpdates:
 
         # Perform multiple updates
         for _i in range(3):
-            success = battery_system.update_battery_schedule(0, prepare_next_day=True)
+            success = battery_system._update_battery_schedule(0, prepare_next_day=True)
             if success:
                 successful_updates += 1
 
@@ -201,14 +201,14 @@ class TestScheduleUpdates:
     def test_schedule_replacement(self, battery_system):
         """Test that new schedules properly replace old ones."""
         # Create initial schedule
-        success1 = battery_system.update_battery_schedule(0, prepare_next_day=True)
+        success1 = battery_system._update_battery_schedule(0, prepare_next_day=True)
         assert success1, "Should create initial schedule"
 
         schedule1 = battery_system.schedule_store.get_latest_schedule()
         timestamp1 = schedule1.timestamp
 
         # Create second schedule
-        success2 = battery_system.update_battery_schedule(0, prepare_next_day=True)
+        success2 = battery_system._update_battery_schedule(0, prepare_next_day=True)
         assert success2, "Should create second schedule"
 
         schedule2 = battery_system.schedule_store.get_latest_schedule()
@@ -250,7 +250,7 @@ class TestScheduleUpdates:
             mock_now.return_value = datetime.combine(
                 real_today, time(0, 0), tzinfo=time_utils.TIMEZONE
             )
-            success = quarterly_battery_system.update_battery_schedule(
+            success = quarterly_battery_system._update_battery_schedule(
                 0, prepare_next_day=False
             )
         assert success, "Should create midnight schedule"
@@ -269,7 +269,7 @@ class TestScheduleUpdates:
             mock_now.return_value = datetime.combine(
                 real_today, time(8, 15), tzinfo=time_utils.TIMEZONE
             )
-            success = quarterly_battery_system.update_battery_schedule(
+            success = quarterly_battery_system._update_battery_schedule(
                 32, prepare_next_day=False
             )
         assert success, "Should create period-32 re-optimization schedule"
@@ -295,7 +295,7 @@ class TestScheduleUpdates:
         ]
 
         for period, prepare_next_day in scenarios:
-            success = quarterly_battery_system.update_battery_schedule(
+            success = quarterly_battery_system._update_battery_schedule(
                 period, prepare_next_day=prepare_next_day
             )
             assert (
@@ -315,7 +315,7 @@ class TestScheduleEconomics:
 
     def test_savings_calculation(self, battery_system_with_arbitrage):
         """Test that savings are calculated correctly."""
-        success = battery_system_with_arbitrage.update_battery_schedule(
+        success = battery_system_with_arbitrage._update_battery_schedule(
             0, prepare_next_day=True
         )
         assert success, "Should create schedule"
@@ -331,7 +331,7 @@ class TestScheduleEconomics:
 
     def test_hourly_economic_data(self, battery_system):
         """Test that each hour has proper economic data."""
-        success = battery_system.update_battery_schedule(0, prepare_next_day=True)
+        success = battery_system._update_battery_schedule(0, prepare_next_day=True)
         assert success, "Should create schedule"
 
         latest_schedule = battery_system.schedule_store.get_latest_schedule()
@@ -363,7 +363,7 @@ class TestScheduleEconomics:
 
     def test_economic_summary_consistency(self, battery_system):
         """Test that economic summary is consistent with hourly data."""
-        success = battery_system.update_battery_schedule(0, prepare_next_day=True)
+        success = battery_system._update_battery_schedule(0, prepare_next_day=True)
         assert success, "Should create schedule"
 
         latest_schedule = battery_system.schedule_store.get_latest_schedule()
@@ -398,7 +398,7 @@ class TestScheduleEconomics:
         """
         mock_controller.solar_forecast = [2.0] * 96
 
-        success = quarterly_battery_system.update_battery_schedule(
+        success = quarterly_battery_system._update_battery_schedule(
             32, prepare_next_day=False
         )
         assert success, "Should create schedule"
@@ -422,7 +422,9 @@ class TestScheduleValidation:
         """Test handling of invalid optimization periods."""
         # Test negative period
         try:
-            quarterly_battery_system.update_battery_schedule(-1, prepare_next_day=False)
+            quarterly_battery_system._update_battery_schedule(
+                -1, prepare_next_day=False
+            )
             raise AssertionError(
                 "Should raise SystemConfigurationError for negative period"
             )
@@ -433,7 +435,7 @@ class TestScheduleValidation:
 
     def test_schedule_data_integrity(self, quarterly_battery_system):
         """Test that schedule data maintains integrity."""
-        success = quarterly_battery_system.update_battery_schedule(
+        success = quarterly_battery_system._update_battery_schedule(
             0, prepare_next_day=True
         )
         assert success, "Should create schedule"
@@ -644,6 +646,7 @@ class TestChargeRateHardwareWrite:
         actions = [0.0] * 96
         actions[8] = 0.17
         mock_schedule = MagicMock(spec=DPSchedule)
+        mock_schedule.forced_from_period = None
         mock_schedule.actions = actions
         # `spec=DPSchedule` specs off the class, but `state_of_energy` is set
         # in `__init__`, so the spec does not include it while every real

@@ -71,9 +71,10 @@ slower AND would change behavior (the backward pass deliberately
 estimates V over the coarse power lattice and deliberately does not apply
 `_discharge_is_unexecutable`). They import the candidate-space
 definitions rather than holding them, and
-`core/bess/tests/unit/test_vectorized_backward_parity.py` pins the two
+`core/bess/tests/unit/test_vectorized_backward_parity.py` pins the three
 ways they can silently drift: scalar-vs-grid transition/reward bit-parity,
-and that the backward pass values every off-lattice candidate type the
+that both read `V` with the same interpolation (never the nearest grid
+point, which loses the conversion loss of small actions), and that the backward pass values every off-lattice candidate type the
 selector can choose. Removing that test re-opens the #236 bug class.
 
 Per-period constraints on flows follow the same rule. `select_action` filters
@@ -284,7 +285,10 @@ flows are exact by definition and must never pass through a noise model.
 The **economic** tie/noise threshold is defined in exactly one place
 (`tie_detection.epsilon_for_period`) and consumed everywhere ties are
 compared — the preference table, tie-window detection, hysteresis (#485).
-No caller re-derives or hand-picks a SEK margin.
+No caller re-derives or hand-picks a SEK margin. Its size was derived when the
+backward pass snapped `V` to the nearest grid point; that pass now interpolates
+and the threshold was left unchanged. Re-deriving it is open, and needs a
+measured corpus delta.
 
 **The one narrow exception, and its boundary (#606).** Exactly one other
 band exists: `tie_policy.VALUE_INDISTINGUISHABLE_SEK`. It is not a second

@@ -68,7 +68,7 @@ class TestCrossPlatformScheduleCreation:
     def test_optimization_produces_valid_schedule(self, platform_system):
         """Full optimization pipeline produces a schedule with valid intents."""
         system = platform_system
-        system.update_battery_schedule(0, prepare_next_day=False)
+        system._update_battery_schedule(0, prepare_next_day=False)
 
         schedule = system.schedule_store.get_latest_schedule()
         assert schedule is not None

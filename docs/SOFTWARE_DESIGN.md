@@ -758,6 +758,10 @@ fragility here).
 - Validation and error handling
 - Live updates without system restart
 
+### Best Start API (`GET /api/best-start`)
+
+Answers when a load should run (#978). Read-only: it works on a copy of the last optimization's inputs and never touches the schedule or the inverter. See `docs/agents/bess-knowledge.md` → Best start.
+
 ### Inverter Control APIs (`/api/inverter/*`, `/api/growatt/*`)
 
 - Real-time inverter status

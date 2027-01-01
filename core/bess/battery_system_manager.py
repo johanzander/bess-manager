@@ -130,6 +130,9 @@ from .weather import fetch_temperature_forecast
 
 logger = logging.getLogger(__name__)
 
+# Two quarter-hourly runs: one missed cycle is tolerated, a stuck planner is not.
+OPTIMIZER_RUN_MAX_AGE = timedelta(minutes=30)
+
 # _backfill_power_down_octopoints: Octopoints settle over days, not minutes,
 # and every check reads one HA entity state, so a per-hour cadence is ample
 # and forty times cheaper than checking on every 15-minute tick.
@@ -352,6 +355,12 @@ class BatterySystemManager:
         # run them on different threads, and a cycle that read a force mode
         # before it was cleared must not write its schedule after the replan's.
         self._schedule_update_lock = threading.Lock()
+
+        # When the last optimization ran, where its horizon starts and what it
+        # was given -- what a best-start question (#978) is answered from.
+        self._last_optimizer_run: tuple[datetime, datetime, dict[str, Any]] | None = (
+            None
+        )
 
         # Consumption forecast cache. Only used for the 'load_power_7d_avg'
         # and 'ha_statistics' strategies, whose value is a window of full
@@ -946,6 +955,18 @@ class BatterySystemManager:
         if self._inverter_controller is None:
             return frozenset()
         return self._inverter_controller.SUPPORTED_FORCE_MODES
+
+    @property
+    def recent_optimizer_run(self) -> tuple[datetime, dict[str, Any]] | None:
+        """Horizon start and inputs of the last optimization, or None when it is
+        too old to describe the battery and prices as they are now."""
+        last_run = self._last_optimizer_run
+        if last_run is None:
+            return None
+        ran_at, horizon_start, optimizer_inputs = last_run
+        if time_utils.now() - ran_at > OPTIMIZER_RUN_MAX_AGE:
+            return None
+        return horizon_start, optimizer_inputs
 
     @property
     def schedule_write_pending(self) -> bool:
@@ -3747,26 +3768,27 @@ class BatterySystemManager:
             )
 
             # Run DP optimization with strategic intent capture - returns OptimizationResult directly
-            result = optimize_battery_schedule(
-                buy_price=buy_prices,
-                sell_price=sell_prices,
-                home_consumption=remaining_consumption,
-                solar_production=remaining_solar,
-                initial_soe=current_soe,
-                battery_settings=self.battery_settings,
-                initial_cost_basis=initial_cost_basis,
-                period_duration_hours=0.25,  # Always quarterly after normalization in _get_price_data
-                terminal_curve=terminal_curve,
-                currency=self.home_settings.currency,
-                max_charge_power_per_period=max_charge_power_per_period,
-                capabilities=self.platform_capabilities,
-                export_curtailment_active=self.export_curtailment_active,
-                home_settings=self.home_settings,
-                peak_shaving_import_cap_per_period=peak_shaving_import_cap_per_period,
-                min_grid_export_kwh_per_period=min_grid_export_kwh_per_period,
-                session_import_cap_kwh_per_period=session_import_cap_kwh_per_period,
-                discharge_blocked_per_period=discharge_blocked_per_period,
-            )
+            optimizer_inputs: dict[str, Any] = {
+                "buy_price": buy_prices,
+                "sell_price": sell_prices,
+                "home_consumption": remaining_consumption,
+                "solar_production": remaining_solar,
+                "initial_soe": current_soe,
+                "battery_settings": self.battery_settings,
+                "initial_cost_basis": initial_cost_basis,
+                "period_duration_hours": 0.25,  # Always quarterly after normalization in _get_price_data
+                "terminal_curve": terminal_curve,
+                "currency": self.home_settings.currency,
+                "max_charge_power_per_period": max_charge_power_per_period,
+                "capabilities": self.platform_capabilities,
+                "export_curtailment_active": self.export_curtailment_active,
+                "home_settings": self.home_settings,
+                "peak_shaving_import_cap_per_period": peak_shaving_import_cap_per_period,
+                "min_grid_export_kwh_per_period": min_grid_export_kwh_per_period,
+                "session_import_cap_kwh_per_period": session_import_cap_kwh_per_period,
+                "discharge_blocked_per_period": discharge_blocked_per_period,
+            }
+            result = optimize_battery_schedule(**optimizer_inputs)
 
             # Add timestamps to period data (algorithm is time-agnostic, operates on relative indices)
             self._add_timestamps_to_period_data(
@@ -3778,6 +3800,20 @@ class BatterySystemManager:
                 "full_consumption"
             ]
             result.input_data["full_solar_production"] = optimization_data["full_solar"]
+
+            horizon_start = time_utils.period_index_to_timestamp(
+                today_period_count if prepare_next_day else optimization_period
+            )
+            # Only the settings are copied: they alone are updated in place.
+            self._last_optimizer_run = (
+                time_utils.now(),
+                horizon_start,
+                {
+                    **optimizer_inputs,
+                    "battery_settings": copy.deepcopy(self.battery_settings),
+                    "home_settings": copy.deepcopy(self.home_settings),
+                },
+            )
 
             return result
 

@@ -435,6 +435,85 @@ Entries can be timestamped for tomorrow; BESS places them on the real horizon, s
 
 **If the declaration is broken, BESS says so rather than ignoring it.** A missing, unavailable or malformed entity is reported as an error on the system health check — declaring an EV session and having it silently dropped would be worse than a clear failure. The one thing BESS corrects rather than rejects: if a subtraction removes more load than your forecast contains, that period is clamped to zero and a warning is raised, because negative consumption isn't physical.
 
+### Best start — asking BESS when to run a load
+
+For a load you can start at any time, such as the car or the dishwasher, BESS can tell you which start adds least to your total cost. It plans the battery around the load at each possible start, so it takes your prices, solar forecast and battery into account. BESS only answers: your automation starts the load.
+
+`GET /api/best-start` takes:
+
+| Parameter | Meaning |
+|---|---|
+| `energyKwh` | Energy the load uses, in kWh. |
+| `durationMinutes` | How long it runs, up to 1440 (24 hours). |
+| `latestEnd` | Optional. When it must be done, as an ISO-8601 time **with a UTC offset**. |
+
+It answers with the cheapest `start` and its `end`, the `addedCost` compared with not running the load, `addedCostIfStartedNow` for comparison, the `currency`, and `pricesKnownUntil`. Starts are on the quarter-hour, and the earliest one wins if several cost the same.
+
+This example asks when a car needing 20 kWh over 4 hours should charge, to be done by 07:00. Create a date-and-time helper called `input_datetime.car_start`, and use the same access token and hostname as for [Force Mode](#force-mode--overriding-the-plan).
+
+```yaml
+rest_command:
+  bess_best_start:
+    url: >-
+      http://<addon-hostname>:8080/api/best-start?energyKwh={{ energy_kwh }}&durationMinutes={{ minutes }}&latestEnd={{ latest_end | urlencode }}
+    headers:
+      authorization: !secret bess_authorization
+    timeout: 60
+
+automation:
+  - alias: "Car: ask BESS when to charge"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.car_plugged_in
+        to: "on"
+    actions:
+      - action: rest_command.bess_best_start
+        data:
+          energy_kwh: 20
+          minutes: 240
+          latest_end: >-
+            {{ (today_at('07:00') + timedelta(days=1 if now() > today_at('07:00') else 0)).isoformat() }}
+        response_variable: best
+      - condition: template
+        value_template: "{{ best.status == 200 }}"
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.car_start
+        data:
+          timestamp: "{{ as_timestamp(best.content.start) }}"
+
+  - alias: "Car: start charging"
+    triggers:
+      - trigger: time
+        at: input_datetime.car_start
+    actions:
+      - action: switch.turn_on
+        target:
+          entity_id: switch.car_charger
+```
+
+Then tell BESS the load is coming, so the battery is planned around it from the next 15-minute update. Add this to the `blocks` template of your **Planned Consumption Changes** sensor:
+
+```yaml
+            {% set car_start = state_attr('input_datetime.car_start', 'timestamp') %}
+            {% if car_start %}
+              {% set blocks = blocks + [{
+                'start': (car_start | as_datetime | as_local).isoformat(),
+                'end': ((car_start + 4 * 3600) | as_datetime | as_local).isoformat(),
+                'energy_kwh': 20.0
+              }] %}
+            {% endif %}
+```
+
+Good to know:
+
+- **Ask once per load.** After you have announced a load, BESS counts it as planned. Asking about the same load again would count it twice.
+- **It looks only as far as known prices.** Before tomorrow's prices arrive, the answer covers today only, even if `latestEnd` is later. If the load can't finish in time, you get an error (status 400) instead of an answer.
+- **Decide what happens without an answer.** The example leaves the car uncharged if BESS returns an error. Add a fallback, such as starting at a fixed time, for loads that must run.
+- **The answer can take a while** on a small Home Assistant device, which is why the example raises the 10-second default timeout.
+- **It assumes automatic mode.** While Force mode is on, the battery doesn't follow the plan the answer is based on.
+- BESS answers with status 503 if it has no battery plan from the last 30 minutes, for example just after a restart.
+
 ### EV Charging and Discharge Inhibit
 
 BESS does not control EV charging — it is designed to work alongside it. Under normal circumstances there is no conflict: when electricity is cheap, both the car and the battery charge at the same time.

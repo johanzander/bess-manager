@@ -111,13 +111,15 @@ class StrategicIntent(Enum):
 
 def _discretize_state_action_space(
     battery_settings: BatterySettings,
+    soe_step_kwh: float = SOE_STEP_KWH,
+    power_step_kw: float = POWER_STEP_KW,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Discretize state and action spaces - FIXED to return SOE levels."""
     # State space: State of Energy (kWh)
     soe_levels = np.arange(
         battery_settings.min_soe_kwh,
-        battery_settings.max_soe_kwh + SOE_STEP_KWH,
-        SOE_STEP_KWH,
+        battery_settings.max_soe_kwh + soe_step_kwh,
+        soe_step_kwh,
     )
 
     # Action space: power levels (kW)
@@ -126,8 +128,8 @@ def _discretize_state_action_space(
     )
     power_levels = np.arange(
         -max_power,
-        max_power + POWER_STEP_KW,
-        POWER_STEP_KW,
+        max_power + power_step_kw,
+        power_step_kw,
     )
 
     # Guarantee IDLE (power=0) is an available action. The arange above is
@@ -1419,6 +1421,9 @@ def _run_dynamic_programming(
     min_grid_export_kwh: list[float] | None = None,
     export_cap_kwh: list[float | None] | None = None,
     discharge_blocked: list[bool] | None = None,
+    soe_step_kwh: float = SOE_STEP_KWH,
+    power_step_kw: float = POWER_STEP_KW,
+    terminal_row: np.ndarray | None = None,
 ) -> np.ndarray:
     """
     Run backward induction DP to compute optimal battery control policy.
@@ -1453,6 +1458,11 @@ def _run_dynamic_programming(
     even when a better-priced, side-effect-free slot for it existed earlier
     in the same horizon. See
     docs/superpowers/specs/2026-07-16-issue-313-root-cause-investigation.md.
+
+    `terminal_row`, when given, is the value of each SoE grid point at the end
+    of the horizon and replaces `terminal_curve`. `soe_step_kwh` and
+    `power_step_kw` are the grid's spacing; a caller that reads the returned rows must pass the same SoE
+    spacing to `_interpolate_value`.
     """
 
     # The candidate space this pass estimates V over is defined once, in
@@ -1476,12 +1486,16 @@ def _run_dynamic_programming(
         initial_soe = battery_settings.min_soe_kwh
 
     # Discretize state and action spaces
-    soe_levels, power_levels = _discretize_state_action_space(battery_settings)
+    soe_levels, power_levels = _discretize_state_action_space(
+        battery_settings, soe_step_kwh, power_step_kw
+    )
 
     V = np.zeros((horizon + 1, len(soe_levels)))
 
     # Terminal value: assign value to usable energy remaining at end of horizon
-    if terminal_curve is not None:
+    if terminal_row is not None:
+        V[horizon] = terminal_row
+    elif terminal_curve is not None:
         for i, soe in enumerate(soe_levels):
             V[horizon, i] = terminal_curve.value(soe - battery_settings.min_soe_kwh)
 
@@ -1611,7 +1625,9 @@ def _run_dynamic_programming(
             effective_import_cap = np.maximum(period_import_cap, floor_grid_imported)
             feasible &= grid_imported <= effective_import_cap + 1e-9
 
-        value = reward + _interpolate_value_grid(V[t + 1], next_soe, battery_settings)
+        value = reward + _interpolate_value_grid(
+            V[t + 1], next_soe, battery_settings, soe_step_kwh
+        )
 
         # The SOLAR_EXPORT bypass and residual-cover columns below, each as
         # (value, feasible, grid_exported) per state. They are folded into
@@ -1725,7 +1741,7 @@ def _run_dynamic_programming(
                     <= effective_import_cap.reshape(-1) + 1e-9
                 )
             value_cover = reward_cover.reshape(-1) + _interpolate_value_grid(
-                V[t + 1], next_soe_cover.reshape(-1), battery_settings
+                V[t + 1], next_soe_cover.reshape(-1), battery_settings, soe_step_kwh
             )
             extra_columns.append(
                 (value_cover, cover_feasible, grid_exported_cover.reshape(-1))
@@ -1805,7 +1821,10 @@ def _run_dynamic_programming(
 
 
 def _interpolate_value(
-    V_row: np.ndarray, soe: float, battery_settings: BatterySettings
+    V_row: np.ndarray,
+    soe: float,
+    battery_settings: BatterySettings,
+    soe_step_kwh: float = SOE_STEP_KWH,
 ) -> float:
     """Linearly interpolate a value-function row (V[t, :]) at a continuous
     SoE, rather than snapping to the nearest discretized grid point.
@@ -1815,7 +1834,7 @@ def _interpolate_value(
     `V_row[0]` made every below-floor state look identically worthless,
     masking real differences in how close each was to the floor (#336).
     Extrapolate the V_row[0]->V_row[1] gradient instead."""
-    idx = (soe - battery_settings.min_soe_kwh) / SOE_STEP_KWH
+    idx = (soe - battery_settings.min_soe_kwh) / soe_step_kwh
     if idx < 0.0:
         gradient = V_row[1] - V_row[0] if len(V_row) > 1 else 0.0
         return V_row[0] + idx * gradient
@@ -1827,7 +1846,10 @@ def _interpolate_value(
 
 
 def _interpolate_value_grid(
-    V_row: np.ndarray, soe: np.ndarray, battery_settings: BatterySettings
+    V_row: np.ndarray,
+    soe: np.ndarray,
+    battery_settings: BatterySettings,
+    soe_step_kwh: float = SOE_STEP_KWH,
 ) -> np.ndarray:
     """`_interpolate_value` over an array of SoEs, for the backward pass.
 
@@ -1840,7 +1862,7 @@ def _interpolate_value_grid(
     States off the grid are clamped, not extrapolated: the backward pass masks
     them as infeasible, so their value is never read.
     """
-    idx = (soe - battery_settings.min_soe_kwh) / SOE_STEP_KWH
+    idx = (soe - battery_settings.min_soe_kwh) / soe_step_kwh
     idx = np.clip(idx, 0.0, len(V_row) - 1)
     lo = idx.astype(np.int64)
     hi = np.minimum(lo + 1, len(V_row) - 1)
@@ -2291,6 +2313,19 @@ def _replay_accounting_pass(
     return hourly_results, reward_objective_cost
 
 
+def reward_sell_prices(
+    sell_price: list[float],
+    battery_settings: BatterySettings,
+    export_curtailment_active: bool,
+) -> list[float]:
+    """Sell prices the DP's objective is evaluated at: zero below the export
+    curtailment floor while curtailment is active (#269)."""
+    if not export_curtailment_active:
+        return sell_price
+    floor = battery_settings.export_curtailment_price_floor
+    return [0.0 if p < floor else p for p in sell_price]
+
+
 def optimize_battery_schedule(
     buy_price: list[float],
     sell_price: list[float],
@@ -2487,14 +2522,15 @@ def optimize_battery_schedule(
     # BSM's execution-time curtailment trigger reads that field directly, and
     # the displayed plan should show the honest physics-only cost, not the
     # actuation override.
+    reward_sell_price = reward_sell_prices(
+        sell_price, battery_settings, export_curtailment_active
+    )
     if export_curtailment_active:
         floor = battery_settings.export_curtailment_price_floor
-        reward_sell_price = [0.0 if p < floor else p for p in sell_price]
         # Which periods the floor actually rewrote -- the tie policy's
         # charge-early row (tie_policy.py, row 4) only fires in these.
         sell_price_floored = [p < floor for p in sell_price]
     else:
-        reward_sell_price = sell_price
         sell_price_floored = None
 
     # Step 1: Run DP to compute the value-to-go array V. Step 2 recomputes

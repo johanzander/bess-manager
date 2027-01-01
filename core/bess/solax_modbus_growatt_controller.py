@@ -540,6 +540,7 @@ class SolaxModbusGrowattController(GrowattMinController):
         at_reserve_floor: bool = False,
         charge_rate: int = 100,
         discharge_authorized: bool = False,
+        inhibit_active: bool = False,
     ) -> tuple[int, bool]:
         """Display-facing alias for _intent_to_vpp().
 
@@ -561,6 +562,9 @@ class SolaxModbusGrowattController(GrowattMinController):
         discharge_authorized (#786) is the plan's own release decision, read from
         the schedule by _planned_discharge_authorized(); the write path applies
         the same rule, so the displayed period equals the commanded one.
+
+        inhibit_active is set only when reporting a commanded period; a planned
+        one has no live inhibit.
         """
         return self._intent_to_vpp(
             grid_charge,
@@ -570,6 +574,7 @@ class SolaxModbusGrowattController(GrowattMinController):
             at_reserve_floor,
             charge_rate=charge_rate,
             discharge_authorized=discharge_authorized,
+            inhibit_active=inhibit_active,
         )
 
     def _ensure_vpp_status_enabled(self, controller) -> None:

@@ -1473,10 +1473,9 @@ async def get_inverter_status():
             if "batt_mode" in period_settings:
                 current_mode_fields = {"battery_mode": period_settings["batt_mode"]}
             elif "vpp_power_pct" in period_settings:
-                current_mode_fields = {
-                    "vpp_power_pct": period_settings["vpp_power_pct"],
-                    "vpp_remote_control": period_settings["vpp_remote_control"],
-                }
+                # This endpoint is live: a discharge inhibit can make the
+                # command differ from the plan row.
+                current_mode_fields = bess_controller.system.commanded_mode_fields()
         except Exception as e:
             logger.warning(f"Failed to get current battery mode: {e}")
 

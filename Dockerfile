@@ -15,6 +15,24 @@ RUN npm run build
 
 FROM $BUILD_FROM
 
+# Dependencies come before the version args and the code, so neither a version
+# bump nor a code change downloads them again. Keep this block the same in
+# Dockerfile and backend/Dockerfile: CI builds both, and then installs them once.
+#
+# Python and pip come from the base image (/usr/local/bin). Do NOT apk add
+# python3/py3-pip here: on the HA base-python images that installs Alpine's
+# own interpreter at /usr/bin alongside it, and which one `python3 -m venv`
+# picks then depends on PATH order. gcc/musl-dev stay for source builds.
+RUN apk add --no-cache gcc musl-dev bash
+
+WORKDIR /app
+
+COPY backend/requirements.txt ./
+RUN python3 -m venv /app/venv
+ENV PATH="/app/venv/bin:$PATH"
+ENV PYTHONPATH="/app:${PYTHONPATH}"
+RUN pip install --no-cache-dir -r requirements.txt
+
 ARG BUILD_VERSION
 ARG BUILD_DATE
 ARG BUILD_REF
@@ -33,18 +51,7 @@ LABEL \
     org.label-schema.vcs-ref=${BUILD_REF} \
     org.label-schema.vcs-url="https://github.com/johanzander/bess-manager"
 
-# Python and pip come from the base image (/usr/local/bin). Do NOT apk add
-# python3/py3-pip here: on the HA base-python images that installs Alpine's
-# own interpreter at /usr/bin alongside it, and which one `python3 -m venv`
-# picks then depends on PATH order. gcc/musl-dev stay for source builds.
-RUN apk add --no-cache \
-    gcc \
-    musl-dev \
-    bash
-
-WORKDIR /app
-
-COPY backend/app.py backend/access_control.py backend/api.py backend/api_conversion.py backend/api_dataclasses.py backend/ai_chat.py backend/log_config.py backend/requirements.txt ./
+COPY backend/app.py backend/access_control.py backend/api.py backend/api_conversion.py backend/api_dataclasses.py backend/ai_chat.py backend/log_config.py ./
 
 COPY core/ /app/core/
 
@@ -55,12 +62,7 @@ COPY --from=frontend-builder /tmp/frontend/dist/ /app/frontend/
 
 COPY backend/run.sh ./
 
-RUN python3 -m venv /app/venv
-ENV PATH="/app/venv/bin:$PATH"
-ENV PYTHONPATH="/app:${PYTHONPATH}"
 ENV BESS_VERSION=${BUILD_VERSION}
-
-RUN pip install --no-cache-dir -r requirements.txt
 
 RUN chmod a+x /app/run.sh
 

@@ -1,6 +1,24 @@
 ARG BUILD_FROM
 FROM $BUILD_FROM
 
+# Dependencies come before the version args and the code, so neither a version
+# bump nor a code change downloads them again. Keep this block the same in
+# Dockerfile and backend/Dockerfile: CI builds both, and then installs them once.
+#
+# Python and pip come from the base image (/usr/local/bin). Do NOT apk add
+# python3/py3-pip here: on the HA base-python images that installs Alpine's
+# own interpreter at /usr/bin alongside it, and which one `python3 -m venv`
+# picks then depends on PATH order. gcc/musl-dev stay for source builds.
+RUN apk add --no-cache gcc musl-dev bash
+
+WORKDIR /app
+
+COPY requirements.txt ./
+RUN python3 -m venv /app/venv
+ENV PATH="/app/venv/bin:$PATH"
+ENV PYTHONPATH="/app:${PYTHONPATH}"
+RUN pip install --no-cache-dir -r requirements.txt
+
 # Set version labels
 ARG BUILD_VERSION
 ARG BUILD_DATE
@@ -21,30 +39,12 @@ LABEL \
     org.label-schema.vcs-ref=${BUILD_REF} \
     org.label-schema.vcs-url="https://github.com/johanzander/bess-manager"
 
-# Install requirements for add-on.
-# Python and pip come from the base image (/usr/local/bin). Do NOT apk add
-# python3/py3-pip here: on the HA base-python images that installs Alpine's
-# own interpreter at /usr/bin alongside it, and which one `python3 -m venv`
-# picks then depends on PATH order. gcc/musl-dev stay for source builds.
-RUN apk add --no-cache gcc musl-dev bash
-
-# Set working directory
-WORKDIR /app
-
 # Copy application files
-COPY *.py requirements.txt run.sh ./
+COPY *.py run.sh ./
 COPY core/ /app/core/
 COPY frontend/ /app/frontend/
 
-# Create and use virtual environment
-# The ENV PATH ensures the virtual environment is used in subsequent RUN commands
-RUN python3 -m venv /app/venv
-ENV PATH="/app/venv/bin:$PATH"
-ENV PYTHONPATH="/app:${PYTHONPATH}"
 ENV BESS_VERSION=${BUILD_VERSION}
-
-# Install Python requirements in the virtual environment
-RUN pip install --no-cache-dir -r requirements.txt
 
 # Make scripts executable
 RUN chmod a+x /app/run.sh

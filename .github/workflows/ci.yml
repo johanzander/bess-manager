@@ -205,7 +205,7 @@ jobs:
         run: cd frontend && npm ci && npm run build
       - name: Install Playwright
         if: env.RUN_E2E == 'true'
-        run: cd e2e && npm ci && npx playwright install chromium --with-deps
+        run: cd e2e && npm ci && npx playwright install chromium
 
       # Phase 1: Smoke / navigation / dashboard tests (pre-configured system)
       - name: "E2E: Start environment (normal day)"
@@ -310,7 +310,7 @@ jobs:
       - name: Build frontend
         run: cd frontend && npm ci && npm run build
       - name: Install Playwright
-        run: cd e2e && npm ci && npx playwright install chromium --with-deps
+        run: cd e2e && npm ci && npx playwright install chromium
 
       # Settings are reset to empty per scenario so the wizard triggers fresh.
       # A failing scenario does not stop the rest of the shard.
@@ -416,8 +416,30 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - uses: docker/setup-buildx-action@v3
+
+      # Slow PyPI downloads have made this job take 20+ minutes, so the
+      # installed dependencies are cached. The key changes every week: most
+      # requirements are unpinned, and a cache that never expired would keep
+      # testing old versions while the release build gets new ones.
+      - name: Pick this week's cache
+        id: cache
+        run: echo "scope=docker-build-$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Read the production base image
+        id: base
+        run: echo "image=$(jq -r '.build_from.amd64' build.json)" >> "$GITHUB_OUTPUT"
+
+      # Same inputs as the `bess` service in docker-compose.prod-test.yml.
       - name: Build production image
-        run: docker compose -f docker-compose.prod-test.yml build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: bess-prod-test
+          build-args: BUILD_FROM=${{ steps.base.outputs.image }}
+          cache-from: type=gha,scope=${{ steps.cache.outputs.scope }}
+          cache-to: type=gha,mode=max,scope=${{ steps.cache.outputs.scope }},ignore-error=true
 
       - name: Start and verify process runs
         run: |
@@ -450,12 +472,14 @@ jobs:
       # coverage, which is how a base image with Python 3.11 and a numpy pin
       # needing >=3.12 reached users. Build it here the way the supervisor
       # does, using the real base from build.json.
+      # It reuses the dependency layers of the production image built above.
       - name: Build the add-on image the supervisor builds
+        env:
+          BASE: ${{ steps.base.outputs.image }}
         run: |
           ./package-addon.sh
-          BASE=$(jq -r '.build_from.amd64' build.json)
           echo "Building build/bess_manager/Dockerfile on $BASE"
-          docker build \
+          docker buildx build --load \
             --build-arg BUILD_FROM="$BASE" \
             --build-arg BUILD_VERSION=ci \
             -t bess-addon-supervisor-test \

@@ -24,6 +24,8 @@
 
 services:
   bess:
+    # Named so CI can build it with a layer cache and this file then finds it.
+    image: bess-prod-test
     build:
       context: .
       dockerfile: Dockerfile

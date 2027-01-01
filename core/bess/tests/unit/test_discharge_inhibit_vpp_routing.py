@@ -21,7 +21,9 @@ import pytest
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.period_target import ApplyTrigger
 from core.bess.price_manager import MockSource
+from core.bess.settings import BatterySettings
 from core.bess.simulation.vpp_simulator import VppCommand, vpp_command_to_power
+from core.bess.solax_modbus_growatt_controller import SolaxModbusGrowattSphController
 from core.bess.tests.conftest import MockHomeAssistantController
 from core.bess.tests.helpers import at_period, store_plan_period
 
@@ -32,9 +34,17 @@ class InhibitableController(MockHomeAssistantController):
     def __init__(self, inhibit_active: bool = False) -> None:
         super().__init__()
         self.inhibit_active = inhibit_active
+        self.pv_w: float | None = 0.0
+        self.load_w: float | None = 18000.0
 
     def get_discharge_inhibit_active(self) -> bool:
         return self.inhibit_active
+
+    def get_pv_power(self) -> float | None:
+        return self.pv_w
+
+    def get_local_load_power(self) -> float | None:
+        return self.load_w
 
 
 def _make_vpp_bsm(
@@ -221,6 +231,82 @@ class TestInhibitHoldsSolarStorage:
 
         vpp_call = controller.calls["growatt_vpp_periods"][-1]
         assert vpp_call["remote_control_enabled"] is False
+
+
+def _charge_kw(bsm: BatterySystemManager, controller: InhibitableController) -> float:
+    """Charge power the last VPP command asks for. The firmware model cannot
+    stand in here: its STORE physics is binary and it rejects partial charge
+    rates (see `vpp_command_to_power`), so the command is scaled by what one
+    percent means on this inverter."""
+    inverter = bsm._inverter_controller
+    assert inverter is not None
+    command = controller.calls["growatt_vpp_periods"][-1]
+    assert command["remote_control_enabled"] is True
+    power_pct: int = command["power_pct"]
+    return power_pct * inverter.charge_resolution_kw(inverter.max_charge_power_kw)
+
+
+class TestInhibitStoresSolarSurplus:
+    """#991: the +1% hold keeps the battery out of the load, but also exports
+    nearly all solar surplus. While the inhibit holds a SOLAR_STORAGE period,
+    the charge power follows the measured surplus."""
+
+    def _inhibited(
+        self, pv_w: float | None, load_w: float | None, intent: str = "SOLAR_STORAGE"
+    ) -> tuple[BatterySystemManager, InhibitableController]:
+        bsm, controller = _make_vpp_bsm(inhibit_active=True)
+        controller.pv_w, controller.load_w = pv_w, load_w
+        store_plan_period(bsm, PERIOD, intent, 0.0)
+        bsm._apply_period_schedule(PERIOD)
+        return bsm, controller
+
+    def test_the_surplus_is_stored_without_importing(self) -> None:
+        bsm, controller = self._inhibited(pv_w=7000.0, load_w=4000.0)
+        assert 2.8 < _charge_kw(bsm, controller) <= 3.0
+
+    def test_the_charge_power_follows_the_surplus_every_minute(self) -> None:
+        bsm, controller = self._inhibited(pv_w=7000.0, load_w=4000.0)
+        controller.load_w = 6000.0
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+        assert 0.8 < _charge_kw(bsm, controller) <= 1.0
+
+        controller.load_w = 9000.0
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+        assert controller.calls["growatt_vpp_periods"][-1]["power_pct"] == 1
+
+    def test_an_unchanged_surplus_writes_nothing(self) -> None:
+        bsm, controller = self._inhibited(pv_w=7000.0, load_w=4000.0)
+        writes = len(controller.calls["growatt_vpp_periods"])
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+        assert len(controller.calls["growatt_vpp_periods"]) == writes
+
+    def test_the_battery_limit_caps_the_charge_power(self) -> None:
+        bsm, controller = self._inhibited(pv_w=60000.0, load_w=0.0)
+        limit_kw = bsm.battery_settings.max_charge_power_kw
+        assert _charge_kw(bsm, controller) == pytest.approx(limit_kw)
+
+    @pytest.mark.parametrize(("pv_w", "load_w"), [(None, 500.0), (7000.0, None)])
+    def test_an_unreadable_sensor_keeps_the_hold(
+        self, pv_w: float | None, load_w: float | None
+    ) -> None:
+        _, controller = self._inhibited(pv_w=pv_w, load_w=load_w)
+        command = controller.calls["growatt_vpp_periods"][-1]
+        assert (command["power_pct"], command["remote_control_enabled"]) == (1, True)
+
+    def test_other_held_intents_keep_the_plain_hold(self) -> None:
+        _, controller = self._inhibited(pv_w=7000.0, load_w=4000.0, intent="IDLE")
+        assert controller.calls["growatt_vpp_periods"][-1]["power_pct"] == 1
+
+    def test_gen3_scales_by_the_inverter_rating(self) -> None:
+        """One percent is the 10 kW rating there, not the battery limit (#976)."""
+        settings = BatterySettings(
+            max_charge_power_kw=6.4,
+            max_discharge_power_kw=6.4,
+            inverter_rated_power_kw=10.0,
+        )
+        inverter = SolaxModbusGrowattSphController(settings)
+        assert inverter.surplus_charge_rate(3.0) == 30
+        assert inverter.surplus_charge_rate(20.0) == 64
 
 
 class TestCommandedModeFieldsFollowTheInhibit:

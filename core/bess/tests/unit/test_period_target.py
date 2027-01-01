@@ -19,7 +19,7 @@ PERIOD = 20
 BASELINE_ACTION_KWH = -0.75
 BASELINE_DISCHARGE_RATE = 20
 
-CALM = LiveInputs(inhibit_active=False, at_reserve_floor=False)
+CALM = LiveInputs(inhibit_active=False, at_reserve_floor=False, solar_surplus_kw=None)
 
 
 def _derive(
@@ -52,7 +52,9 @@ def test_ceiling_lift_only_when_load_following() -> None:
 
 
 def test_inhibit_zeroes_rate_and_withdraws_release() -> None:
-    inhibited = LiveInputs(inhibit_active=True, at_reserve_floor=False)
+    inhibited = LiveInputs(
+        inhibit_active=True, at_reserve_floor=False, solar_surplus_kw=None
+    )
     discharging = _derive(
         make_period_data(PERIOD, "LOAD_SUPPORT", BASELINE_ACTION_KWH), inhibited
     )
@@ -81,5 +83,7 @@ def test_grid_charging_charge_rate_action_derived() -> None:
 
 
 def test_at_reserve_floor_comes_from_live_inputs() -> None:
-    floor = LiveInputs(inhibit_active=False, at_reserve_floor=True)
+    floor = LiveInputs(
+        inhibit_active=False, at_reserve_floor=True, solar_surplus_kw=None
+    )
     assert _derive(make_period_data(PERIOD, "IDLE", 0.0), floor).at_reserve_floor

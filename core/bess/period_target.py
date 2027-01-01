@@ -53,6 +53,9 @@ class LiveInputs:
 
     inhibit_active: bool
     at_reserve_floor: bool
+    # Measured solar minus house load; None unless the inhibit holds a period
+    # that should store it (`stores_surplus_while_inhibited`).
+    solar_surplus_kw: float | None
 
 
 @dataclass(frozen=True)
@@ -197,6 +200,8 @@ def derive_period_target(
     )
     if live.inhibit_active:
         discharge_rate = 0
+    if live.solar_surplus_kw is not None:
+        charge_rate = inverter.surplus_charge_rate(live.solar_surplus_kw)
 
     return PeriodTarget(
         period_start=period_start,

@@ -41,7 +41,8 @@ still forces a rate for it, this controller now releases VPP control instead.
   reserve floor like IDLE)
 - SOLAR_STORAGE (rate=0, block_passive_charging=False) -> remote_control
   disabled (load_first self-use -- battery may absorb solar surplus), or
-  IDLE's +1% hold while the discharge inhibit is active (#868)
+  a hold charging at the measured surplus while the discharge inhibit is
+  active (+1% when there is none, #868, #991)
 - IDLE (rate=0) -> power=+1%, remote_control ENABLED (battery-first hold,
   per the Growatt VPP protocol V2.01 section 3.5 -- #466: load_first
   self-use discharges the battery to cover house load, but the DP's own
@@ -371,6 +372,11 @@ class SolaxModbusGrowattController(GrowattMinController):
             return False, "; ".join(errors)
         return True, ""
 
+    def stores_surplus_while_inhibited(self, intent: str) -> bool:
+        """VPP holds the battery with a charge command, and the inverter
+        charges at no more than its power (#991)."""
+        return self.control_mode == "vpp" and intent == "SOLAR_STORAGE"
+
     def _intent_to_vpp(
         self,
         grid_charge: bool,
@@ -496,14 +502,14 @@ class SolaxModbusGrowattController(GrowattMinController):
           #413's release below, unchanged. See core/bess/vpp_load_tracking.py.
         - grid_charge=False, rate=0, block=False  -> 0%, remote control DISABLED
           (load_first self-use -- SOLAR_STORAGE, battery may absorb solar)
-        - grid_charge=False, intent=SOLAR_STORAGE, inhibit_active=True -> +1%,
-          remote control ENABLED (#868). The release above also covers any
+        - grid_charge=False, intent=SOLAR_STORAGE, inhibit_active=True
+          -> +charge_rate%, remote control ENABLED (#868). The release above also covers any
           deficit from the battery, so with solar below load it fed the very
           EV the inhibit is there to keep the battery out of. The rate cannot
           carry the inhibit here -- it is 0 either way -- so the inhibit is
           its own input. Releases at the reserve floor like IDLE (#592).
-          How much solar surplus the battery still absorbs under this hold is
-          not hardware-verified (#887); surplus it does not take is exported.
+          A plain +1% hold exports nearly all solar surplus (#989), so the
+          charge_rate is the measured surplus, +1% when there is none (#991).
         - grid_charge=False, rate>0 (otherwise, i.e. BATTERY_EXPORT)
           -> -rate% (discharge/export)
         """
@@ -527,7 +533,7 @@ class SolaxModbusGrowattController(GrowattMinController):
                 and inhibit_active
                 and not at_reserve_floor
             ):
-                return VPP_HOLD_POWER_PCT, True
+                return charge_rate, True
             return 0, block_passive_charging
         return -discharge_rate, True
 

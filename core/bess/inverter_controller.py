@@ -11,7 +11,12 @@ from typing import TYPE_CHECKING, ClassVar
 
 from . import time_utils
 from .dp_schedule import DPSchedule
-from .execution_model import INTENT_TO_MODE, LOAD_SUPPORT_CEILING, command_index
+from .execution_model import (
+    INTENT_TO_MODE,
+    LATTICE_EPS,
+    LOAD_SUPPORT_CEILING,
+    command_index,
+)
 from .force_mode import FORCE_MODES
 from .period_target import PeriodTarget
 from .settings import BatterySettings
@@ -569,6 +574,20 @@ class InverterController(ABC):
                 rate_is_ceiling=True,
             )
         return control["charge_rate"]
+
+    def stores_surplus_while_inhibited(self, intent: str) -> bool:
+        """Whether holding this intent's battery under the discharge inhibit
+        needs a charge rate to keep storing solar surplus (#991). Elsewhere
+        the inhibit leaves solar charging alone."""
+        return False
+
+    def surplus_charge_rate(self, surplus_kw: float) -> int:
+        """Charge rate percent that stores a measured solar surplus: rounded
+        down so it does not import, at least 1 (the plain hold) and at most
+        the battery's own limit."""
+        step_kw = self.charge_resolution_kw(self.max_charge_power_kw)
+        charge_kw = min(surplus_kw, self.max_charge_power_kw)
+        return max(1, int(charge_kw / step_kw + LATTICE_EPS))
 
     def _map_intent_to_rates(
         self, intent: str, battery_action_kw: float

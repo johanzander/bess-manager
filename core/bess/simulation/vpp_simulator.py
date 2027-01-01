@@ -352,9 +352,10 @@ def vpp_command_to_power(
         # absorption only, never a grid draw -- which is what a hold is, and
         # what `inverter_simulator.mode_to_power` already does for IDLE.
         #
-        # The intermediate rates this cannot express are not reachable:
-        # `_intent_to_vpp` only ever writes +1 (hold) or a full-rate charge on
-        # the positive side. The raise below keeps that an enforced property.
+        # The intermediate rates this cannot express are not reachable from a
+        # plan: without a live discharge inhibit (#991), which no simulation
+        # has, `_intent_to_vpp` only ever writes +1 (hold) or a full-rate
+        # charge on the positive side. The raise below keeps that an enforced property.
         if command.power_pct != 1:
             raise ValueError(
                 f"unmodellable VPP charge rate {command.power_pct}%: the "

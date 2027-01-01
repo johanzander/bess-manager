@@ -3026,10 +3026,6 @@ async def export_debug_data(compact: bool = True):
             Set to False only when a raw field not present in compact mode is needed
             (full log, all schedules, all snapshots as JSON). Expect 30-80 MB.
 
-    Security:
-    - Via HA ingress (browser): HA handles authentication
-    - Via direct port 8080 (local network): Network access is the auth
-
     Returns:
         PlainTextResponse: Markdown file with complete debug data
     """

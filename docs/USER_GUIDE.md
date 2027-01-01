@@ -9,7 +9,8 @@ For a full explanation of *why* the optimizer decides what it decides — the ec
 Once installed and configured, access your BESS Manager dashboard through:
 
 - **Home Assistant**: Add-ons → BESS Manager → Open Web UI
-- **Direct URL**: `http://your-home-assistant:8080` (if configured for external access)
+
+BESS Manager is opened from Home Assistant, so port 8080 is off by default. Scripts can still call the API with a Home Assistant username and password (HTTP Basic). From another computer, first turn the port on under the add-on's **Configuration → Network**.
 
 ## Dashboard Overview
 
@@ -462,18 +463,22 @@ Each mode runs the same way your inverter runs that intent when the optimizer pl
 
 Force mode survives an add-on restart. It is cleared only when you clear it, or if you switch to an inverter platform that can't run it, in which case the dashboard says so.
 
-**Remote control (API).** `GET /api/force-mode` returns `{"active", "mode", "activatedAt", "supportedModes"}`, `PUT /api/force-mode` with `{"mode": "BATTERY_EXPORT"}` sets it, and `DELETE /api/force-mode` returns to automatic. The change reaches the inverter within seconds. Sending the mode that is already active changes nothing, and its start time is kept, so an automation can safely repeat it. From Home Assistant, for example:
+**Remote control (API).** `GET /api/force-mode` returns `{"active", "mode", "activatedAt", "supportedModes"}`, `PUT /api/force-mode` with `{"mode": "BATTERY_EXPORT"}` sets it, and `DELETE /api/force-mode` returns to automatic. The change reaches the inverter within seconds. Sending the mode that is already active changes nothing, and its start time is kept, so an automation can safely repeat it. Sign in with a Home Assistant username and password; a separate user for automations works well. The address is the **Hostname** shown on the add-on's page in Home Assistant. For example:
 
 ```yaml
 rest_command:
   bess_force_export:
-    url: "http://<addon-host>:8080/api/force-mode"
+    url: "http://<addon-hostname>:8080/api/force-mode"
     method: PUT
+    username: "bess_automation"
+    password: !secret bess_automation_password
     content_type: "application/json"
     payload: '{"mode": "BATTERY_EXPORT"}'
   bess_force_clear:
-    url: "http://<addon-host>:8080/api/force-mode"
+    url: "http://<addon-hostname>:8080/api/force-mode"
     method: DELETE
+    username: "bess_automation"
+    password: !secret bess_automation_password
 ```
 
 ### Peak Shaving (capacity tariffs)

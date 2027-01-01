@@ -18,6 +18,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi.testclient import TestClient
 
 import core.bess.battery_system_manager as _bsm_module
 import core.bess.ha_api_controller as _ha_api_module
@@ -308,3 +309,32 @@ class TestForceModeRestoreAtStartup:
             "mode": "IDLE",
             "activated_at": "t",
         }
+
+
+def test_the_real_app_checks_who_is_asking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Covers the wiring: every path of the real app, preflights included."""
+    monkeypatch.setattr(
+        _settings_store_module, "SETTINGS_PATH", _settings_path(tmp_path)
+    )
+    _write_settings(_settings_path(tmp_path))
+    ha_controller_cls = MagicMock()
+    ha_controller_cls.return_value.get_ha_config.return_value = {"time_zone": "UTC"}
+    bsm_cls = MagicMock()
+    bsm_cls.return_value.is_configured = False
+    with (
+        patch.object(_ha_api_module, "HomeAssistantAPIController", ha_controller_cls),
+        patch.object(_bsm_module, "BatterySystemManager", bsm_cls),
+    ):
+        app = _load_real_app_module(monkeypatch).app
+    monkeypatch.setenv("HASSIO_TOKEN", "supervisor-token")
+
+    direct = TestClient(app, client=("192.168.1.20", 50000))
+    for path in ("/", "/openapi.json", "/api/settings"):
+        assert direct.get(path).status_code == 401
+    preflight = {"Origin": "http://x.test", "Access-Control-Request-Method": "PUT"}
+    assert direct.options("/api/force-mode", headers=preflight).status_code == 401
+
+    sidebar = TestClient(app, client=("172.30.32.2", 50000))
+    assert sidebar.get("/openapi.json").status_code == 200

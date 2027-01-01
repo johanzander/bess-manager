@@ -494,6 +494,7 @@ _SECTION_MAP: dict[str, str] = {
     "sensors": "sensors",
     "aiAnalyst": "ai_analyst",
     "demoMode": "demo_mode",
+    "dashboard": "dashboard",
 }
 
 

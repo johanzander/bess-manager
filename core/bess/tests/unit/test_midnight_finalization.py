@@ -608,6 +608,48 @@ def test_days_given_up_on_share_one_entry_and_the_log_names_each(
         assert any(failed_day.isoformat() in message for message in errors)
 
 
+def test_a_day_bess_stopped_partway_through_says_when_and_how_much_is_predicted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
+) -> None:
+    """Add-on stopped just after 06:00 and started again 17 days later."""
+    day = date(2026, 12, 15)
+    _pin(monkeypatch, day + timedelta(days=17), 7)
+    manager = _manager(mock_controller, tmp_path)
+    _unfinished(manager, day)
+    view = manager.daily_view_store.load_day(day)
+    assert view is not None
+    manager.daily_view_store.save_day(
+        replace(
+            view,
+            periods=[
+                replace(p, data_source="actual" if p.period < 24 else "predicted")
+                for p in view.periods
+            ],
+            actual_count=24,
+            predicted_count=72,
+        )
+    )
+    manager.finalize_previous_days()
+    (reported,) = _closing_failures(manager)
+    assert "2026-12-15" in reported.error_message
+    assert "after 06:00" in reported.error_message
+    assert "not running" in reported.error_message
+    assert "72 of that day's 96 quarters" in reported.error_message
+
+
+def test_a_day_missing_only_its_closing_quarter_does_not_claim_bess_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_controller: Any
+) -> None:
+    day = date(2026, 12, 15)
+    _pin(monkeypatch, day + timedelta(days=17), 7)
+    manager = _manager(mock_controller, tmp_path)
+    _unfinished(manager, day)
+    manager.finalize_previous_days()
+    (reported,) = _closing_failures(manager)
+    assert "last quarter of 2026-12-15" in reported.error_message
+    assert "not running" not in reported.error_message
+
+
 def test_concurrent_updates_to_a_past_day_both_survive(tmp_path: Path) -> None:
     """The finalize job and the Octopoints backfill rewrite past days from different threads."""
     store = DailyViewStore(tmp_path)

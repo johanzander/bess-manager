@@ -182,6 +182,10 @@ The Docker build & boot job catches a common failure mode: the production
 file is added but not listed, the image builds but crashes at runtime with
 an `ImportError`. This job verifies the app actually starts.
 
+It caches the installed Python dependencies for one ISO week, so an unpinned
+package can be up to a week older here than in a release build. The fast tests
+and the E2E image resolve versions on every run.
+
 `quality-check.sh` runs fast tests + linting and is used by the issue-fix bot.
 
 ## Docker Compose Environments

@@ -15,6 +15,9 @@ export default defineConfig({
   use: {
     baseURL,
     trace: 'on-first-retry',
+    // Claude cloud sessions ship a Chromium that is not the build this
+    // Playwright version looks for; unset everywhere else.
+    launchOptions: { executablePath: process.env.E2E_CHROMIUM_PATH },
   },
   projects: [
     {

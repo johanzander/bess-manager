@@ -29,6 +29,7 @@ assert the lower bound explicitly so that regression cannot return quietly.
 """
 
 import json
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,17 @@ DATA_DIR = Path(__file__).parent / "data"
 OVERSHOOT_FIXTURE = "realworld_2026_04_22_202249"
 
 
+@cache
+def _plan(name: str) -> Any:
+    """One fixture's real DP plan, solved once per worker.
+
+    Solving dominates this module's run time, and tracking is a property of
+    execution: `run_scenario` never receives the flag, so both settings execute
+    the same plan.
+    """
+    return run_scenario(json.loads((DATA_DIR / f"{name}.json").read_text()))
+
+
 def _run(name: str, *, tracking: bool) -> tuple[Any, Any, dict[str, Any]]:
     """Execute one fixture's real DP plan through the VPP model.
 
@@ -71,7 +83,7 @@ def _run(name: str, *, tracking: bool) -> tuple[Any, Any, dict[str, Any]]:
     settings.vpp_load_tracking_enabled = tracking
     dt = inputs["period_duration_hours"]
 
-    result = run_scenario(scenario)
+    result = _plan(name)
     sim = simulate_vpp(
         [p.decision.strategic_intent for p in result.period_data],
         [p.decision.battery_action / dt for p in result.period_data],

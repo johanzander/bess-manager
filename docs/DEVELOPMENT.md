@@ -312,6 +312,7 @@ CI runs on every PR (`.github/workflows/ci.yml`):
 | **Algorithm tests** | `core/bess/` changed | `pytest -m slow -n auto` |
 | **Frontend checks** | `frontend/` changed | `npm test` + type-check + lint |
 | **E2E tests** | backend/frontend/e2e/docker changed | Playwright against docker-compose mock HA |
+| **E2E wizard (1–4)** | Same as E2E tests | Setup wizard scenarios, split over four parallel jobs |
 | **Code quality** | Always | Black + Ruff, plus mypy on changed files (ratchet) |
 | **Docker build & boot** | backend/frontend/Dockerfile changed | Production image boots and responds |
 | **Merge gate** | Always | Aggregates the jobs above — the single required check |

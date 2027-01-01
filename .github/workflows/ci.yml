@@ -257,188 +257,97 @@ jobs:
         if: always() && env.RUN_E2E == 'true'
         run: docker compose -f docker-compose.ci.yml down
 
-      # Phase 2: Setup wizard tests (all scenario combinations)
-      # Each step resets bess_settings.json to empty so the wizard triggers fresh.
-      - name: "E2E: Wizard — Nordpool + MIN"
-        if: env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-nordpool-min BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-nordpool-min npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (Nordpool + MIN)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
-      - name: "E2E: Wizard — Nordpool + SPH"
-        if: always() && env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-nordpool-sph BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-nordpool-sph npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (Nordpool + SPH)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
-      - name: "E2E: Wizard — Nordpool + SolaX"
-        if: always() && env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-nordpool-solax BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-nordpool-solax npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (Nordpool + SolaX)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
-      - name: "E2E: Wizard — Octopus + MIN"
-        if: always() && env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-octopus BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-octopus npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (Octopus + MIN)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
-      - name: "E2E: Wizard — ENTSO-e / Belpex + MIN"
-        if: always() && env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-entsoe BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-entsoe npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (ENTSO-e + MIN)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
-      - name: "E2E: Wizard — ENTSO-e + SolaX Growatt MIN (Frank #126)"
-        if: always() && env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-entsoe-frank-126 BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-entsoe-frank-126 npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (ENTSO-e Frank #126)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
-      - name: "E2E: Wizard — SolaX with disabled lifetime counters (#549)"
-        if: always() && env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-solax-disabled-lifetime BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-solax-disabled-lifetime npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (disabled lifetime counters)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
-      - name: "E2E: Wizard — no price provider installed (#549)"
-        if: always() && env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-no-price-provider BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options-no-pricing.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-no-price-provider npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (no price provider)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
-      - name: "E2E: Wizard — Full integrations"
-        if: always() && env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-full BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-full npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (Full)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
-      - name: "E2E: Wizard — Nordpool HACS"
-        if: always() && env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-nordpool-hacs BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-nordpool-hacs npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (Nordpool HACS)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
-      - name: "E2E: Wizard — Octopus + SPH"
-        if: always() && env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-growatt-sph-cloud-octopus BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-growatt-sph-cloud-octopus npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (Octopus + SPH)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
-      - name: "E2E: Wizard — Both providers"
-        if: always() && env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-both-providers BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-both-providers npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (Both providers)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
-      - name: "E2E: Wizard — Solis (solis_modbus)"
-        if: always() && env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-solis BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-solis npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (Solis)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
-      - name: "E2E: Wizard — Growatt VPP (GEN3 + SolaX Modbus)"
-        if: always() && env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-growatt-vpp BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-growatt-vpp npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (Growatt VPP)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
-      - name: "E2E: Wizard — Growatt VPP (real config, ridax67 / #118)"
-        if: always() && env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-growatt-vpp-ridax-118 BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-growatt-vpp-ridax-118 npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (Growatt VPP real config)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
-      - name: "E2E: Wizard — Growatt MIN (GEN4 + SolaX Modbus)"
-        if: always() && env.RUN_E2E == 'true'
-        run: |
-          echo '{}' > ./e2e/ci-wizard-settings.json
-          SCENARIO=ci-wizard-growatt-modbus BESS_SETTINGS=./e2e/ci-wizard-settings.json BESS_OPTIONS=./e2e/ci-wizard-options.json docker compose -f docker-compose.ci.yml up -d
-          timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done'
-          cd e2e && SCENARIO=ci-wizard-growatt-modbus npx playwright test --project=wizard
-      - name: "E2E: Stop wizard (Growatt MIN Modbus)"
-        if: always() && env.RUN_E2E == 'true'
-        run: docker compose -f docker-compose.ci.yml down
-
       - uses: actions/upload-artifact@v4
         if: failure() && env.RUN_E2E == 'true'
         with:
           name: playwright-report
+          path: e2e/playwright-report/
+
+  # ── E2E: setup wizard, one fresh stack per scenario ─────────────
+  # Scenarios share no state, so they are spread over parallel jobs. Each job
+  # pays ~2 min of setup (frontend, Chromium, images) before its ~20 s per
+  # scenario, which is why this is four shards and not one job per scenario.
+  e2e-wizard:
+    name: E2E wizard (${{ matrix.shard }}/4)
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            scenarios: >-
+              ci-wizard-nordpool-min
+              ci-wizard-entsoe
+              ci-wizard-full
+              ci-wizard-solis
+          - shard: 2
+            scenarios: >-
+              ci-wizard-nordpool-sph
+              ci-wizard-entsoe-frank-126
+              ci-wizard-nordpool-hacs
+              ci-wizard-growatt-vpp
+          - shard: 3
+            scenarios: >-
+              ci-wizard-nordpool-solax
+              ci-wizard-solax-disabled-lifetime
+              ci-wizard-growatt-sph-cloud-octopus
+              ci-wizard-growatt-vpp-ridax-118
+          - shard: 4
+            scenarios: >-
+              ci-wizard-octopus
+              ci-wizard-no-price-provider
+              ci-wizard-both-providers
+              ci-wizard-growatt-modbus
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build frontend
+        run: cd frontend && npm ci && npm run build
+      - name: Install Playwright
+        run: cd e2e && npm ci && npx playwright install chromium --with-deps
+
+      # Settings are reset to empty per scenario so the wizard triggers fresh.
+      # A failing scenario does not stop the rest of the shard.
+      - name: Run wizard scenarios
+        env:
+          SCENARIOS: ${{ matrix.scenarios }}
+          BESS_SETTINGS: ./e2e/ci-wizard-settings.json
+        run: |
+          run_scenario() {
+            export SCENARIO="$1"
+            export BESS_OPTIONS=./e2e/ci-wizard-options.json
+            if [ "$SCENARIO" = "ci-wizard-no-price-provider" ]; then
+              BESS_OPTIONS=./e2e/ci-wizard-options-no-pricing.json
+            fi
+            echo '{}' > "$BESS_SETTINGS"
+            docker compose -f docker-compose.ci.yml up -d &&
+              timeout 120 bash -c 'until curl -sf http://localhost:8080/api/setup/status > /dev/null 2>&1; do sleep 2; done' &&
+              (cd e2e && PLAYWRIGHT_HTML_OUTPUT_DIR="playwright-report/$SCENARIO" npx playwright test --project=wizard)
+          }
+
+          failed=()
+          for scenario in $SCENARIOS; do
+            echo "::group::$scenario"
+            run_scenario "$scenario" || failed+=("$scenario")
+            docker compose -f docker-compose.ci.yml down
+            echo "::endgroup::"
+          done
+
+          if [ ${#failed[@]} -gt 0 ]; then
+            echo "::error::Wizard scenarios failed: ${failed[*]}"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report-wizard-${{ matrix.shard }}
           path: e2e/playwright-report/
 
   # ── Quality gate: linting + formatting ──────────────────────────
@@ -571,6 +480,7 @@ jobs:
       - test-algorithm
       - test-frontend
       - e2e
+      - e2e-wizard
       - quality
       - docker-build-test
     runs-on: ubuntu-latest

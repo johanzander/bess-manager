@@ -181,7 +181,7 @@ covered by the Playwright wizard E2E, parameterised by the `SCENARIO` env var:
 11c. **`e2e/tests/setup-wizard.spec.ts`** — add the platform branch; if the
     inverter page surfaces it, also **`e2e/tests/inverter-page.spec.ts`**.
 11d. **`e2e/run-e2e.sh`** `WIZARD_SCENARIOS` **and** `.github/workflows/ci.yml`
-    (per-scenario step) — run `SCENARIO=ci-wizard-<inverter>`.
+    (the shortest `e2e-wizard` shard) — run `SCENARIO=ci-wizard-<inverter>`.
     Verify locally: bring up `docker-compose.ci.yml` with the scenario, confirm
     `POST /api/setup/discover` reports the platform, then
     `cd e2e && BESS_PORT=8080 SCENARIO=ci-wizard-<inverter> npx playwright test --project=wizard`.

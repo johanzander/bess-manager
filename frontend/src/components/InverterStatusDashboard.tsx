@@ -30,6 +30,9 @@ interface InverterStatus {
   chargePowerRate: number;
   dischargePowerRate: number;
   dischargeInhibitActive?: boolean;
+  // What the inverter was last commanded (vpp_power only); absent before the first command
+  vppPowerPct?: number;
+  vppRemoteControl?: boolean;
   maxChargingPower: number;
   maxDischargingPower: number;
   gridChargeEnabled: boolean;
@@ -667,8 +670,8 @@ const InverterStatusDashboard: React.FC = () => {
               dashboardControlModel === 'vpp_power'
                 ? {
                     label: "Current Mode",
-                    value: currentPeriodGroup?.vppPowerPct !== undefined
-                      ? `${currentPeriodGroup.vppPowerPct > 0 ? '+' : ''}${currentPeriodGroup.vppPowerPct}% (${currentPeriodGroup.vppRemoteControl ? 'Remote' : 'Local'})`
+                    value: inverterStatus?.vppPowerPct !== undefined
+                      ? `${inverterStatus.vppPowerPct > 0 ? '+' : ''}${inverterStatus.vppPowerPct}% (${inverterStatus.vppRemoteControl ? 'Remote' : 'Local'})`
                       : 'Unavailable',
                     unit: "",
                     icon: Battery

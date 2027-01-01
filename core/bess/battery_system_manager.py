@@ -4326,6 +4326,14 @@ class BatterySystemManager:
         self._on_apply_failure(target, trigger, error_msg)
         return False
 
+    def commanded_mode_fields(self) -> dict:
+        """Mode fields for the last period write that succeeded; empty before
+        the first one, when nothing is known to be in force."""
+        assert self._inverter_controller is not None
+        if self._last_applied is None:
+            return {}
+        return self._inverter_controller.commanded_mode_fields(self._last_applied)
+
     def _forced_command(self, period_data: PeriodData) -> tuple[str, float] | None:
         """The active force mode's ``(intent, battery_action_kw)`` for this
         period, or None while the plan is followed (#879).

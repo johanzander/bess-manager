@@ -307,3 +307,37 @@ class TestInhibitStoresSolarSurplus:
         inverter = SolaxModbusGrowattSphController(settings)
         assert inverter.surplus_charge_rate(3.0) == 30
         assert inverter.surplus_charge_rate(20.0) == 64
+
+
+class TestCommandedModeFieldsFollowTheInhibit:
+    """The status shown as "Current Mode" is what the inverter was commanded,
+    not what the plan row says: with the inhibit holding the battery, the plan
+    still reads "released"."""
+
+    @pytest.mark.parametrize(
+        ("intent", "action_kwh"), [("SOLAR_STORAGE", 0.0), ("LOAD_SUPPORT", -0.5)]
+    )
+    def test_reported_mode_matches_the_last_command(
+        self, intent: str, action_kwh: float
+    ) -> None:
+        bsm, controller = _make_vpp_bsm(inhibit_active=False)
+        store_plan_period(bsm, PERIOD, intent, action_kwh)
+        bsm._apply_period_schedule(PERIOD)
+        assert bsm.commanded_mode_fields()["vpp_remote_control"] is False
+
+        controller.inhibit_active = True
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+        command = controller.calls["growatt_vpp_periods"][-1]
+        assert command["remote_control_enabled"] is True
+        assert bsm.commanded_mode_fields() == {
+            "vpp_power_pct": command["power_pct"],
+            "vpp_remote_control": True,
+        }
+
+        controller.inhibit_active = False
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+        assert bsm.commanded_mode_fields()["vpp_remote_control"] is False
+
+    def test_nothing_is_reported_before_the_first_command(self) -> None:
+        bsm, _ = _make_vpp_bsm()
+        assert bsm.commanded_mode_fields() == {}

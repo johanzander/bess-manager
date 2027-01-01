@@ -9,7 +9,7 @@ import traceback
 from contextlib import asynccontextmanager
 
 import log_config as _  # noqa: F401
-from access_control import require_home_assistant_user
+from access_control import require_home_assistant_access
 
 # Import endpoints router
 from api import router as endpoints_router
@@ -93,7 +93,7 @@ app.add_middleware(
 )
 
 # Added last, so it runs before everything else, CORS and static files included.
-app.middleware("http")(require_home_assistant_user)
+app.middleware("http")(require_home_assistant_access)
 
 # Mount static files for the various paths
 static_directory = "/app/frontend"

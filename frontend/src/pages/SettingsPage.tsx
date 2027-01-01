@@ -15,6 +15,7 @@ import { SensorConfigSection } from '../components/settings/SensorConfigSection'
 import type { InverterForm } from '../components/settings/SensorConfigSection';
 import { AIAnalystSettings } from '../components/settings/AIAnalystSettings';
 import type { AIAnalystForm } from '../components/settings/AIAnalystSettings';
+import { SectionCard, toggle } from '../components/settings/FormHelpers';
 import { SavingsHistorySection } from '../components/settings/SavingsHistorySection';
 import { emptyPerPlatformSensors, getActiveSensorsFlat } from '../lib/sensorDefinitions';
 import type { PerPlatformSensors } from '../lib/sensorDefinitions';
@@ -94,6 +95,8 @@ const SettingsPage: React.FC = () => {
   const [aiForm, setAiForm] = useState<AIAnalystForm>({ apiKey: '', model: 'claude-sonnet-4-6', enabled: true });
   const [demoEnabled, setDemoEnabled] = useState(false);
   const [savedDemoEnabled, setSavedDemoEnabled] = useState(false);
+  const [showForceMode, setShowForceMode] = useState(false);
+  const [savedShowForceMode, setSavedShowForceMode] = useState(false);
   const [showEnableDemoConfirm, setShowEnableDemoConfirm] = useState(false);
 
   // ── saved snapshots (for dirty detection) ──────────────────────────────
@@ -129,7 +132,10 @@ const SettingsPage: React.FC = () => {
     sensors:
       stableStringify(sensors) !== savedSensors.current ||
       JSON.stringify(inverterForm) !== savedInverter.current,
-    system: demoEnabled !== savedDemoEnabled || JSON.stringify(aiForm) !== savedAi.current,
+    system:
+      demoEnabled !== savedDemoEnabled ||
+      showForceMode !== savedShowForceMode ||
+      JSON.stringify(aiForm) !== savedAi.current,
   };
 
   // ── loading / saving / error state ────────────────────────────────────
@@ -297,6 +303,10 @@ const SettingsPage: React.FC = () => {
       const dm = s.demoMode || s.demo_mode || {};
       setDemoEnabled(dm.enabled ?? false);
       setSavedDemoEnabled(dm.enabled ?? false);
+
+      const forceModeShown = s.dashboard?.showForceMode ?? false;
+      setShowForceMode(forceModeShown);
+      setSavedShowForceMode(forceModeShown);
 
       if (healthRes.data?.checks) {
         const map: Record<string, HealthStatus> = {};
@@ -646,9 +656,11 @@ const SettingsPage: React.FC = () => {
     try {
       await api.patch('/api/settings', {
         demoMode: { enabled: demoEnabled },
+        dashboard: { showForceMode },
         aiAnalyst: aiForm,
       });
       setSavedDemoEnabled(demoEnabled);
+      setSavedShowForceMode(showForceMode);
       savedAi.current = JSON.stringify(aiForm);
       window.dispatchEvent(new Event('bess:demo-mode-changed'));
       setToast({ type: 'success', message: 'System settings saved.' });
@@ -746,7 +758,7 @@ const SettingsPage: React.FC = () => {
                 {tab === 'pricing' && 'Electricity price source and cost calculation (markup, VAT, tax reduction).'}
                 {tab === 'battery' && 'Growatt inverter type and battery parameters.'}
                 {tab === 'sensors' && 'Inverter platform selection and sensor entity IDs for each integration.'}
-                {tab === 'system' && 'Demo mode, AI analyst, diagnostics and debug tools.'}
+                {tab === 'system' && 'Demo mode, force mode, AI analyst, diagnostics and debug tools.'}
               </p>
               <div className="flex items-center gap-2 flex-shrink-0">
                 <button
@@ -880,6 +892,14 @@ const SettingsPage: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {/* Force Mode */}
+              <SectionCard
+                title="Force Mode"
+                description="Buttons on the Dashboard that hold the battery in one mode until you return to automatic. Hiding them does not stop a force mode that is already active, or one started over the API: a banner on every page shows it and lets you return to automatic."
+              >
+                {toggle('Show force mode on the Dashboard', showForceMode, setShowForceMode)}
+              </SectionCard>
 
               {/* AI Analyst */}
               <AIAnalystSettings form={aiForm} onChange={setAiForm} />

@@ -34,7 +34,9 @@ vi.mock('../../components/SystemStatusCard', () => ({
 }));
 vi.mock('../../components/AlertBanner', () => ({ default: () => null }));
 vi.mock('../../components/DeprecationBanner', () => ({ default: () => null }));
-vi.mock('../../components/ForceModeControl', () => ({ default: () => null }));
+vi.mock('../../components/ForceModeControl', () => ({
+  default: () => <div data-testid="force-mode-control" />,
+}));
 vi.mock('../../components/RuntimeFailureAlerts', () => ({
   RuntimeFailureAlerts: () => null,
 }));
@@ -69,8 +71,11 @@ const renderDashboard = () =>
     />,
   );
 
-describe('DashboardPage historical day navigation', () => {
+let dashboardSettings: { showForceMode: boolean } | undefined;
+
+describe('DashboardPage', () => {
   beforeEach(() => {
+    dashboardSettings = undefined;
     vi.restoreAllMocks();
     vi.spyOn(scheduleApi, 'fetchAvailableDashboardDates').mockResolvedValue([
       toISODate(yesterday),
@@ -100,6 +105,9 @@ describe('DashboardPage historical day navigation', () => {
       }
       if (url === '/api/historical-data-status') {
         return Promise.resolve({ data: { isIncomplete: false } });
+      }
+      if (url === '/api/settings') {
+        return Promise.resolve({ data: { dashboard: dashboardSettings } });
       }
       return Promise.resolve({ data: {} });
     });
@@ -133,5 +141,18 @@ describe('DashboardPage historical day navigation', () => {
     // that day's Cost & Savings; the live tiles are handled inside the card).
     expect(screen.getByText('System Overview')).toBeInTheDocument();
     expect(screen.getByTestId('system-status-card')).toHaveTextContent(iso);
+  });
+
+  it('hides the force mode buttons unless the setting is on', async () => {
+    dashboardSettings = { showForceMode: false };
+    renderDashboard();
+    await screen.findByTestId('energy-flow-cards');
+    expect(screen.queryByTestId('force-mode-control')).not.toBeInTheDocument();
+  });
+
+  it('shows the force mode buttons when the setting is on', async () => {
+    dashboardSettings = { showForceMode: true };
+    renderDashboard();
+    expect(await screen.findByTestId('force-mode-control')).toBeInTheDocument();
   });
 });

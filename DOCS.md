@@ -67,6 +67,7 @@ All other configuration is done in the **Settings** page:
 - **Pricing** — Energy provider (Nordpool/Octopus), price area, VAT, markup, additional costs, optional hourly grid tariff with summer/winter profiles
 - **Battery** — Capacity, power limits, SOC range, cycle cost; on Growatt SPH via SolaX Modbus also the inverter's rated power
 - **Sensors** — All sensor entity IDs grouped by integration, with live health status per sensor
+- **System** — Demo mode, the Dashboard's force mode buttons (off by default, see "Force Mode" in the User Guide), AI analyst
 - **Health** — Full component health check with refresh and debug export
 
 ### Required Sensors

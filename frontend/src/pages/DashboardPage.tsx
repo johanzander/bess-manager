@@ -115,6 +115,7 @@ export default function DashboardPage({
   const [healthSummary, setHealthSummary] = useState<HealthSummary | null>(null);
   const [isRecheckingHealth, setIsRecheckingHealth] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
+  const [showForceMode, setShowForceMode] = useState(false);
   const [influxdbConfigPresent, setInfluxdbConfigPresent] = useState(false);
 
   // Runtime failures state
@@ -202,6 +203,7 @@ export default function DashboardPage({
       if (settingsResponse?.data) {
         const dm = settingsResponse.data.demoMode || settingsResponse.data.demo_mode || {};
         setDemoMode(dm.enabled === true);
+        setShowForceMode(settingsResponse.data.dashboard?.showForceMode === true);
         setInfluxdbConfigPresent(settingsResponse.data.influxdbConfigPresent === true);
       }
 
@@ -374,7 +376,7 @@ export default function DashboardPage({
         </div>
       </div>
 
-      <ForceModeControl />
+      {showForceMode && <ForceModeControl />}
 
       {/* Initializing state — startup or backfill + schedule running in background */}
       {isInitializing && (

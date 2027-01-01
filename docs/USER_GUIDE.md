@@ -449,7 +449,7 @@ The discharge inhibit only affects discharging — it does not change the TOU sc
 
 Sometimes you know something the optimizer doesn't: you're away tonight and want the battery sold now, or you want it kept full for a planned outage. **Force mode** holds the battery in one mode until you clear it. The optimizer keeps planning every 15 minutes in the background, so the moment you return to automatic it carries on from the battery's real state of charge.
 
-Set it from the **Force mode** card on the Dashboard, or remotely over the API. While it is active, an amber banner sits at the top of every page, and the Battery card shows the forced mode with a **Forced** badge. The schedule charts keep showing what the optimizer *would* do, so you can see what you are overriding.
+Set it from the **Force mode** card on the Dashboard, or remotely over the API. The card is hidden by default: turn on **Settings → System → Show force mode on the Dashboard** to see it. The API works either way. While it is active, an amber banner sits at the top of every page, and the Battery card shows the forced mode with a **Forced** badge. The schedule charts keep showing what the optimizer *would* do, so you can see what you are overriding.
 
 | Mode | What the battery does |
 |---|---|

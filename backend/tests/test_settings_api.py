@@ -1055,6 +1055,31 @@ class TestDemoMode:
         inv.apply_period.assert_not_called()
 
 
+class TestDashboardSection:
+    """PATCH /api/settings with the dashboard section."""
+
+    def test_show_force_mode_round_trips(self, mock_controller: MagicMock) -> None:
+        for shown in (True, False):
+            resp = _client.patch(
+                "/api/settings", json={"dashboard": {"showForceMode": shown}}
+            )
+            assert resp.status_code == 200
+            settings = _client.get("/api/settings").json()
+            assert settings["dashboard"]["showForceMode"] is shown
+
+    def test_hiding_the_controls_leaves_an_active_force_mode_running(
+        self, mock_controller: MagicMock
+    ) -> None:
+        active = {"mode": "IDLE", "activated_at": "2026-11-09T14:05:00+00:00"}
+        mock_controller.settings_store.data["force_mode"] = dict(active)
+        resp = _client.patch(
+            "/api/settings", json={"dashboard": {"showForceMode": False}}
+        )
+        assert resp.status_code == 200
+        assert mock_controller.settings_store.data["force_mode"] == active
+        mock_controller.system.set_force_mode.assert_not_called()
+
+
 class TestPatchSettingsGridTariff:
     """electricity_price.grid_tariff_* (#861) is validated before it is
     persisted, so a malformed profile never reaches the store or the

@@ -86,4 +86,11 @@ describe('ForceModeControl', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Return to automatic/ }));
     await waitFor(() => expect(clearForceMode).toHaveBeenCalled());
   });
+
+  it('marks only the forced mode as pressed', async () => {
+    vi.mocked(getForceMode).mockResolvedValue({ ...inactive, active: true, mode: 'IDLE' });
+    renderControl();
+    expect(await screen.findByRole('button', { name: 'Standby' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Storing Solar' })).toHaveAttribute('aria-pressed', 'false');
+  });
 });

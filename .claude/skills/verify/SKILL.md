@@ -41,6 +41,22 @@ Before relying on a stack, check it produced a schedule: the log must show
   (`./frontend/dist:/app/frontend:ro`). Build it first or the container
   crashes on `StaticFiles` init: `cd frontend && npm run build`.
 
+## In a Claude cloud session
+
+Use `scripts/cloud-e2e.sh` instead of compose: image builds there cannot reach
+apt or PyPI. It runs the same backend and mock-HA as plain processes from the
+live source, so there is nothing to rebuild, and it copies the fixtures, so
+`e2e/` stays clean. It has no faketime, so scenarios that need a pinned clock
+still need Docker.
+
+```bash
+scripts/cloud-e2e.sh start ci-normal-day     # BESS on :8080, mock HA on :8123
+(cd e2e && E2E_CHROMIUM_PATH=/opt/pw-browsers/chromium npx playwright test --project=chromium --trace off)
+scripts/cloud-e2e.sh stop
+```
+
+The rest of this skill applies as written, with those two ports.
+
 ## Bring the stack up
 
 Use a unique project name (`-p`) and non-default ports so it doesn't collide

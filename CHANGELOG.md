@@ -8,12 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 
-- **Force mode: override the plan until you clear it** — hold the battery in Storing Solar, Powering Home, Selling to Grid, Charging from Grid or Standby from the Dashboard or over `/api/force-mode`. The optimizer keeps planning in the background, and a banner shows while the override is active. ([#879](https://github.com/johanzander/bess-manager/pull/879)) (thanks [@pookey](https://github.com/pookey))
+- **Force mode: override the plan until you clear it** — hold the battery in Storing Solar, Powering Home, Selling to Grid, Charging from Grid or Standby from the Dashboard or over `/api/force-mode`. The optimizer keeps planning in the background, and a banner shows while the override is active. The Dashboard buttons are hidden until you turn them on in Settings → System. ([#879](https://github.com/johanzander/bess-manager/pull/879), [#1000](https://github.com/johanzander/bess-manager/issues/1000)) (thanks [@pookey](https://github.com/pookey))
 
 ### Changed
 
 - **Pull-request reviews now share one local and CI skill** — local and bot reviews use the same checklist and verdict rules. ([#986](https://github.com/johanzander/bess-manager/issues/986))
-- **BESS Manager now opens from the Home Assistant sidebar only** — port 8080 is off by default. Scripts and automations that call the API need a Home Assistant username and password; see the user guide.
+- **BESS Manager now opens from the Home Assistant sidebar only** — the port 8080 setting is gone. Automations that call the API must send a Home Assistant access token, or they stop working; see the user guide.
 - **The debug-log tool for Claude Code now connects through Home Assistant** — it uses `HA_URL` and `HA_TOKEN` from `.env` instead of port 8080.
 
 ### Fixed

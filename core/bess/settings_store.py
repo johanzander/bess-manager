@@ -32,6 +32,7 @@ OWNED_SECTIONS = (
     "ai_analyst",
     "demo_mode",
     "force_mode",
+    "dashboard",
 )
 
 # All valid inverter platform IDs.
@@ -618,6 +619,7 @@ class SettingsStore:
             },
             "demo_mode": {"enabled": False},
             "force_mode": {"mode": None, "activated_at": None},
+            "dashboard": {"show_force_mode": False},
         }
 
     def _migrate_schema(self) -> None:
@@ -901,6 +903,11 @@ class SettingsStore:
         # --- force_mode section (user override of the plan) ---
         if "force_mode" not in self.data:
             self.data["force_mode"] = {"mode": None, "activated_at": None}
+            changed = True
+
+        # --- dashboard section (what the Dashboard shows) ---
+        if "dashboard" not in self.data:
+            self.data["dashboard"] = {"show_force_mode": False}
             changed = True
 
         # --- ai_analyst: rewrite deprecated Claude 4.0 launch model IDs ---

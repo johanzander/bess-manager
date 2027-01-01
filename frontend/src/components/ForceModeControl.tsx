@@ -2,6 +2,10 @@ import { useState } from 'react';
 import { intentLabel } from '../utils/intent';
 import { useForceMode } from './ForceModeContext';
 
+const BUTTON = 'px-3 py-2 rounded-md border text-sm font-medium shadow-sm transition-colors';
+const BUTTON_NEUTRAL =
+  'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-500 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600';
+
 export default function ForceModeControl() {
   const { state, setMode, clear } = useForceMode();
   const [pendingMode, setPendingMode] = useState<string | null>(null);
@@ -34,26 +38,28 @@ export default function ForceModeControl() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap bg-gray-100 dark:bg-gray-700 rounded-lg p-1">
-            {state.supportedModes.map((mode) => (
+          {state.supportedModes.map((mode) => {
+            const forced = state.active && state.mode === mode;
+            return (
               <button
                 key={mode}
                 onClick={() => setPendingMode(mode)}
-                className={`px-3 py-2 rounded-md text-sm font-medium transition-colors ${
-                  state.active && state.mode === mode
-                    ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow-sm'
-                    : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+                aria-pressed={forced}
+                className={`${BUTTON} ${
+                  forced
+                    ? 'bg-amber-600 border-amber-600 text-white hover:bg-amber-500'
+                    : BUTTON_NEUTRAL
                 }`}
               >
                 {intentLabel(mode)}
               </button>
-            ))}
-          </div>
+            );
+          })}
           {state.active && (
             <button
               onClick={() => apply(clear, 'Failed to return to automatic')}
               disabled={sending}
-              className="disabled:opacity-50 px-3 py-2 text-sm text-gray-600 dark:text-gray-400 bg-gray-200 dark:bg-gray-700 rounded-md hover:bg-gray-300 dark:hover:bg-gray-600"
+              className={`disabled:opacity-50 ${BUTTON} ${BUTTON_NEUTRAL}`}
             >
               Return to automatic
             </button>

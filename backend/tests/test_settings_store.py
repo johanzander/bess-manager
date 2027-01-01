@@ -798,6 +798,21 @@ def test_migrate_schema_adds_force_mode_to_old_config(
     assert store.data.get("force_mode") == {"mode": None, "activated_at": None}
 
 
+def test_force_mode_controls_are_hidden_by_default() -> None:
+    defaults = SettingsStore._bootstrap_defaults()
+    assert defaults["dashboard"] == {"show_force_mode": False}
+
+
+def test_migrate_schema_hides_force_mode_controls_on_old_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_path(tmp_path, monkeypatch)
+    store = SettingsStore()
+    store.data = {"battery": {"total_capacity": 10.0}}
+    store._migrate_schema()
+    assert store.data["dashboard"] == {"show_force_mode": False}
+
+
 def test_force_mode_section_round_trips(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

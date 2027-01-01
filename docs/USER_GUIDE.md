@@ -10,7 +10,7 @@ Once installed and configured, access your BESS Manager dashboard through:
 
 - **Home Assistant**: Add-ons → BESS Manager → Open Web UI
 
-BESS Manager is opened from Home Assistant, so port 8080 is off by default. Scripts can still call the API with a Home Assistant username and password (HTTP Basic). From another computer, first turn the port on under the add-on's **Configuration → Network**.
+BESS Manager is opened from Home Assistant and has no address of its own on your network. Automations in Home Assistant can call the API with a long-lived access token; see [Force Mode](#force-mode--overriding-the-plan).
 
 ## Dashboard Overview
 
@@ -449,7 +449,7 @@ The discharge inhibit only affects discharging — it does not change the TOU sc
 
 Sometimes you know something the optimizer doesn't: you're away tonight and want the battery sold now, or you want it kept full for a planned outage. **Force mode** holds the battery in one mode until you clear it. The optimizer keeps planning every 15 minutes in the background, so the moment you return to automatic it carries on from the battery's real state of charge.
 
-Set it from the **Force mode** card on the Dashboard, or remotely over the API. While it is active, an amber banner sits at the top of every page, and the Battery card shows the forced mode with a **Forced** badge. The schedule charts keep showing what the optimizer *would* do, so you can see what you are overriding.
+Set it from the **Force mode** card on the Dashboard, or remotely over the API. The card is hidden by default: turn on **Settings → System → Show force mode on the Dashboard** to see it. The API works either way. While it is active, an amber banner sits at the top of every page, and the Battery card shows the forced mode with a **Forced** badge. The schedule charts keep showing what the optimizer *would* do, so you can see what you are overriding.
 
 | Mode | What the battery does |
 |---|---|
@@ -463,22 +463,22 @@ Each mode runs the same way your inverter runs that intent when the optimizer pl
 
 Force mode survives an add-on restart. It is cleared only when you clear it, or if you switch to an inverter platform that can't run it, in which case the dashboard says so.
 
-**Remote control (API).** `GET /api/force-mode` returns `{"active", "mode", "activatedAt", "supportedModes"}`, `PUT /api/force-mode` with `{"mode": "BATTERY_EXPORT"}` sets it, and `DELETE /api/force-mode` returns to automatic. The change reaches the inverter within seconds. Sending the mode that is already active changes nothing, and its start time is kept, so an automation can safely repeat it. Sign in with a Home Assistant username and password; a separate user for automations works well. The address is the **Hostname** shown on the add-on's page in Home Assistant. For example:
+**Remote control (API).** `GET /api/force-mode` returns `{"active", "mode", "activatedAt", "supportedModes"}`, `PUT /api/force-mode` with `{"mode": "BATTERY_EXPORT"}` sets it, and `DELETE /api/force-mode` returns to automatic. The change reaches the inverter within seconds. Sending the mode that is already active changes nothing, and its start time is kept, so an automation can safely repeat it. Use a long-lived access token of a Home Assistant administrator, which you create in your Home Assistant profile under **Security**. Store it in `secrets.yaml` with `Bearer ` in front of it: `bess_authorization: "Bearer <token>"`. The address is the **Hostname** shown on the add-on's page in Home Assistant. For example:
 
 ```yaml
 rest_command:
   bess_force_export:
     url: "http://<addon-hostname>:8080/api/force-mode"
     method: PUT
-    username: "bess_automation"
-    password: !secret bess_automation_password
+    headers:
+      authorization: !secret bess_authorization
     content_type: "application/json"
     payload: '{"mode": "BATTERY_EXPORT"}'
   bess_force_clear:
     url: "http://<addon-hostname>:8080/api/force-mode"
     method: DELETE
-    username: "bess_automation"
-    password: !secret bess_automation_password
+    headers:
+      authorization: !secret bess_authorization
 ```
 
 ### Peak Shaving (capacity tariffs)

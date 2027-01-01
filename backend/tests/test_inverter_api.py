@@ -728,7 +728,9 @@ class TestInverterStatusBatteryModeNotFabricated:
         assert body["controlModel"] == "vpp_power"
         assert "batteryMode" not in body or body["batteryMode"] is None
 
-    def test_vpp_power_status_reports_the_commanded_mode_not_the_plan(self):
+    def test_vpp_power_status_reports_the_commanded_mode_not_the_plan(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """An active discharge inhibit holds the battery in a period the plan
         releases; the status is live, so it must say what was commanded."""
         ctrl = _make_controller("solax_modbus_growatt_min")
@@ -745,7 +747,7 @@ class TestInverterStatusBatteryModeNotFabricated:
             "vpp_power_pct": 1,
             "vpp_remote_control": True,
         }
-        sys.modules["app"].bess_controller = ctrl
+        monkeypatch.setattr(sys.modules["app"], "bess_controller", ctrl)
 
         body = _client.get("/api/inverter/status").json()
 

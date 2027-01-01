@@ -2579,19 +2579,42 @@ class BatterySystemManager:
             if day >= oldest_retried:
                 continue
             try:
-                given_up = self.daily_view_store.update_day(day, _stop_retrying)
+                view = self.daily_view_store.load_day(day)
+                if view is None or not view.finalization_pending:
+                    continue
+                if not self.daily_view_store.update_day(day, _stop_retrying):
+                    continue
             except Exception as e:
                 self._report_closing_quarter_error(day, e)
                 continue
-            if not given_up:
-                continue
             error = HistoricalDataUnavailableError(
-                f"The last quarter of {day} could not be finalized within "
-                f"{self.CLOSING_QUARTER_RETRY_DAYS} days; that day's totals use "
-                "its prediction for it"
+                self._expired_closing_quarter_message(view)
             )
             logger.error("%s", error)
             self._record_closing_quarter_failure(error, day.isoformat())
+
+    def _expired_closing_quarter_message(self, view: DailyView) -> str:
+        """Say what an expired day is missing: its closing quarter, or more.
+
+        A day BESS recorded to the end lacks only its closing quarter. A longer
+        unrecorded tail means recording stopped partway through the day.
+        """
+        recorded_until = 1 + max(
+            (p.period for p in view.periods if p.data_source == "actual"), default=-1
+        )
+        if recorded_until >= len(view.periods) - 1:
+            return (
+                f"The last quarter of {view.date} could not be finalized within "
+                f"{self.CLOSING_QUARTER_RETRY_DAYS} days; that day's totals use "
+                "its prediction for it"
+            )
+        stopped_at = time_utils.period_start(view.date, recorded_until)
+        return (
+            f"BESS recorded nothing after {stopped_at:%H:%M} on {view.date}, most "
+            f"likely because it was not running; {view.predicted_count} of that "
+            f"day's {len(view.periods)} quarters are predictions, so its totals "
+            "are not reliable"
+        )
 
     def _finalize_closing_quarter(self, day: date) -> None:
         """Replace one completed day's predicted closing quarter with recorder actuals.

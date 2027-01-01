@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Changed
 
 - **Pull-request reviews now share one local and CI skill** — local and bot reviews use the same checklist and verdict rules. ([#986](https://github.com/johanzander/bess-manager/issues/986))
+- **BESS Manager now opens from the Home Assistant sidebar only** — port 8080 is off by default. Scripts and automations that call the API need a Home Assistant username and password; see the user guide.
 
 ### Fixed
 

@@ -584,6 +584,9 @@ To enable, add to `.claude/mcp.json`:
 Configure connection in `.env`:
 
 ```bash
-HA_URL=https://your-homeassistant-url
-HA_TOKEN=your-long-lived-access-token
+BESS_URL=http://your-homeassistant-host:8080
+BESS_USERNAME=your-home-assistant-username
+BESS_PASSWORD=your-home-assistant-password
 ```
+
+To fetch from the add-on, turn on port 8080 under its **Configuration → Network** first.

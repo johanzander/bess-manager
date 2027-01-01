@@ -4459,7 +4459,8 @@ class BatterySystemManager:
                 load_w,
             )
             return 0.0
-        return max(0.0, (solar_w - load_w) / 1000)
+        surplus_kw: float = (solar_w - load_w) / 1000
+        return max(0.0, surplus_kw)
 
     def _at_reserve_floor(self) -> bool:
         """Whether the battery is sitting on its reserve floor right now (#592).

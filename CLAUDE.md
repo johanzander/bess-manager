@@ -176,9 +176,10 @@ of `analyzed`.
   a draft even after Stage 4 approves it** — CI mode skips Step 11, so
   nothing there runs `gh pr ready`, and you are triggering that review by
   hand anyway. Flip it yourself when you're satisfied.
-- The bot identity is `bess-manager-claude-bot` (a custom GitHub App). The
-  official Anthropic Claude App is **suspended** to avoid collisions —
-  do not unsuspend it.
+- The bot identity in the workflows is `bess-manager-claude-bot` (a custom
+  GitHub App); every stage passes that app's token. The official Anthropic
+  Claude App is **active**, because Claude Projects threads need it to push,
+  comment and receive PR events. Don't use it in the workflows.
 - Stage 2 must invoke the `bess-analyst` sub-agent. Skipping that step is
   the failure mode the previous design suffered from.
 

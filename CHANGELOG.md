@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Changed
 
 - **Pull-request reviews now share one local and CI skill** — local and bot reviews use the same checklist and verdict rules. ([#986](https://github.com/johanzander/bess-manager/issues/986))
+- **BESS Manager now opens from the Home Assistant sidebar only** — port 8080 is off by default. Scripts and automations that call the API need a Home Assistant username and password; see the user guide.
 
 ### Fixed
 
@@ -23,6 +24,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Growatt SPH (GEN3) via SolaX Modbus: charge and discharge power now match the plan** — these inverters scale power commands by the inverter's rating, not the battery's limit. After upgrading, set the new "Inverter Rated Power" in Settings → Battery; BESS does not control the inverter until it is set. GEN4 (MIN/MOD/MID) is unaffected. ([#976](https://github.com/johanzander/bess-manager/issues/976))
 - **AI assistant button no longer goes missing after a slow first load** — if the first check fails (e.g. opening BESS in the companion app), BESS retries and the button appears. ([#979](https://github.com/johanzander/bess-manager/issues/979))
 - **Dashboard no longer gets slower the longer BESS runs** — outdated plans are cleared from memory, and dashboard widgets share one request. ([#981](https://github.com/johanzander/bess-manager/issues/981))
+- **Growatt VPP: the discharge inhibit now also works in solar-storage periods** — with an EV charging and too little sun, the battery holds instead of draining into the car. ([#868](https://github.com/johanzander/bess-manager/issues/868))
+- **Growatt VPP: solar surplus is stored while discharge is inhibited** — in solar-storage periods the battery charges with the sun the house and car do not use, updated every minute. ([#991](https://github.com/johanzander/bess-manager/issues/991))
+- **Growatt VPP and SolaX: "Current Mode" now shows what the inverter was told to do** — with the discharge inhibit active, the Inverter page still showed the planned mode. ([#868](https://github.com/johanzander/bess-manager/issues/868))
 
 ## [11.3.0] - 2026-12-14
 

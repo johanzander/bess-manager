@@ -11,7 +11,12 @@ from typing import TYPE_CHECKING, ClassVar
 
 from . import time_utils
 from .dp_schedule import DPSchedule
-from .execution_model import INTENT_TO_MODE, LOAD_SUPPORT_CEILING, command_index
+from .execution_model import (
+    INTENT_TO_MODE,
+    LATTICE_EPS,
+    LOAD_SUPPORT_CEILING,
+    command_index,
+)
 from .force_mode import FORCE_MODES
 from .period_target import PeriodTarget
 from .settings import BatterySettings
@@ -570,6 +575,20 @@ class InverterController(ABC):
             )
         return control["charge_rate"]
 
+    def stores_surplus_while_inhibited(self, intent: str) -> bool:
+        """Whether holding this intent's battery under the discharge inhibit
+        needs a charge rate to keep storing solar surplus (#991). Elsewhere
+        the inhibit leaves solar charging alone."""
+        return False
+
+    def surplus_charge_rate(self, surplus_kw: float) -> int:
+        """Charge rate percent that stores a measured solar surplus: rounded
+        down so it does not import, at least 1 (the plain hold) and at most
+        the battery's own limit."""
+        step_kw = self.charge_resolution_kw(self.max_charge_power_kw)
+        charge_kw = min(surplus_kw, self.max_charge_power_kw)
+        return max(1, int(charge_kw / step_kw + LATTICE_EPS))
+
     def _map_intent_to_rates(
         self, intent: str, battery_action_kw: float
     ) -> tuple[bool, int]:
@@ -643,6 +662,8 @@ class InverterController(ABC):
                 stop holding a battery with nothing left to hold (#592).
             discharge_authorized: the plan's IDLE-hold release with the
                 inhibit applied (#786). Forced-power platforms only.
+            inhibit_active: the live inhibit itself, for an intent whose
+                release a zero rate cannot withdraw (#868). Growatt VPP only.
             charge_rate: the plan's action-derived GRID_CHARGING rate (#754).
                 Register-based platforms realize it via the charge_rate
                 register; forced-power platforms act on it directly.
@@ -833,6 +854,7 @@ class InverterController(ABC):
         at_reserve_floor: bool = False,
         charge_rate: int = 100,
         discharge_authorized: bool = False,
+        inhibit_active: bool = False,
     ) -> dict:
         """Single source of truth for what mode-related fields a period
         gets, branching on CONTROL_MODEL. Never fabricates a label the
@@ -851,6 +873,9 @@ class InverterController(ABC):
         (get_period_settings, get_all_tou_segments' schedule-group builder)
         already compute it locally via compute_charge_rate and pass it
         through; the default only covers a caller with no plan at all.
+
+        inhibit_active is a live reading, so the plan-based callers leave it
+        False; commanded_mode_fields() passes the commanded period's value.
 
         Returns:
             {"batt_mode": str} for tou_register.
@@ -873,6 +898,7 @@ class InverterController(ABC):
                 at_reserve_floor,
                 charge_rate,
                 discharge_authorized,
+                inhibit_active,
             )
             return {
                 "vpp_power_pct": power_pct,
@@ -883,6 +909,23 @@ class InverterController(ABC):
             return {}
 
         raise ValueError(f"Unknown CONTROL_MODEL: {self.CONTROL_MODEL!r}")
+
+    def commanded_mode_fields(self, target: PeriodTarget) -> dict:
+        """Mode fields for what a period was commanded, live inputs included.
+
+        The counterpart to get_period_settings(), which describes the plan:
+        the two differ while the discharge inhibit overrides it.
+        """
+        return self._mode_display_fields(
+            target.intent,
+            target.grid_charge,
+            target.discharge_rate,
+            target.block_passive_charging,
+            target.at_reserve_floor,
+            target.charge_rate,
+            target.discharge_authorized,
+            target.inhibit_active,
+        )
 
     def get_strategic_intent_summary(self) -> dict:
         """Get a summary of strategic intents for the day (aggregated from quarterly periods)."""

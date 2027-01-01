@@ -4263,9 +4263,16 @@ class BatterySystemManager:
             )
 
         # Each live input is read exactly once per reconcile.
+        inhibit_active = self.controller.get_discharge_inhibit_active()
+        intent = forced[0] if forced else period_data.decision.strategic_intent
+        stores_surplus = (
+            inhibit_active
+            and self._inverter_controller.stores_surplus_while_inhibited(intent)
+        )
         live = LiveInputs(
-            inhibit_active=self.controller.get_discharge_inhibit_active(),
+            inhibit_active=inhibit_active,
             at_reserve_floor=self._at_reserve_floor(),
+            solar_surplus_kw=self._live_solar_surplus_kw() if stores_surplus else None,
         )
         target = derive_period_target(
             period_start,
@@ -4323,6 +4330,14 @@ class BatterySystemManager:
 
         self._on_apply_failure(target, trigger, error_msg)
         return False
+
+    def commanded_mode_fields(self) -> dict:
+        """Mode fields for the last period write that succeeded; empty before
+        the first one, when nothing is known to be in force."""
+        assert self._inverter_controller is not None
+        if self._last_applied is None:
+            return {}
+        return self._inverter_controller.commanded_mode_fields(self._last_applied)
 
     def _forced_command(self, period_data: PeriodData) -> tuple[str, float] | None:
         """The active force mode's ``(intent, battery_action_kw)`` for this
@@ -4443,6 +4458,22 @@ class BatterySystemManager:
             operation=operation,
             error=Exception(error_msg),
         )
+
+    def _live_solar_surplus_kw(self) -> float:
+        """Measured solar minus house load (#991), 0.0 when either is
+        unreadable: with no known surplus the battery is only held."""
+        solar_w = self.controller.get_pv_power()
+        load_w = self.controller.get_local_load_power()
+        if solar_w is None or load_w is None:
+            logger.warning(
+                "Solar surplus unknown (solar=%s W, load=%s W): holding the "
+                "battery without storing surplus while discharge is inhibited",
+                solar_w,
+                load_w,
+            )
+            return 0.0
+        surplus_kw: float = (solar_w - load_w) / 1000
+        return max(0.0, surplus_kw)
 
     def _at_reserve_floor(self) -> bool:
         """Whether the battery is sitting on its reserve floor right now (#592).

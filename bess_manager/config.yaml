@@ -10,7 +10,7 @@ arch:
 startup: application
 boot: auto
 ports:
-  8080/tcp: 8080
+  8080/tcp: null
 ingress: true
 ingress_port: 8080
 panel_icon: mdi:battery-charging

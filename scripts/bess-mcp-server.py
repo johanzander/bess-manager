@@ -10,10 +10,10 @@ This server exposes tools for Claude Code to analyze BESS debug logs:
 
 Configuration (reads from .env file in project root):
 - BESS_URL: Direct URL to BESS instance (e.g., http://homeassistant.local:8080)
-- HA_TOKEN: Home Assistant long-lived access token (used for authentication)
+- BESS_USERNAME / BESS_PASSWORD: Home Assistant account used to sign in
 
 The BESS add-on must expose port 8080 directly (not through HA ingress).
-Token is verified against HA API for security.
+Home Assistant verifies the username and password.
 
 Fetched logs are saved to .bess-logs/ directory (gitignored).
 
@@ -22,6 +22,7 @@ Optional environment variable overrides:
 - BESS_SKIP_SSL_VERIFY: Set to "true" to skip SSL certificate verification
 """
 
+import base64
 import json
 import os
 import re
@@ -55,29 +56,23 @@ def load_env_file() -> dict[str, str]:
     return env_vars
 
 
-def get_config() -> tuple[str, str]:
-    """Get BESS URL and token from environment or .env file.
+def get_config() -> tuple[str, str, str]:
+    """Get BESS URL and sign-in from environment or .env file.
 
     Returns:
-        Tuple of (bess_url, bess_token).
+        Tuple of (bess_url, username, password).
     """
-    # First check environment variables (allows override)
-    bess_url = os.environ.get("BESS_URL", "")
-    bess_token = os.environ.get("BESS_TOKEN", "") or os.environ.get("HA_TOKEN", "")
-
-    # Fall back to .env file
-    if not bess_url or not bess_token:
-        env_vars = load_env_file()
-        if not bess_url:
-            bess_url = env_vars.get("BESS_URL", "")
-        if not bess_token:
-            bess_token = env_vars.get("HA_TOKEN", "")
-
-    return bess_url, bess_token
+    # Environment variables override the .env file
+    config = {**load_env_file(), **os.environ}
+    return (
+        config.get("BESS_URL", ""),
+        config.get("BESS_USERNAME", ""),
+        config.get("BESS_PASSWORD", ""),
+    )
 
 
 # Load configuration
-BESS_URL, BESS_TOKEN = get_config()
+BESS_URL, BESS_USERNAME, BESS_PASSWORD = get_config()
 
 
 def get_log_dir() -> Path:
@@ -105,7 +100,6 @@ def fetch_live_debug(compact: bool = True) -> dict:
             "example": "http://homeassistant.local:8099",
         }
 
-    # Build URL - token only needed for ingress access, not direct port
     base_url = f"{BESS_URL.rstrip('/')}/api/export-debug-data"
     compact_param = "true" if compact else "false"
     url = f"{base_url}?compact={compact_param}"
@@ -116,9 +110,15 @@ def fetch_live_debug(compact: bool = True) -> dict:
             ssl_context.check_hostname = False
             ssl_context.verify_mode = ssl.CERT_NONE
 
+        credentials = base64.b64encode(
+            f"{BESS_USERNAME}:{BESS_PASSWORD}".encode()
+        ).decode()
         request = urllib.request.Request(
             url,
-            headers={"Accept": "text/markdown, text/plain, */*"},
+            headers={
+                "Accept": "text/markdown, text/plain, */*",
+                "Authorization": f"Basic {credentials}",
+            },
         )
 
         with urllib.request.urlopen(
@@ -164,7 +164,7 @@ def fetch_live_debug(compact: bool = True) -> dict:
         return {
             "error": f"Connection failed: {e.reason}",
             "url": base_url,
-            "hint": "Check that BESS is running, BESS_URL is correct, and BESS_TOKEN is set for production access",
+            "hint": "Check that BESS is running, BESS_URL is correct, and BESS_USERNAME and BESS_PASSWORD are a Home Assistant account",
         }
     except Exception as e:
         return {

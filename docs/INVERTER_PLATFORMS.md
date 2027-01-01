@@ -320,7 +320,12 @@ semantics" below):
   remote control **enabled** (`battery_first` hold, released at the reserve
   floor like `IDLE` — issue [#881](https://github.com/johanzander/bess-manager/issues/881))
 - `SOLAR_STORAGE` (rate=0, `block_passive_charging=False`) → remote
-  control disabled (`load_first`/self-use — battery may absorb solar surplus)
+  control disabled (`load_first`/self-use — battery may absorb solar surplus).
+  With the discharge inhibit active → `vpp_power` at the measured solar surplus,
+  at least `+1%`, remote control **enabled** (`battery_first` hold, released at
+  the reserve floor like `IDLE` — issues
+  [#868](https://github.com/johanzander/bess-manager/issues/868),
+  [#991](https://github.com/johanzander/bess-manager/issues/991))
 - `IDLE` (rate=0) → `vpp_power=+1%`, remote control **enabled**
   (`battery_first` hold — see "IDLE semantics" below)
 - `SOLAR_EXPORT` (rate=0, `block_passive_charging=True`) → `vpp_power=0`,
@@ -366,6 +371,23 @@ EV included, and drained the battery to its floor (issue
 [#881](https://github.com/johanzander/bess-manager/issues/881)). A zero-rate
 `LOAD_SUPPORT` period now holds with `IDLE`'s `battery_first` command instead
 — the same "no discharge" a zero `load_first` ceiling means on TOU.
+
+`SOLAR_STORAGE` had the same gap (issue
+[#868](https://github.com/johanzander/bess-manager/issues/868)): released, it
+covers any deficit when solar falls below load, and its rate is 0 with or
+without the inhibit, so the inhibit is passed to the mapping as its own input.
+It holds the same way while the inhibit is active, but a `+1%` hold exports
+nearly all solar surplus (reported on a MOD in
+[#989](https://github.com/johanzander/bess-manager/pull/989)). So every minute
+the charge power is set to solar minus house load, rounded down, never below
+`+1%` or above the battery's limit (issue
+[#991](https://github.com/johanzander/bess-manager/issues/991)). If either
+reading is missing it stays at `+1%`. If solar drops or load rises, the battery
+can charge partly from the grid until the next minute. **Not yet
+real-hardware-validated**: how closely the inverter follows these partial rates.
+`SOLAR_EXPORT` and an inhibited `BATTERY_EXPORT` still map to `grid_first`,
+which serves house load from the battery (#118), so the inhibit does not cover
+them yet.
 
 **SOLAR_EXPORT semantics (fixed — issue [#355](https://github.com/johanzander/bess-manager/issues/355)):**
 The Growatt VPP protocol

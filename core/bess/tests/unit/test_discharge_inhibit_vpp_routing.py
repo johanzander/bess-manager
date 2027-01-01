@@ -164,3 +164,60 @@ class TestInhibitHoldsLoadSupport:
         bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
         power = _battery_power_under_last_command(bsm, controller)
         assert power is not None and power < -1.0
+
+
+class TestInhibitHoldsSolarStorage:
+    """#868: a SOLAR_STORAGE period releases remote control so the battery can
+    absorb solar surplus, but the released inverter also covers any deficit.
+    When solar comes in below load -- an EV charging on a cloudy day -- the
+    battery drained into the car with the inhibit on, because SOLAR_STORAGE's
+    discharge rate is already 0 and the inhibit had nothing left to zero.
+
+    The inhibit is a live input the DP never sees, so there is no planned cost
+    to compare against (no R == P form); the battery's power under the
+    firmware model is the outcome.
+    """
+
+    def test_solar_storage_serves_a_deficit_without_inhibit(self) -> None:
+        bsm, controller = _make_vpp_bsm(inhibit_active=False)
+        store_plan_period(bsm, PERIOD, "SOLAR_STORAGE", 0.0)
+        bsm._apply_period_schedule(PERIOD)
+
+        power = _battery_power_under_last_command(bsm, controller)
+        assert power is not None and power < -1.0
+
+    def test_inhibit_keeps_the_battery_out_of_the_load(self) -> None:
+        bsm, controller = _make_vpp_bsm(inhibit_active=True)
+        store_plan_period(bsm, PERIOD, "SOLAR_STORAGE", 0.0)
+        bsm._apply_period_schedule(PERIOD)
+
+        assert not _discharging(_battery_power_under_last_command(bsm, controller))
+
+    def test_inhibit_toggling_mid_period_holds_then_restores(self) -> None:
+        bsm, controller = _make_vpp_bsm(inhibit_active=False)
+        store_plan_period(bsm, PERIOD, "SOLAR_STORAGE", 0.0)
+        bsm._apply_period_schedule(PERIOD)
+
+        controller.inhibit_active = True
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+        assert not _discharging(_battery_power_under_last_command(bsm, controller))
+
+        controller.inhibit_active = False
+        bsm.reconcile_current_period(ApplyTrigger.MINUTE_TICK)
+        power = _battery_power_under_last_command(bsm, controller)
+        assert power is not None and power < -1.0
+
+    def test_inhibit_releases_at_the_reserve_floor(self) -> None:
+        """At the floor there is nothing left to hold, and holding would keep
+        the BMS awake (#592) -- the same exception IDLE and LOAD_SUPPORT have.
+
+        Asserted on the command: at the floor neither a hold nor a release
+        moves energy in the model, so only the command tells them apart.
+        """
+        bsm, controller = _make_vpp_bsm(inhibit_active=True)
+        controller.settings["battery_soc"] = bsm.battery_settings.min_soc
+        store_plan_period(bsm, PERIOD, "SOLAR_STORAGE", 0.0)
+        bsm._apply_period_schedule(PERIOD)
+
+        vpp_call = controller.calls["growatt_vpp_periods"][-1]
+        assert vpp_call["remote_control_enabled"] is False

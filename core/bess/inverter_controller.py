@@ -643,6 +643,8 @@ class InverterController(ABC):
                 stop holding a battery with nothing left to hold (#592).
             discharge_authorized: the plan's IDLE-hold release with the
                 inhibit applied (#786). Forced-power platforms only.
+            inhibit_active: the live inhibit itself, for an intent whose
+                release a zero rate cannot withdraw (#868). Growatt VPP only.
             charge_rate: the plan's action-derived GRID_CHARGING rate (#754).
                 Register-based platforms realize it via the charge_rate
                 register; forced-power platforms act on it directly.

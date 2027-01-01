@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "bess": {
-      "command": "python3",
+      "command": ".venv/bin/python",
       "args": ["scripts/bess-mcp-server.py"]
     }
   }

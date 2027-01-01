@@ -9,11 +9,10 @@ This server exposes tools for Claude Code to analyze BESS debug logs:
 - search_log: Search for patterns in a log file
 
 Configuration (reads from .env file in project root):
-- BESS_URL: Direct URL to BESS instance (e.g., http://homeassistant.local:8080)
-- BESS_USERNAME / BESS_PASSWORD: Home Assistant account used to sign in
+- HA_URL: Home Assistant URL (e.g., http://homeassistant.local:8123)
+- HA_TOKEN: Long-lived access token of a Home Assistant administrator
 
-The BESS add-on must expose port 8080 directly (not through HA ingress).
-Home Assistant verifies the username and password.
+BESS is reached through Home Assistant, the same way as from the sidebar.
 
 Fetched logs are saved to .bess-logs/ directory (gitignored).
 
@@ -22,7 +21,6 @@ Optional environment variable overrides:
 - BESS_SKIP_SSL_VERIFY: Set to "true" to skip SSL certificate verification
 """
 
-import base64
 import json
 import os
 import re
@@ -32,6 +30,8 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+
+import websocket
 
 # Configuration
 PROJECT_ROOT = Path(__file__).parent.parent
@@ -56,23 +56,19 @@ def load_env_file() -> dict[str, str]:
     return env_vars
 
 
-def get_config() -> tuple[str, str, str]:
-    """Get BESS URL and sign-in from environment or .env file.
+def get_config() -> tuple[str, str]:
+    """Get Home Assistant URL and access token from environment or .env file.
 
     Returns:
-        Tuple of (bess_url, username, password).
+        Tuple of (ha_url, ha_token).
     """
     # Environment variables override the .env file
     config = {**load_env_file(), **os.environ}
-    return (
-        config.get("BESS_URL", ""),
-        config.get("BESS_USERNAME", ""),
-        config.get("BESS_PASSWORD", ""),
-    )
+    return config.get("HA_URL", "").rstrip("/"), config.get("HA_TOKEN", "")
 
 
 # Load configuration
-BESS_URL, BESS_USERNAME, BESS_PASSWORD = get_config()
+HA_URL, HA_TOKEN = get_config()
 
 
 def get_log_dir() -> Path:
@@ -81,6 +77,57 @@ def get_log_dir() -> Path:
     if log_dir:
         return Path(log_dir)
     return DEFAULT_LOG_DIR
+
+
+def open_ingress_session(ssl_context: ssl.SSLContext) -> tuple[str, str]:
+    """Open BESS the way the Home Assistant sidebar does.
+
+    Returns:
+        Tuple of (base URL of the running BESS add-on, session cookie).
+    """
+    ws = websocket.create_connection(
+        HA_URL.replace("http", "ws", 1) + "/api/websocket",
+        sslopt={"context": ssl_context},
+        timeout=20,
+    )
+    try:
+        ws.recv()  # auth_required
+        ws.send(json.dumps({"type": "auth", "access_token": HA_TOKEN}))
+        if json.loads(ws.recv())["type"] != "auth_ok":
+            raise ConnectionError("Home Assistant did not accept HA_TOKEN")
+
+        def supervisor(request_id: int, endpoint: str, method: str) -> dict:
+            ws.send(
+                json.dumps(
+                    {
+                        "id": request_id,
+                        "type": "supervisor/api",
+                        "endpoint": endpoint,
+                        "method": method,
+                    }
+                )
+            )
+            reply = json.loads(ws.recv())
+            if not reply["success"]:
+                raise ConnectionError(
+                    f"Home Assistant refused {endpoint}: {reply['error']['message']}"
+                )
+            result: dict = reply["result"]
+            return result
+
+        running = [
+            addon["slug"]
+            for addon in supervisor(1, "/addons", "get")["addons"]
+            if addon["state"] == "started"
+            and addon["slug"].endswith(("_bess_manager", "_bess_manager_beta"))
+        ]
+        if not running:
+            raise ConnectionError("No running BESS Manager add-on found")
+        info = supervisor(2, f"/addons/{running[0]}/info", "get")
+        session = supervisor(3, "/ingress/session", "post")["session"]
+    finally:
+        ws.close()
+    return HA_URL + info["ingress_url"].rstrip("/"), f"ingress_session={session}"
 
 
 def fetch_live_debug(compact: bool = True) -> dict:
@@ -94,15 +141,14 @@ def fetch_live_debug(compact: bool = True) -> dict:
     Returns:
         Dict with file path and metadata (no inline content).
     """
-    if not BESS_URL:
+    if not HA_URL or not HA_TOKEN:
         return {
-            "error": "BESS_URL not configured. Set BESS_URL in the project .env file.",
-            "example": "http://homeassistant.local:8099",
+            "error": "Set HA_URL and HA_TOKEN in the project .env file.",
+            "example": "http://homeassistant.local:8123",
         }
 
-    base_url = f"{BESS_URL.rstrip('/')}/api/export-debug-data"
     compact_param = "true" if compact else "false"
-    url = f"{base_url}?compact={compact_param}"
+    url = HA_URL
 
     try:
         ssl_context = ssl.create_default_context()
@@ -110,14 +156,15 @@ def fetch_live_debug(compact: bool = True) -> dict:
             ssl_context.check_hostname = False
             ssl_context.verify_mode = ssl.CERT_NONE
 
-        credentials = base64.b64encode(
-            f"{BESS_USERNAME}:{BESS_PASSWORD}".encode()
-        ).decode()
+        base_url, cookie = open_ingress_session(ssl_context)
+        url = f"{base_url}/api/export-debug-data?compact={compact_param}"
         request = urllib.request.Request(
             url,
             headers={
                 "Accept": "text/markdown, text/plain, */*",
-                "Authorization": f"Basic {credentials}",
+                "Cookie": cookie,
+                # Cloudflare refuses urllib's default client name
+                "User-Agent": "bess-mcp-server",
             },
         )
 
@@ -163,8 +210,8 @@ def fetch_live_debug(compact: bool = True) -> dict:
     except urllib.error.URLError as e:
         return {
             "error": f"Connection failed: {e.reason}",
-            "url": base_url,
-            "hint": "Check that BESS is running, BESS_URL is correct, and BESS_USERNAME and BESS_PASSWORD are a Home Assistant account",
+            "url": url,
+            "hint": "Check that Home Assistant is running and HA_URL is correct",
         }
     except Exception as e:
         return {

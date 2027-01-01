@@ -574,7 +574,7 @@ To enable, add to `.claude/mcp.json`:
 {
   "mcpServers": {
     "bess": {
-      "command": "python3",
+      "command": ".venv/bin/python",
       "args": ["scripts/bess-mcp-server.py"]
     }
   }
@@ -584,9 +584,9 @@ To enable, add to `.claude/mcp.json`:
 Configure connection in `.env`:
 
 ```bash
-BESS_URL=http://your-homeassistant-host:8080
-BESS_USERNAME=your-home-assistant-username
-BESS_PASSWORD=your-home-assistant-password
+HA_URL=http://homeassistant.local:8123
+HA_TOKEN=your-long-lived-access-token
 ```
 
-To fetch from the add-on, turn on port 8080 under its **Configuration → Network** first.
+The token must belong to a Home Assistant administrator. `fetch_live_debug` reaches BESS through
+Home Assistant, the same way as the sidebar.

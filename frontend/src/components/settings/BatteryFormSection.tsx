@@ -8,6 +8,7 @@ export interface BatteryForm {
   maxSoc: number;
   maxChargeDischargePowerKw: number;
   cycleCostPerKwh: number;
+  /** Fraction 0-1, as the API stores it. Only the input fields use percent. */
   efficiencyCharge: number;
   efficiencyDischarge: number;
   temperatureDeratingEnabled: boolean;
@@ -25,6 +26,10 @@ export interface BatteryForm {
 export function needsInverterRating(platform: string | undefined): boolean {
   return platform === 'solax_modbus_growatt_sph';
 }
+
+// Rounded: 0.57 * 100 is 56.99999999999999 in floating point.
+const fractionToPercent = (fraction: number) => Number((fraction * 100).toFixed(4));
+const percentToFraction = (percent: number) => Number((percent / 100).toFixed(6));
 
 interface Props {
   form: BatteryForm;
@@ -107,10 +112,10 @@ export function BatteryFormSection({
               value makes cycles less attractive and reduces unnecessary wear.
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {numField('Charge Efficiency', form.efficiencyCharge,
-                v => onChange({ ...form, efficiencyCharge: v }), { unit: '%', min: 0, max: 100, step: 0.1 })}
-              {numField('Discharge Efficiency', form.efficiencyDischarge,
-                v => onChange({ ...form, efficiencyDischarge: v }), { unit: '%', min: 0, max: 100, step: 0.1 })}
+              {numField('Charge Efficiency', fractionToPercent(form.efficiencyCharge),
+                v => onChange({ ...form, efficiencyCharge: percentToFraction(v) }), { unit: '%', min: 50, max: 100, step: 0.1 })}
+              {numField('Discharge Efficiency', fractionToPercent(form.efficiencyDischarge),
+                v => onChange({ ...form, efficiencyDischarge: percentToFraction(v) }), { unit: '%', min: 50, max: 100, step: 0.1 })}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {numField('Inverter Max AC Power', form.inverterMaxAcPowerKw,

@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Growatt VPP: solar surplus is stored while discharge is inhibited** — in solar-storage periods the battery charges with the sun the house and car do not use, updated every minute. ([#991](https://github.com/johanzander/bess-manager/issues/991))
 - **Growatt VPP and SolaX: "Current Mode" now shows what the inverter was told to do** — with the discharge inhibit active, the Inverter page still showed the planned mode. ([#868](https://github.com/johanzander/bess-manager/issues/868))
 - **Fuse protection can be turned on without a charging power rate entity where BESS does not use it** — this blocked clean Growatt VPP installs, and Growatt SPH, SolaX and Solis. Protection there is planning-only. ([#1011](https://github.com/johanzander/bess-manager/issues/1011)) (thanks [@ehrw](https://github.com/ehrw))
+- **Battery efficiency is now entered as a percentage** — the fields said "%" but expected 0.97, so typing 97 broke the plan. Wrong values already saved are corrected at startup. ([#1010](https://github.com/johanzander/bess-manager/issues/1010)) (thanks [@ehrw](https://github.com/ehrw))
 - **The error about an unfinished past day now says what is missing** — when BESS stopped partway through a day, it shows the time and how many quarters are predictions. ([#1002](https://github.com/johanzander/bess-manager/issues/1002))
 
 ## [11.3.0] - 2026-12-14

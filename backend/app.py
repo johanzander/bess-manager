@@ -216,7 +216,18 @@ class BESSController:
             self._apply_settings(merged)
             self._restore_force_mode()
 
+        self._report_replaced_settings()
+
         logger.info("BESS Controller initialized with early settings loading")
+
+    def _report_replaced_settings(self) -> None:
+        """Show on the dashboard which stored settings were unusable and replaced."""
+        for message in self.settings_store.replaced_values:
+            self.ha_controller.failure_tracker.record_failure(
+                category="settings",
+                operation="Load saved settings",
+                error=ValueError(message),
+            )
 
     def _restore_force_mode(self) -> None:
         """Re-apply the persisted force-mode override before the first optimization run."""

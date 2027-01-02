@@ -292,6 +292,16 @@ For European users on a day-ahead dynamic tariff that follows the ENTSO-e Transp
 - **Sensor**: The entity ID of the ENTSO-e average-price sensor. Auto-detected by Auto-Configure, or enter it manually.
 - **Prices & VAT**: ENTSO-e prices are wholesale spot prices in EUR/kWh and VAT-**exclusive** by default, so BESS applies the markup/VAT/fees below — just like Nord Pool. ⚠️ If you configured a custom VAT *modifyer* inside the ENTSO-e integration, its prices already include VAT; in that case set the BESS VAT Multiplier to 1.0 to avoid double-counting.
 
+#### Price Forecast (optional)
+
+Day-ahead prices for tomorrow are published around 13:00. Until then BESS can only plan to midnight. With a price forecast sensor it plans through tomorrow all day, and today's figures change less when the real prices arrive.
+
+- **Supported sensors**: [spotforecast.eu](https://github.com/jan-mucha/ha-spotforecast) and [EpexPredictor](https://github.com/b3nn0/EpexPredictor). The setup wizard and Auto-Configure find them. You can also enter any sensor that lists prices like the Nord Pool HACS sensor does (`raw_today` and `raw_tomorrow`).
+- **Price area**: The sensor must be for your price area. Its currency, VAT and fees don't matter, because BESS works those out by comparing the sensor with today's published prices.
+- **Real prices always win**: The forecast is only used for tomorrow, and only until the real prices arrive. The dashboard says when tomorrow is based on forecast prices.
+- **If something is wrong**: When the sensor doesn't match today's prices, for example because it is set to another price area, BESS ignores it and shows a warning under System Health.
+- **Turn it off**: Clear the field in Settings → Electricity Pricing. Not available for Octopus Energy.
+
 #### Price Calculation
 
 Once BESS has the raw spot price from your provider, it applies your configured fees and taxes to compute the actual buy and sell prices used for optimization:

@@ -113,6 +113,8 @@ export interface DashboardHourlyData {
   // Control data
   batteryAction: number | null;
   strategicIntent?: string;
+  /** Prices come from the forecast sensor; the market has not published them yet. */
+  isForecastPrice?: boolean;
 }
 
 export interface DashboardSummary {

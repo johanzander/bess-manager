@@ -21,6 +21,7 @@ const noInverterDetected: DiscoveryResult = {
   octopusFound: false,
   entsoeFound: false,
   entsoeEntity: null,
+  priceForecastEntity: null,
   sensors: {},
   missingSensors: [],
   detectedPhaseCount: null,

@@ -104,6 +104,9 @@ test.describe('Setup Wizard', () => {
     // Verify the correct provider is auto-selected
     const providerLabel = PROVIDER_LABEL[expected.autoSelectedProvider];
     await expect(radioByLabel(page, providerLabel)).toBeChecked();
+    if (expected.autoSelectedProvider !== 'octopus') {
+      await expect(fieldByLabel(page, /Price forecast sensor/)).toHaveValue(expected.priceForecastEntity ?? '');
+    }
   });
 
   test('auto-detects correct inverter type', async ({ page }) => {
@@ -163,21 +166,21 @@ test.describe('Setup Wizard', () => {
       await expect(fieldByLabel(page, 'Export tomorrow')).toBeVisible();
       // Nordpool fields should NOT be visible
       await expect(fieldByLabel(page, 'Config Entry ID')).not.toBeVisible();
-      await expect(fieldByLabel(page, 'Sensor')).not.toBeVisible();
+      await expect(fieldByLabel(page, /^Sensor/)).not.toBeVisible();
     } else if (expected.autoSelectedProvider === 'nordpool_hacs') {
       // HACS Nordpool shows Sensor field, not Config Entry ID
-      await expect(fieldByLabel(page, 'Sensor')).toBeVisible();
+      await expect(fieldByLabel(page, /^Sensor/)).toBeVisible();
       await expect(fieldByLabel(page, 'Config Entry ID')).not.toBeVisible();
       await expect(fieldByLabel(page, 'Import today')).not.toBeVisible();
     } else if (expected.autoSelectedProvider === 'entsoe') {
       // ENTSO-e shows a single Sensor field, not Config Entry ID or Octopus fields
-      await expect(fieldByLabel(page, 'Sensor')).toBeVisible();
+      await expect(fieldByLabel(page, /^Sensor/)).toBeVisible();
       await expect(fieldByLabel(page, 'Config Entry ID')).not.toBeVisible();
       await expect(fieldByLabel(page, 'Import today')).not.toBeVisible();
     } else {
       // Official Nordpool shows Config Entry ID
       await expect(fieldByLabel(page, 'Config Entry ID')).toBeVisible();
-      await expect(fieldByLabel(page, 'Sensor')).not.toBeVisible();
+      await expect(fieldByLabel(page, /^Sensor/)).not.toBeVisible();
       await expect(fieldByLabel(page, 'Import today')).not.toBeVisible();
     }
   });

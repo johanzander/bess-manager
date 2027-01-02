@@ -286,6 +286,16 @@
   },
   "entity_registry": [
     {
+      "entity_id": "sensor.spotforecast_se3_current_price",
+      "platform": "spotforecast",
+      "unique_id": "SE3_current_price"
+    },
+    {
+      "entity_id": "sensor.spotforecast_se4_current_price",
+      "platform": "spotforecast",
+      "unique_id": "SE4_current_price"
+    },
+    {
       "entity_id": "sensor.nordpool_kwh_se4_sek_3_10_025",
       "platform": "nordpool",
       "config_entry_id": "mock_nordpool_config_entry",

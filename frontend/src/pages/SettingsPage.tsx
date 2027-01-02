@@ -67,6 +67,7 @@ const EMPTY_PRICING: PricingForm = {
   octopusPowerDownExportMinutes: 15,
   octopusPowerDownEventsEntity: '',
   entsoeEntity: '',
+  priceForecastEntity: '',
   area: '', markupRate: 0, vatMultiplier: 1.25, additionalCosts: 0,
   taxReduction: 0, spotMultiplier: 1.0, exportSpotMultiplier: 1.0,
   gridTariffHourly: [], gridTariffSummerHourly: [],
@@ -254,6 +255,7 @@ const SettingsPage: React.FC = () => {
         octopusPowerDownExportMinutes: octopus.powerDownExportMinutes ?? 15,
         octopusPowerDownEventsEntity: octopus.powerDownEventsEntity ?? '',
         entsoeEntity: entsoe.entity ?? '',
+        priceForecastEntity: prov_s.priceForecast?.entity ?? '',
         area: elec_s.area ?? '',
         markupRate: elec_s.markupRate ?? 0,
         vatMultiplier: elec_s.vatMultiplier ?? 1.25,
@@ -399,6 +401,9 @@ const SettingsPage: React.FC = () => {
         if (d.octopusEntities?.powerDownEvents && !f.octopusPowerDownEventsEntity) {
           next.octopusPowerDownEventsEntity = d.octopusEntities.powerDownEvents; changed = true;
         }
+        if (d.priceForecastEntity && !f.priceForecastEntity) {
+          next.priceForecastEntity = d.priceForecastEntity; changed = true;
+        }
         return changed ? next : f;
       });
       setPowerDownCalendarDisabledBy(d.octopusEntities?.powerDownCalendarDisabledBy);
@@ -524,6 +529,7 @@ const SettingsPage: React.FC = () => {
             powerDownEventsEntity: pricingForm.octopusPowerDownEventsEntity,
           },
           entsoe: { entity: pricingForm.entsoeEntity },
+          priceForecast: { entity: pricingForm.priceForecastEntity },
         },
         home: { currency: pricingForm.currency },
       });
@@ -628,6 +634,7 @@ const SettingsPage: React.FC = () => {
             powerDownEventsEntity: pricingForm.octopusPowerDownEventsEntity,
           },
           entsoe: { entity: pricingForm.entsoeEntity },
+          priceForecast: { entity: pricingForm.priceForecastEntity },
         },
         ...inverterPatchPayload(),
       });

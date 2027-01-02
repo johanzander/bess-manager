@@ -608,6 +608,25 @@ class TestSetupComplete:
         ep = call_args["energy_provider"]
         assert ep["provider"] == "nordpool_official"
 
+    @pytest.mark.parametrize(
+        ("sent", "stored"),
+        [
+            ({"priceForecastEntity": "sensor.new"}, "sensor.new"),
+            ({"priceForecastEntity": ""}, ""),
+            ({}, "sensor.before"),
+        ],
+    )
+    def test_price_forecast_sensor_is_set_cleared_or_left_alone(
+        self, complete_controller: MagicMock, sent: dict, stored: str
+    ) -> None:
+        complete_controller.settings_store.data["energy_provider"]["price_forecast"] = {
+            "entity": "sensor.before"
+        }
+        resp = _client.post("/api/setup/complete", json=_full_wizard_payload(**sent))
+        assert resp.status_code == 200
+        saved = complete_controller.settings_store.save_all.call_args[0][0]
+        assert saved["energy_provider"]["price_forecast"] == {"entity": stored}
+
     def test_octopus_entities_persisted_when_provider_is_octopus(
         self, complete_controller
     ):
@@ -1494,6 +1513,13 @@ class TestDiscoverPricingDefaults:
         }
         base.update(overrides)
         return base
+
+    def test_found_price_forecast_sensor_reaches_the_wizard(self) -> None:
+        ctrl = _make_discover_controller(deepcopy(_PRE_EXISTING_STORE))
+        resp = self._run_discover(
+            ctrl, self._integrations(price_forecast_entity="sensor.price_se4")
+        )
+        assert resp.json()["priceForecastEntity"] == "sensor.price_se4"
 
     def test_entsoe_only_suggests_spot_multiplier_defaults(self):
         store = deepcopy(_PRE_EXISTING_STORE)

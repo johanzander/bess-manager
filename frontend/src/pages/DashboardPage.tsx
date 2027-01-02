@@ -414,6 +414,11 @@ export default function DashboardPage({
             <div>
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white mb-4">System Overview</h2>
               <SystemStatusCard date={dateParam} systemMode={demoMode ? 'demo' : undefined} />
+              {dashboardData.tomorrowData?.[0]?.isForecastPrice && (
+                <p className="mt-3 text-sm text-gray-600 dark:text-gray-400">
+                  Tomorrow&apos;s prices aren&apos;t published yet, so everything shown for tomorrow is based on forecast prices.
+                </p>
+              )}
             </div>
           </div>
 

@@ -599,6 +599,7 @@ class SettingsStore:
                     "power_down_events_entity": "",
                 },
                 "entsoe": {"entity": ""},
+                "price_forecast": {"entity": ""},
             },
             "growatt": {"device_id": ""},
             "inverter": {
@@ -774,6 +775,13 @@ class SettingsStore:
                 if ep.get("provider") == "nordpool":
                     ep["provider"] = "nordpool_hacs"
                 self.data["energy_provider"] = ep
+                changed = True
+
+            # Added with the price forecast (#927); BatterySystemManager reads it
+            # strictly. An empty entity means no forecast.
+            if "price_forecast" not in ep:
+                ep["price_forecast"] = {"entity": ""}
+                logger.info("Schema migration: added energy_provider.price_forecast")
                 changed = True
 
             # Added with the Octoplus free-import overlay; BatterySystemManager

@@ -75,6 +75,7 @@ The built-in AI Analyst explains every decision in plain language: *"why did the
 | **Peak shaving** | Cap grid import during a configured time window, independent of price — for capacity/demand tariffs |
 | **EV aware** | Automatically pauses battery discharge when your EV is charging |
 | **Planned loads** | Declare upcoming EV charging or other known consumption changes so forecasts — and the dashboard — account for them |
+| **Price forecast** | Plans for tomorrow before its prices are published, with a spotforecast.eu or EpexPredictor sensor |
 | **Re-optimization** | Continuously updates as prices, solar, and consumption data change |
 | **AI Analyst** | Chat with your battery system — ask questions, get explanations |
 

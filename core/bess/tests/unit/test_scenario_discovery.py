@@ -103,6 +103,7 @@ _INTEGRATION_KEYS = (
     "octopus_found",
     "entsoe_found",
     "entsoe_entity",
+    "price_forecast_entity",
     "detected_inverter_platforms",
     "currency",
     "vat_multiplier",

@@ -90,6 +90,7 @@ export interface DiscoveryResult {
   };
   entsoeFound: boolean;
   entsoeEntity: string | null;
+  priceForecastEntity: string | null;
   sensors: Record<string, string>;
   platformSensors?: Record<string, Record<string, string>>;
   missingSensors: string[];

@@ -37,6 +37,7 @@ const baseHour = {
 }
 
 let mockHour: Record<string, unknown> = baseHour
+let mockTomorrow: Record<string, unknown>[] | null = null
 
 vi.mock('../../hooks/useDashboardData', () => ({
   useDashboardData: () => ({
@@ -44,7 +45,7 @@ vi.mock('../../hooks/useDashboardData', () => ({
       currentPeriod: 86,
       hourlyData: [mockHour],
       summary: {},
-      tomorrowData: null,
+      tomorrowData: mockTomorrow,
     },
     loading: false,
     error: null,
@@ -95,5 +96,19 @@ describe('BatteryActionsTable cost breakdown columns', () => {
     expect(screen.getByText('Wear')).toBeInTheDocument()
     expect(screen.getAllByText('0.14').length).toBeGreaterThan(0)
     expect(screen.getAllByText('0.02').length).toBeGreaterThan(0)
+  })
+})
+
+describe('BatteryActionsTable forecast prices', () => {
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])('labels tomorrow when its prices are a forecast: %s', (isForecastPrice, labels) => {
+    mockHour = baseHour
+    mockTomorrow = [{ ...baseHour, period: 0, isForecastPrice }]
+    render(<BatteryActionsTable resolution="quarter-hourly" />)
+
+    expect(screen.getByText(/Tomorrow's Projected Savings/)).toBeInTheDocument()
+    expect(screen.queryAllByText(/forecast prices/)).toHaveLength(labels)
   })
 })

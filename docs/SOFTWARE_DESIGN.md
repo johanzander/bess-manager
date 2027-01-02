@@ -207,6 +207,7 @@ These resolve to platform-specific entities via the sensor config (e.g. `grid_ch
 - Calculate retail buy/sell prices with markup, VAT, additional costs
 - Support multiple price areas (Nordpool SE1-SE4, Octopus Agile UK)
 - Provide price forecasts for optimization
+- Stand in for tomorrow's prices with a forecast sensor until they are published (#927, `price_forecast.py`). Each refresh fits a straight line between the sensor and today's published spot price, which recovers the spot price whatever currency, VAT or surcharge the sensor uses, and rejects a sensor for another price area. The forecast has its own cache slot, so it never becomes today's price at midnight.
 
 **Price Calculation**:
 

@@ -126,6 +126,7 @@ const SetupWizardPage: React.FC = () => {
     octopusPowerDownExportMinutes: 15,
     octopusPowerDownEventsEntity: '',
     entsoeEntity: '',
+    priceForecastEntity: '',
     markupRate: 0.08,
     vatMultiplier: 1.25,
     additionalCosts: 0.77,
@@ -194,6 +195,8 @@ const SetupWizardPage: React.FC = () => {
         ...(d.octopusEntities?.powerDownEvents && !f.octopusPowerDownEventsEntity
           ? { octopusPowerDownEventsEntity: d.octopusEntities.powerDownEvents } : {}),
         ...(d.entsoeEntity ? { entsoeEntity: d.entsoeEntity } : {}),
+        ...(d.priceForecastEntity && !f.priceForecastEntity
+          ? { priceForecastEntity: d.priceForecastEntity } : {}),
       }));
       if (d.currency && CYCLE_COST_BY_CURRENCY[d.currency] !== undefined) {
         const cycleCost = CYCLE_COST_BY_CURRENCY[d.currency];
@@ -370,6 +373,8 @@ const SetupWizardPage: React.FC = () => {
         octopusPowerDownEventsEntity: ep.octopus?.powerDownEventsEntity ?? f.octopusPowerDownEventsEntity,
         // Restore ENTSO-e entity
         entsoeEntity:          ep.entsoe?.entity                 ?? f.entsoeEntity,
+        // `||`: an empty saved value must not wipe the sensor the scan just found
+        priceForecastEntity:   ep.priceForecast?.entity          || f.priceForecastEntity,
       }));
       const invNew = s.inverter ?? {};
       if (invNew.platform) {
@@ -460,6 +465,8 @@ const SetupWizardPage: React.FC = () => {
         octopusPowerUpCalendarEntity: pricingForm.octopusPowerUpCalendarEntity || undefined,
         // ENTSO-e entity
         entsoeEntity: pricingForm.entsoeEntity || undefined,
+        // Sent even when empty: that is how the user turns the forecast off
+        priceForecastEntity: pricingForm.priceForecastEntity,
         // Inverter
         inverterPlatform: inverterForm.inverterPlatform,
         inverterControlMode: inverterForm.controlMode ?? 'tou',

@@ -23,6 +23,7 @@ const noInverterDetected: DiscoveryResult = {
   entsoeEntity: null,
   sensors: {},
   missingSensors: [],
+  realtimeFuseGuardModes: {},
   detectedPhaseCount: null,
   currency: null,
   vatMultiplier: null,

@@ -87,9 +87,6 @@ Tests are split by `pytest.mark.slow`. The slow marker is applied to all
 optimizer/DP tests and all integration tests (auto-marked via
 `core/bess/tests/integration/conftest.py`).
 
-The `run_tests` tool in `issue_fixer.py` calls `pytest --tb=short -q` automatically
-after writing fixes. Fix all failures before finishing.
-
 ## CI Pipeline
 
 CI runs automatically on every PR and push to `main` (`.github/workflows/ci.yml`):
@@ -101,7 +98,7 @@ CI runs automatically on every PR and push to `main` (`.github/workflows/ci.yml`
 | **Frontend checks** | `frontend/` changed | `npm test` + type-check + lint |
 | **E2E tests** | backend/frontend/e2e/docker changed | Playwright smoke tests + Growatt VPP checks against docker-compose mock HA |
 | **E2E wizard (1–4)** | Same as E2E tests | Playwright setup wizard, scenarios split over four parallel jobs |
-| **Code quality** | Always | Black + Ruff formatting/linting |
+| **Code quality** | Always | Black, Ruff, mypy on changed files, guidance line budget, CHANGELOG structure |
 | **Docker build & boot** | `backend/`, `core/`, `frontend/`, or `Dockerfile` changed | Builds production Dockerfile, boots with mock-HA, smoke-tests endpoints |
 
 The E2E jobs run Playwright tests covering API contract validation, page-level
@@ -182,11 +179,8 @@ The Docker build & boot job catches a common failure mode: the production
 file is added but not listed, the image builds but crashes at runtime with
 an `ImportError`. This job verifies the app actually starts.
 
-It caches the installed Python dependencies for one ISO week, so an unpinned
-package can be up to a week older here than in a release build. The fast tests
-and the E2E image resolve versions on every run.
-
-`quality-check.sh` runs fast tests + linting and is used by the issue-fix bot.
+It caches Python dependencies for one ISO week, so unpinned packages can lag a
+release build; the fast tests and the E2E image resolve versions on every run.
 
 ## Docker Compose Environments
 

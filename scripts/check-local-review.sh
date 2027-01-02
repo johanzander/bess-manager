@@ -29,13 +29,8 @@ if ! grep -Eq "$code_re" "$changed_files"; then
   exit 0
 fi
 
-if python3 -c '
-import re, sys
-text = sys.stdin.read().replace("\r\n", "\n")  # web-editor bodies are CRLF
-body = re.sub(r"<!--.*?-->", "", text, flags=re.S)
-m = re.search(r"(?mi)^##[ \t]+Local review[ \t]*$\n(.*?)(?=^#{1,2}[ \t]|\Z)", body, re.S)
-sys.exit(0 if m and m.group(1).strip() else 1)
-'; then
+lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
+if [ -n "$(python3 "$lib/pr-section.py" "Local review")" ]; then
   exit 0
 fi
 

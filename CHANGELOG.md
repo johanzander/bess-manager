@@ -13,9 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Changed
 
 - **Pull-request reviews now share one local and CI skill** — local and bot reviews use the same checklist and verdict rules. ([#986](https://github.com/johanzander/bess-manager/issues/986))
-- **BESS Manager now opens from the Home Assistant sidebar only** — the port 8080 setting is gone. Automations that call the API must send a Home Assistant access token, or they stop working; see the user guide.
-- **The debug-log tool for Claude Code now connects through Home Assistant** — it uses `HA_URL` and `HA_TOKEN` from `.env` instead of port 8080.
-- **Pull-request checks finish sooner** — the setup wizard tests run in parallel, and the Docker build check reuses its downloads.
+- **BESS Manager now opens from the Home Assistant sidebar only** — the port 8080 setting is gone. Automations that call the API must send a Home Assistant access token, or they stop working; see the user guide. ([#994](https://github.com/johanzander/bess-manager/pull/994))
+- **The debug-log tool for Claude Code now connects through Home Assistant** — it uses `HA_URL` and `HA_TOKEN` from `.env` instead of port 8080. ([#997](https://github.com/johanzander/bess-manager/pull/997))
+- **Pull-request checks finish sooner** — the setup wizard tests run in parallel, and the Docker build check reuses its downloads. ([#1004](https://github.com/johanzander/bess-manager/pull/1004))
 
 ### Fixed
 

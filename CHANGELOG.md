@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 - **Force mode: override the plan until you clear it** — hold the battery in Storing Solar, Powering Home, Selling to Grid, Charging from Grid or Standby from the Dashboard or over `/api/force-mode`. The optimizer keeps planning in the background, and a banner shows while the override is active. The Dashboard buttons are hidden until you turn them on in Settings → System. ([#879](https://github.com/johanzander/bess-manager/pull/879), [#1000](https://github.com/johanzander/bess-manager/issues/1000)) (thanks [@pookey](https://github.com/pookey))
 
+- **Ask BESS for the best time to run a load** — `/api/best-start` returns the start that adds least to your cost, given prices, solar and battery. ([#978](https://github.com/johanzander/bess-manager/issues/978)) (thanks [@Frank-Leysen](https://github.com/Frank-Leysen))
+
 ### Changed
 
 - **Pull-request reviews now share one local and CI skill** — local and bot reviews use the same checklist and verdict rules. ([#986](https://github.com/johanzander/bess-manager/issues/986))

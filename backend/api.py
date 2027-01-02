@@ -7,7 +7,7 @@ import dataclasses
 import threading
 from datetime import UTC, datetime, timedelta
 from datetime import date as date_cls
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 from api_conversion import (
     BATTERY_MODEL_ATTRS as _BATTERY_MODEL_ATTRS,
@@ -37,9 +37,11 @@ from api_dataclasses import (
 )
 from fastapi import APIRouter, HTTPException, Query
 from loguru import logger
+from pydantic import AwareDatetime
 
 from core.bess import time_utils
 from core.bess.battery_system_manager import BatterySystemManager
+from core.bess.best_start import find_best_start
 from core.bess.dp_battery_algorithm import has_value_cell_below
 from core.bess.exceptions import SystemConfigurationError
 from core.bess.force_mode import FORCE_MODE_REBUILD_FAILURE
@@ -481,6 +483,42 @@ async def clear_force_mode() -> dict[str, Any]:
     bess_controller.system.set_force_mode(None)
     _apply_force_mode_change_in_background(bess_controller)
     return _force_mode_state(bess_controller)
+
+
+@router.get("/api/best-start")
+def get_best_start(
+    energy_kwh: Annotated[float, Query(alias="energyKwh", gt=0, allow_inf_nan=False)],
+    duration_minutes: Annotated[int, Query(alias="durationMinutes", gt=0, le=1440)],
+    latest_end: Annotated[AwareDatetime | None, Query(alias="latestEnd")] = None,
+) -> dict[str, Any]:
+    """Cheapest start for a load, given the current plan. Starts nothing."""
+    from app import bess_controller
+
+    _require_configured_system(bess_controller)
+    run = bess_controller.system.recent_optimizer_run
+    if run is None:
+        raise HTTPException(
+            status_code=503,
+            detail="There is no recent battery plan to answer from. Try again "
+            "after the next 15-minute update.",
+        )
+    horizon_start, optimizer_inputs = run
+    answer = find_best_start(
+        optimizer_inputs,
+        horizon_start,
+        time_utils.now(),
+        energy_kwh,
+        timedelta(minutes=duration_minutes),
+        latest_end,
+    )
+    if answer is None:
+        raise HTTPException(
+            status_code=400,
+            detail="The load cannot finish before latestEnd within the hours "
+            "that have known prices.",
+        )
+    response: dict[str, Any] = convert_keys_to_camel_case(answer)
+    return response
 
 
 # ---------------------------------------------------------------------------

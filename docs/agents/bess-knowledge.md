@@ -1161,6 +1161,24 @@ beside the intent badge. It is display-only — planned load never splits a
 group or changes any control value, so a block inside a longer Load Support
 group tags that group rather than carving it up.
 
+### Best start (issue #978)
+
+`GET /api/best-start` answers "when should this load run?"
+(`core/bess/best_start.py::find_best_start`). For each candidate start it adds
+the load to the consumption forecast, reruns the optimizer's backward pass, and
+compares the optimal plan's cost (net of the energy left at the end) with the
+plan without the load. Lowest added cost wins; the earliest start wins among
+costs equal to two decimals. Every hour is tried, then the quarters around the
+cheapest hour.
+
+It reads the inputs of the last optimization
+(`BatterySystemManager.recent_optimizer_run`, refused when older than 30
+minutes), so it includes declared Planned Consumption Changes -- and a load
+already declared there is counted twice if asked about again. It picks no
+battery action, so it uses a coarser grid than the optimizer (0.1 kWh, 0.5 kW)
+and reuses the no-load values for the periods after the load ends. BESS does
+not remember the answer: the user's automation starts the load and declares it.
+
 
 ### Managed Loads (issue #706)
 

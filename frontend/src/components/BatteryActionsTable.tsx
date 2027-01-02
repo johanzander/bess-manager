@@ -589,7 +589,7 @@ export const BatteryActionsTable: React.FC<BatteryActionsTableProps> = ({ resolu
               className="flex items-center gap-2 text-sm font-medium text-indigo-700 dark:text-indigo-300 hover:text-indigo-900 dark:hover:text-indigo-100 transition-colors"
             >
               <ChevronRight className={`h-4 w-4 transition-transform ${showTomorrow ? 'rotate-90' : ''}`} />
-              Tomorrow&apos;s Projected Savings ({dashboardData.tomorrowData!.length} periods)
+              Tomorrow&apos;s Projected Savings ({dashboardData.tomorrowData!.length} periods{dashboardData.tomorrowData![0].isForecastPrice && ', forecast prices'})
             </button>
 
             {showTomorrow && (

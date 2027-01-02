@@ -137,6 +137,7 @@ const SetupWizardPage: React.FC = () => {
     gridTariffHourly: [],
     gridTariffSummerHourly: [],
   });
+  const [priceForecastEntity, setPriceForecastEntity] = useState('');
 
   const handleScan = useCallback(async () => {
     setScanning(true);
@@ -197,6 +198,7 @@ const SetupWizardPage: React.FC = () => {
           ? { octopusPowerDownEventsEntity: d.octopusEntities.powerDownEvents } : {}),
         ...(d.entsoeEntity ? { entsoeEntity: d.entsoeEntity } : {}),
       }));
+      setPriceForecastEntity(current => current || d.priceForecastEntity || '');
       if (d.currency && CYCLE_COST_BY_CURRENCY[d.currency] !== undefined) {
         const cycleCost = CYCLE_COST_BY_CURRENCY[d.currency];
         setBatteryForm(f => (
@@ -375,6 +377,8 @@ const SetupWizardPage: React.FC = () => {
         // Restore ENTSO-e entity
         entsoeEntity:          ep.entsoe?.entity                 ?? f.entsoeEntity,
       }));
+      // `||`: an empty saved value must not wipe the sensor the scan just found
+      setPriceForecastEntity(current => ep.priceForecast?.entity || current);
       const invNew = s.inverter ?? {};
       if (invNew.platform) {
         setInverterForm(f => ({ ...f, inverterPlatform: invNew.platform }));
@@ -464,6 +468,8 @@ const SetupWizardPage: React.FC = () => {
         octopusPowerUpCalendarEntity: pricingForm.octopusPowerUpCalendarEntity || undefined,
         // ENTSO-e entity
         entsoeEntity: pricingForm.entsoeEntity || undefined,
+        // Sent even when empty: that is how the user turns the forecast off
+        priceForecastEntity,
         // Inverter
         inverterPlatform: inverterForm.inverterPlatform,
         inverterControlMode: inverterForm.controlMode ?? 'tou',
@@ -624,6 +630,9 @@ const SetupWizardPage: React.FC = () => {
               onChange={setSensors}
               inverterForm={inverterForm}
               onInverterChange={handleInverterChange}
+              provider={pricingForm.provider}
+              priceForecastEntity={priceForecastEntity}
+              onPriceForecastChange={setPriceForecastEntity}
               discovery={discovery}
             />
 

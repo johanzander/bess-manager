@@ -6,14 +6,19 @@ inversion.
 
 import logging
 from collections.abc import Callable
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, ClassVar
 from zoneinfo import ZoneInfo
 
 from . import time_utils
 from .calendar_windows import CalendarWindow
-from .exceptions import PriceDataUnavailableError, SystemConfigurationError
-from .free_import_overlay import apply_free_import_windows
+from .exceptions import (
+    PriceDataUnavailableError,
+    PriceForecastError,
+    SystemConfigurationError,
+)
+from .free_import_overlay import PERIOD_DURATION, apply_free_import_windows
+from .price_forecast import forecast_spot_prices
 from .settings import (
     FREE_IMPORT_PRICE,
     GRID_TARIFF_SUMMER_MONTHS,
@@ -470,6 +475,7 @@ class PriceManager:
         power_down_window_source: (
             Callable[[datetime, datetime], list[CalendarWindow]] | None
         ) = None,
+        price_forecast_source: Callable[[], dict[str, Any] | None] | None = None,
     ) -> None:
         """Initialize the price manager.
 
@@ -497,6 +503,8 @@ class PriceManager:
                 are never applied to prices -- BatterySystemManager reads them
                 back through get_power_down_windows() to build the optimizer's
                 export-pulse and session-import-cap inputs.
+            price_forecast_source: Returns the price forecast sensor's
+                attributes, or None when no sensor is configured
         """
         self.price_source = price_source
         self.markup_rate = markup_rate
@@ -511,6 +519,7 @@ class PriceManager:
         self.free_import_price = free_import_price
         self._free_import_window_source = free_import_window_source
         self._power_down_window_source = power_down_window_source
+        self._price_forecast_source = price_forecast_source
         self._logger = logging.getLogger(__name__)
 
         # Free-import windows, replaced on every refresh_cache(). Kept outside
@@ -533,6 +542,12 @@ class PriceManager:
         self._tomorrow_prices: list[dict[str, Any]] | None = None
         self._tomorrow_date: date | None = None
 
+        # Forecast stand-in for tomorrow's prices (#927). Kept out of the
+        # _tomorrow_* slot, which becomes today's real prices at midnight.
+        self._forecast_prices: list[dict[str, Any]] | None = None
+        self._forecast_date: date | None = None
+        self._forecast_error: Exception | None = None
+
     def clear_cache(self) -> None:
         """Clear cached price data.
 
@@ -543,6 +558,9 @@ class PriceManager:
         self._today_date = None
         self._tomorrow_prices = None
         self._tomorrow_date = None
+        self._forecast_prices = None
+        self._forecast_date = None
+        self._forecast_error = None
 
     def _calculate_buy_price(self, base_price: float, grid_tariff: float) -> float:
         """Calculate retail buy price from Nordpool base price.
@@ -651,34 +669,9 @@ class PriceManager:
             if self.price_source.prices_include_vat:
                 raw_prices = [price / self.vat_multiplier for price in raw_prices]
 
-            # Format prices with timestamp and calculations
-            price_data = []
-            base_timestamp = datetime.combine(target_date, datetime.min.time())
-            period_hours = self.price_source.period_duration_hours
-
-            for index, price in enumerate(raw_prices):
-                timestamp = base_timestamp + timedelta(hours=index * period_hours)
-
-                if direct_sell_prices is not None:
-                    sell_price = direct_sell_prices[index]
-                else:
-                    sell_price = self._calculate_sell_price(price)
-
-                buy_price = (
-                    price
-                    if self.price_source.prices_are_final
-                    else self._calculate_buy_price(
-                        price, self._grid_tariff_for_period(target_date, index)
-                    )
-                )
-
-                price_entry = {
-                    "timestamp": timestamp.strftime("%Y-%m-%d %H:%M"),
-                    "price": price,
-                    "buyPrice": buy_price,
-                    "sellPrice": sell_price,
-                }
-                price_data.append(price_entry)
+            price_data = self._build_price_entries(
+                target_date, raw_prices, direct_sell_prices, is_forecast=False
+            )
 
             # Cache today's prices
             today = time_utils.today()
@@ -699,6 +692,45 @@ class PriceManager:
             raise PriceDataUnavailableError(
                 message=f"Failed to get price data: {e}"
             ) from e
+
+    def _build_price_entries(
+        self,
+        target_date: date,
+        raw_prices: list[float],
+        direct_sell_prices: list[float] | None,
+        is_forecast: bool,
+    ) -> list[dict[str, Any]]:
+        """One day's price entries, with buy and sell prices calculated."""
+        price_data = []
+        base_timestamp = datetime.combine(target_date, datetime.min.time())
+        period_hours = self.price_source.period_duration_hours
+
+        for index, price in enumerate(raw_prices):
+            timestamp = base_timestamp + timedelta(hours=index * period_hours)
+
+            if direct_sell_prices is not None:
+                sell_price = direct_sell_prices[index]
+            else:
+                sell_price = self._calculate_sell_price(price)
+
+            buy_price = (
+                price
+                if self.price_source.prices_are_final
+                else self._calculate_buy_price(
+                    price, self._grid_tariff_for_period(target_date, index)
+                )
+            )
+
+            price_data.append(
+                {
+                    "timestamp": timestamp.strftime("%Y-%m-%d %H:%M"),
+                    "price": price,
+                    "buyPrice": buy_price,
+                    "sellPrice": sell_price,
+                    "isForecast": is_forecast,
+                }
+            )
+        return price_data
 
     def get_today_prices(self) -> list:
         """Get prices for the current day.
@@ -734,10 +766,17 @@ class PriceManager:
     def get_cached_tomorrow_prices(self) -> list:
         """Tomorrow's price entries if already cached, else an empty list.
 
-        Never fetches — see get_cached_today_prices().
+        Until the market has published, these are the forecast sensor's prices
+        when one is configured, marked ``isForecast``. Never fetches — see
+        get_cached_today_prices().
         """
         cached = self._cached_tomorrow_prices()
-        return cached if cached is not None else []
+        if cached is not None:
+            return cached
+        tomorrow = time_utils.today() + timedelta(days=1)
+        if self._forecast_date == tomorrow and self._forecast_prices is not None:
+            return self._with_free_import_windows(self._forecast_prices, tomorrow)
+        return []
 
     def _tomorrow_publication_reached(self) -> bool:
         """Whether the active market has published tomorrow's day-ahead prices.
@@ -789,6 +828,50 @@ class PriceManager:
                 self._logger.debug(
                     "Price refresh: tomorrow's prices not yet available: %s", e
                 )
+
+        self._refresh_price_forecast(today)
+
+    def _refresh_price_forecast(self, today: date) -> None:
+        """Replace the forecast of tomorrow's prices while the real ones are missing.
+
+        A sensor that cannot be trusted drops the forecast; a failed read keeps
+        the one already held, so the plan does not flicker. Both are surfaced
+        by check_health() and neither blocks the refresh of real prices (#709).
+        """
+        self._forecast_error = None
+        today_prices = self._cached_today_prices()
+        if (
+            self._price_forecast_source is None
+            or self.price_source.prices_are_final
+            or self._cached_tomorrow_prices() is not None
+            or today_prices is None
+        ):
+            return
+        tomorrow = today + timedelta(days=1)
+        try:
+            attributes = self._price_forecast_source()
+            if attributes is None:
+                return
+            day_start = time_utils.period_start(today, 0).astimezone(UTC)
+            spot = forecast_spot_prices(
+                attributes,
+                {
+                    day_start + index * PERIOD_DURATION: entry["price"]
+                    for index, entry in enumerate(today_prices)
+                },
+                tomorrow,
+            )
+        except Exception as e:
+            self._logger.warning("Price refresh: price forecast not updated: %s", e)
+            self._forecast_error = e
+            if isinstance(e, PriceForecastError):
+                self._forecast_prices = None
+                self._forecast_date = None
+            return
+        self._forecast_prices = self._build_price_entries(
+            tomorrow, spot, None, is_forecast=True
+        )
+        self._forecast_date = tomorrow
 
     def _refresh_free_import_windows(self, today: date) -> None:
         """Replace the free-import windows for today and tomorrow.
@@ -1058,7 +1141,35 @@ class PriceManager:
 
     def check_health(self) -> list:
         """Check price management capabilities."""
-        return [*self._check_price_health(), *self._check_free_import_health()]
+        return [
+            *self._check_price_health(),
+            *self._check_free_import_health(),
+            *self._check_price_forecast_health(),
+        ]
+
+    def _check_price_forecast_health(self) -> list:
+        """Report a price forecast that cannot be used; nothing while it works."""
+        if self._forecast_error is None:
+            return []
+        return [
+            {
+                "name": "Price Forecast",
+                "description": "Estimates tomorrow's prices until they are published",
+                "required": False,
+                "status": "WARNING",
+                "checks": [
+                    {
+                        "name": "Price Forecast Sensor",
+                        # Colours the section in Settings → Integrations
+                        "key": "price_forecast",
+                        "status": "WARNING",
+                        "error": f"Price forecast not updated: {self._forecast_error}",
+                        "value": "N/A",
+                    }
+                ],
+                "last_run": datetime.now().isoformat(),
+            }
+        ]
 
     def _check_free_import_health(self) -> list:
         """Report a failing free-import window fetch; nothing while it works.

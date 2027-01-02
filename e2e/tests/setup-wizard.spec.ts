@@ -145,6 +145,18 @@ test.describe('Setup Wizard', () => {
     if (expected.consumptionForecastFound) {
       await expect(page.getByText('Consumption Forecast').first()).toBeVisible();
     }
+    const priceForecast = page.getByRole('button', { name: /^Price Forecast/ });
+    if (expected.autoSelectedProvider === 'octopus') {
+      await expect(priceForecast).toHaveCount(0);
+    } else {
+      await expect(priceForecast).toContainText(
+        expected.priceForecastEntity ? '1/1 configured' : '0/1 configured',
+      );
+    }
+    if (expected.priceForecastEntity) {
+      await priceForecast.click();
+      await expect(page.locator(`input[value="${expected.priceForecastEntity}"]`)).toBeVisible();
+    }
   });
 
   test('provider-specific fields shown correctly', async ({ page }) => {

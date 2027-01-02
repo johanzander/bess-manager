@@ -1107,6 +1107,7 @@ def _aggregate_quarterly_to_hourly(
             curtailed=hour_curtailed,
             directSolar=sum(p.directSolar for p in quarter_periods),
             isFreeImport=any(p.isFreeImport for p in quarter_periods),
+            isForecastPrice=any(p.isForecastPrice for p in quarter_periods),
             shadowPrice=(
                 create_formatted_value(
                     sum(quarter_shadow_prices) / len(quarter_shadow_prices),
@@ -1294,6 +1295,9 @@ async def get_dashboard_data(
                     time_utils.today() + timedelta(days=1)
                 )
                 tomorrow_periods = []
+                tomorrow_prices = (
+                    bess_controller.system.price_manager.get_cached_tomorrow_prices()
+                )
                 # Resolved by exact timestamp (not positional index -
                 # optimization_period) so a standalone next-day schedule
                 # (period_data[0] anchored to tomorrow 00:00 despite
@@ -1308,11 +1312,15 @@ async def get_dashboard_data(
                             time_utils.period_index_to_timestamp(period_idx)
                         )
                     )
-                    if period_data is not None:
+                    # The store still holds the plan made on a forecast that has
+                    # since been turned off or rejected; that plan is withdrawn.
+                    if period_data is not None and (
+                        tomorrow_prices or not period_data.is_forecast_price
+                    ):
                         tomorrow_periods.append(period_data)
                 if tomorrow_periods:
                     tomorrow_free_import_by_instant = free_import_by_period_start(
-                        bess_controller.system.price_manager.get_cached_tomorrow_prices(),
+                        tomorrow_prices,
                         time_utils.today() + timedelta(days=1),
                     )
                     tomorrow_data = [
@@ -3564,6 +3572,7 @@ async def run_setup_discovery():
                 "octopus_found": integrations["octopus_found"],
                 "entsoe_found": integrations.get("entsoe_found", False),
                 "entsoe_entity": integrations.get("entsoe_entity"),
+                "price_forecast_entity": integrations.get("price_forecast_entity"),
                 "missing_sensors": missing_sensors,
                 # Auto-detected hints
                 "detected_inverter_platforms": integrations[
@@ -3810,6 +3819,9 @@ async def setup_complete(payload: APISetupCompletePayload):
             # Persist ENTSO-e entity when provider is entsoe
             if payload.provider == "entsoe" and payload.entsoeEntity:
                 ep["entsoe"] = {"entity": payload.entsoeEntity}
+            # An empty string clears the sensor; None leaves it as it was.
+            if payload.priceForecastEntity is not None:
+                ep["price_forecast"] = {"entity": payload.priceForecastEntity}
             sections["energy_provider"] = ep
 
         # --- demo mode ---

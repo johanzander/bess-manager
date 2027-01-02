@@ -678,6 +678,17 @@ class TestSchemaMigration:
         assert octopus["power_up_calendar_entity"] == ""
         assert octopus["import_today_entity"] == "event.import_today"
 
+    def test_price_forecast_is_off_for_configs_written_before_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = self._store_with_data(
+            tmp_path,
+            monkeypatch,
+            {"energy_provider": {"provider": "nordpool_official"}},
+        )
+        provider = store.get_section("energy_provider")
+        assert provider["price_forecast"] == {"entity": ""}
+
     def test_octopus_configured_free_import_price_preserved(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

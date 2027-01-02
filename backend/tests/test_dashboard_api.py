@@ -443,6 +443,40 @@ class TestDashboardShadowPrice:
 
         assert tomorrow_data[0]["shadowPrice"]["value"] == pytest.approx(0.55)
 
+    def _dashboard_planned_on(
+        self, is_forecast: bool, prices: list[dict], resolution: str = "quarter-hourly"
+    ) -> dict:
+        today = time_utils.today()
+        tomorrow = today + timedelta(days=1)
+        ctrl = _make_started_controller()
+        _wire_schedule_store(
+            ctrl,
+            [self._period(i, day=today) for i in range(96)]
+            + [
+                replace(self._period(i, day=tomorrow), is_forecast_price=is_forecast)
+                for i in range(96)
+            ],
+        )
+        ctrl.system.price_manager.get_cached_tomorrow_prices.return_value = prices
+        sys.modules["app"].bess_controller = ctrl  # type: ignore[attr-defined]
+        body: dict = _client.get(f"/api/dashboard?resolution={resolution}").json()
+        return body
+
+    @pytest.mark.parametrize("resolution", ["quarter-hourly", "hourly"])
+    @pytest.mark.parametrize("is_forecast", [True, False])
+    def test_tomorrow_says_whether_it_was_planned_on_a_forecast(
+        self, resolution: str, is_forecast: bool
+    ) -> None:
+        # The cache already holds real prices: the label follows the plan shown.
+        body = self._dashboard_planned_on(
+            is_forecast, [{"isFreeImport": False}] * 96, resolution
+        )
+        assert {p["isForecastPrice"] for p in body["tomorrowData"]} == {is_forecast}
+
+    def test_plan_on_a_forecast_since_turned_off_is_not_shown(self) -> None:
+        assert self._dashboard_planned_on(True, [])["tomorrowData"] is None
+        assert self._dashboard_planned_on(False, [])["tomorrowData"]
+
     def test_historical_day_has_no_shadow_price(self) -> None:
         ctrl = _make_started_controller()
         ctrl.system.daily_view_store.load_day.return_value = DailyView(

@@ -72,10 +72,12 @@ const renderDashboard = () =>
   );
 
 let dashboardSettings: { showForceMode: boolean } | undefined;
+let tomorrowData: { isForecastPrice: boolean }[] | null;
 
 describe('DashboardPage', () => {
   beforeEach(() => {
     dashboardSettings = undefined;
+    tomorrowData = null;
     vi.restoreAllMocks();
     vi.spyOn(scheduleApi, 'fetchAvailableDashboardDates').mockResolvedValue([
       toISODate(yesterday),
@@ -86,6 +88,7 @@ describe('DashboardPage', () => {
         return Promise.resolve({
           data: {
             hourlyData: [{ hour: 0 }],
+            tomorrowData,
             currentHour: 0,
             summary: {},
             totals: {},
@@ -120,6 +123,16 @@ describe('DashboardPage', () => {
     expect(screen.getByTestId('battery-mode-timeline')).toHaveTextContent('live');
     expect(screen.getByText('System Overview')).toBeInTheDocument();
     expect(screen.getByTestId('system-status-card')).toHaveTextContent('live');
+  });
+
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])('says so when tomorrow is planned on forecast prices: %s', async (isForecastPrice, notes) => {
+    tomorrowData = [{ isForecastPrice }];
+    renderDashboard();
+    await screen.findByTestId('energy-flow-cards');
+    expect(screen.queryAllByText(/based on forecast prices/)).toHaveLength(notes);
   });
 
   it('threads the selected date to every date-aware widget on a past day', async () => {

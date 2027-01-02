@@ -145,12 +145,12 @@ const CustomTooltip = ({ active, payload, label, resolution }: any) => {
           )}
           {data.buyPriceFormatted && (
             <p className="text-gray-600 dark:text-gray-400 mt-2">
-              Buy Price: {data.buyPriceFormatted.text}
+              Buy Price{data.isForecastPrice && ' (forecast)'}: {data.buyPriceFormatted.text}
             </p>
           )}
           {getSellPriceTooltipText(data) !== null && (
             <p className="text-gray-600 dark:text-gray-400">
-              Sell Price: {getSellPriceTooltipText(data)}
+              Sell Price{data.isForecastPrice && ' (forecast)'}: {getSellPriceTooltipText(data)}
             </p>
           )}
         </div>
@@ -309,6 +309,7 @@ const CustomTooltip = ({ active, payload, label, resolution }: any) => {
         batteryDischargedFormatted: hourData?.batteryDischarged,
         gridImportedFormatted: hourData?.gridImported,
         gridExportedFormatted: hourData?.gridExported,
+        isForecastPrice: hourData?.isForecastPrice ?? false,
         buyPriceFormatted: hourData?.buyPrice,
         sellPriceFormatted: hourData?.sellPrice,
       } as any);

@@ -485,6 +485,9 @@ class PeriodData:
     # force). None where no plan is available — an overlay-free install still
     # gets a breakdown, with planned == 0.
     consumption_breakdown: ConsumptionBreakdown | None = None
+    # True when the plan used the price forecast sensor for this period, because
+    # the market had not published it (#927).
+    is_forecast_price: bool = False
 
     # Factory methods for creating instances
     @classmethod

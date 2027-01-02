@@ -26,6 +26,10 @@ class PriceDataUnavailableError(BESSException):
         self.date = date
 
 
+class PriceForecastError(BESSException):
+    """Raised when a price forecast sensor cannot stand in for tomorrow's prices."""
+
+
 class SystemConfigurationError(BESSException):
     """Raised when there are configuration or system setup issues."""
 

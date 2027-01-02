@@ -472,6 +472,9 @@ class APIDashboardHourlyData:
     # manager's cache carries isFreeImport per entry; defaults to False
     # elsewhere (e.g. historical days).
     isFreeImport: bool = False
+    # True when buyPrice/sellPrice come from the price forecast sensor because
+    # the market has not published this period yet (#927). Tomorrow only.
+    isForecastPrice: bool = False
     # The plan's marginal value of stored energy, per kWh delivered
     # (DecisionData.shadow_price): what drawing one more kWh from the battery
     # in this period costs the rest of the plan. Lets an external flexible
@@ -643,6 +646,7 @@ class APIDashboardHourlyData:
             curtailed=hourly.decision.curtailed,
             directSolar=direct_solar,
             isFreeImport=is_free_import,
+            isForecastPrice=hourly.is_forecast_price,
             shadowPrice=(
                 create_formatted_value(shadow_price, "price", currency)
                 if shadow_price is not None
@@ -1232,6 +1236,8 @@ class APISetupCompletePayload(BaseModel):
     octopusPowerUpCalendarEntity: str | None = None
     # ENTSO-e Transparency Platform entity (required when provider == "entsoe")
     entsoeEntity: str | None = None
+    # Price forecast sensor, used until tomorrow's prices are published (#927)
+    priceForecastEntity: str | None = None
     # Inverter
     inverterPlatform: str | None = None
     # Growatt-via-solax_modbus control strategy ("tou" or "vpp"); ignored by

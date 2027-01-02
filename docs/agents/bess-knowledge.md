@@ -31,6 +31,9 @@ data.  This schedule is applied to the inverter via Home Assistant.
 latest actual data (replacing predictions with measurements) and may produce
 a different schedule.  Common triggers for schedule changes:
 - Tomorrow's prices become available (typically around 13:00 for Nordpool)
+- With a price forecast sensor configured (#927), tomorrow is already in the
+  horizon before that, on estimated prices (`is_forecast_price` on the period),
+  and the real prices replace them
 - Actual solar or consumption differs from the forecast
 - Battery state differs from what was predicted
 

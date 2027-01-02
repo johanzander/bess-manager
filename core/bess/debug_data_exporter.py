@@ -613,13 +613,17 @@ class DebugDataAggregator:
         try:
             today_entries = self.system.price_manager.get_today_prices()
             tomorrow_entries = self.system.price_manager.get_tomorrow_prices()
+            planned_entries = self.system.price_manager.get_cached_tomorrow_prices()
             return {
                 "today": [round(e["price"], 6) for e in today_entries],
                 "tomorrow": [round(e["price"], 6) for e in tomorrow_entries],
+                "tomorrow_forecast": [
+                    round(e["price"], 6) for e in planned_entries if e["isForecast"]
+                ],
             }
         except Exception as e:
             logger.warning("Failed to serialize price data: %s", e)
-            return {"today": [], "tomorrow": []}
+            return {"today": [], "tomorrow": [], "tomorrow_forecast": []}
 
     def _serialize_home_settings(self) -> dict:
         """Serialize home settings to dictionary.
@@ -863,6 +867,10 @@ class DebugDataAggregator:
                 "Unknown energy provider '%s' — skipping provider entity snapshot",
                 provider,
             )
+
+        forecast_entity = config["price_forecast"]["entity"]
+        if forecast_entity:
+            self._capture_entity_state(snapshot, controller, forecast_entity, missing)
 
         if missing:
             logger.warning(

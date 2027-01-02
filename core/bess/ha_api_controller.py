@@ -27,6 +27,7 @@ from .exceptions import (
     PeakShavingSensorError,
     SystemConfigurationError,
 )
+from .price_forecast import discover_forecast_entity
 from .runtime_failure_tracker import RuntimeFailureTracker
 from .settings_store import SettingsStore, apply_signed_pair_aliases
 
@@ -3836,6 +3837,7 @@ class HomeAssistantAPIController:
             "octopus_found": False,
             "entsoe_found": False,
             "entsoe_entity": None,
+            "price_forecast_entity": None,
             # Auto-detected hints
             "detected_inverter_platforms": [],
             "detected_phase_count": None,
@@ -3858,7 +3860,7 @@ class HomeAssistantAPIController:
             {"type": "config/device_registry/list"},
         ]
         ws_results = self._ws_query(ws_commands)
-        registry = ws_results[0]
+        registry: Any = ws_results[0]
         config_entries = ws_results[1]
         devices = ws_results[2]
 
@@ -3907,6 +3909,10 @@ class HomeAssistantAPIController:
                 result["octopus_found"] = True
         except Exception as e:
             logger.warning("Failed to parse config entries / device registry: %s", e)
+
+        result["price_forecast_entity"] = discover_forecast_entity(
+            registry, result["nordpool_area"] or result["nordpool_custom_area"]
+        )
 
         # ── Auto-detected hints ───────────────────────────────────────────
         # Build a list of all detected platforms — no magic selection.

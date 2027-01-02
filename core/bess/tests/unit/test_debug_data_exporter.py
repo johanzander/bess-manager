@@ -559,7 +559,10 @@ class TestSerializeEntitySnapshot:
         agg = DebugDataAggregator.__new__(DebugDataAggregator)
         agg.system = MagicMock()
         agg.system._controller = controller
-        agg.system._energy_provider_config = {"provider": "nordpool_official"}
+        agg.system._energy_provider_config = {
+            "provider": "nordpool_official",
+            "price_forecast": {"entity": ""},
+        }
         return agg
 
     def test_no_controller_returns_empty(self):
@@ -591,6 +594,17 @@ class TestSerializeEntitySnapshot:
             "select.pv_growatt_time_3_end",
             "select.pv_growatt_vpp_status",
         }
+
+    def test_captures_the_price_forecast_sensor(self) -> None:
+        controller = MagicMock()
+        controller.sensors = {}
+        controller.get_entity_state_raw.return_value = {"state": "0.1"}
+        agg = self._make_aggregator(controller)
+        agg.system._energy_provider_config["price_forecast"] = {
+            "entity": "sensor.forecast"
+        }
+
+        assert set(agg._serialize_entity_snapshot()) == {"sensor.forecast"}
 
     def test_fetch_failure_for_one_entity_does_not_drop_others(self):
         controller = MagicMock()

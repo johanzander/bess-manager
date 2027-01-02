@@ -63,6 +63,10 @@ One of:
 - **Octopus Energy** integration — for UK market (via HACS)
 - **ENTSO-e Transparency Platform** integration — for European day-ahead spot prices, e.g. Belgian Belpex (via HACS)
 
+### Price Forecast (Optional)
+
+With the [spotforecast.eu](https://github.com/jan-mucha/ha-spotforecast) or [EpexPredictor](https://github.com/b3nn0/EpexPredictor) integration, BESS can plan for tomorrow before its prices are published. Nordpool and ENTSO-E only.
+
 ### Solar Forecast (Optional)
 
 BESS works without solar panels or a solar forecast. If you have PV and want solar-aware optimization:

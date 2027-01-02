@@ -43,6 +43,7 @@ from .exceptions import (
     HistoricalDataUnavailableError,
     ManagedLoadsError,
     PeakShavingSensorError,
+    PriceForecastError,
     SystemConfigurationError,
 )
 from .execution_model import PlatformCapabilities
@@ -310,6 +311,7 @@ class BatterySystemManager:
             free_import_price=self._configured_free_import_price(),
             free_import_window_source=self._fetch_free_import_windows,
             power_down_window_source=self._fetch_power_down_windows,
+            price_forecast_source=self._fetch_price_forecast,
         )
         self._free_import_cap_warned: set[CalendarWindow] = set()
 
@@ -805,6 +807,24 @@ class BatterySystemManager:
                 message="Cannot read Power Down session windows without a Home Assistant controller"
             )
         return self._controller.get_calendar_windows(calendar_entity, start, end)
+
+    def _fetch_price_forecast(self) -> dict[str, Any] | None:
+        """Read the price forecast sensor for PriceManager's refresh.
+
+        None when no sensor is configured, which is the default.
+        """
+        entity = self._energy_provider_config["price_forecast"]["entity"]
+        if not entity:
+            return None
+        if self._controller is None:
+            raise SystemConfigurationError(
+                message="Cannot read the price forecast without a Home Assistant controller"
+            )
+        state = self._controller.get_entity_state_raw(entity)
+        if state is None:
+            raise PriceForecastError(f"{entity} was not found in Home Assistant")
+        attributes: dict[str, Any] = state["attributes"]
+        return attributes
 
     def _create_price_source(self, controller) -> PriceSource:
         """Create the appropriate price source based on energy_provider config.
@@ -3798,6 +3818,10 @@ class BatterySystemManager:
             self._add_timestamps_to_period_data(
                 result, optimization_period, next_day=prepare_next_day
             )
+            for period_data, entry in zip(
+                result.period_data, remaining_entries, strict=False
+            ):
+                period_data.is_forecast_price = entry["isForecast"]
 
             # Store full day data in result for UI
             result.input_data["full_home_consumption"] = optimization_data[

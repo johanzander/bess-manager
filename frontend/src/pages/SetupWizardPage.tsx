@@ -126,7 +126,6 @@ const SetupWizardPage: React.FC = () => {
     octopusPowerDownExportMinutes: 15,
     octopusPowerDownEventsEntity: '',
     entsoeEntity: '',
-    priceForecastEntity: '',
     markupRate: 0.08,
     vatMultiplier: 1.25,
     additionalCosts: 0.77,
@@ -136,6 +135,7 @@ const SetupWizardPage: React.FC = () => {
     gridTariffHourly: [],
     gridTariffSummerHourly: [],
   });
+  const [priceForecastEntity, setPriceForecastEntity] = useState('');
 
   const handleScan = useCallback(async () => {
     setScanning(true);
@@ -195,9 +195,8 @@ const SetupWizardPage: React.FC = () => {
         ...(d.octopusEntities?.powerDownEvents && !f.octopusPowerDownEventsEntity
           ? { octopusPowerDownEventsEntity: d.octopusEntities.powerDownEvents } : {}),
         ...(d.entsoeEntity ? { entsoeEntity: d.entsoeEntity } : {}),
-        ...(d.priceForecastEntity && !f.priceForecastEntity
-          ? { priceForecastEntity: d.priceForecastEntity } : {}),
       }));
+      setPriceForecastEntity(current => current || d.priceForecastEntity || '');
       if (d.currency && CYCLE_COST_BY_CURRENCY[d.currency] !== undefined) {
         const cycleCost = CYCLE_COST_BY_CURRENCY[d.currency];
         setBatteryForm(f => (
@@ -373,9 +372,9 @@ const SetupWizardPage: React.FC = () => {
         octopusPowerDownEventsEntity: ep.octopus?.powerDownEventsEntity ?? f.octopusPowerDownEventsEntity,
         // Restore ENTSO-e entity
         entsoeEntity:          ep.entsoe?.entity                 ?? f.entsoeEntity,
-        // `||`: an empty saved value must not wipe the sensor the scan just found
-        priceForecastEntity:   ep.priceForecast?.entity          || f.priceForecastEntity,
       }));
+      // `||`: an empty saved value must not wipe the sensor the scan just found
+      setPriceForecastEntity(current => ep.priceForecast?.entity || current);
       const invNew = s.inverter ?? {};
       if (invNew.platform) {
         setInverterForm(f => ({ ...f, inverterPlatform: invNew.platform }));
@@ -466,7 +465,7 @@ const SetupWizardPage: React.FC = () => {
         // ENTSO-e entity
         entsoeEntity: pricingForm.entsoeEntity || undefined,
         // Sent even when empty: that is how the user turns the forecast off
-        priceForecastEntity: pricingForm.priceForecastEntity,
+        priceForecastEntity,
         // Inverter
         inverterPlatform: inverterForm.inverterPlatform,
         inverterControlMode: inverterForm.controlMode ?? 'tou',
@@ -627,6 +626,9 @@ const SetupWizardPage: React.FC = () => {
               onChange={setSensors}
               inverterForm={inverterForm}
               onInverterChange={handleInverterChange}
+              provider={pricingForm.provider}
+              priceForecastEntity={priceForecastEntity}
+              onPriceForecastChange={setPriceForecastEntity}
               discovery={discovery}
             />
 

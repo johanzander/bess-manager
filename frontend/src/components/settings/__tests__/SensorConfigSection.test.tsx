@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { emptyPerPlatformSensors } from '../../../lib/sensorDefinitions';
 import { SensorConfigSection, type DiscoveryResult } from '../SensorConfigSection';
@@ -45,6 +46,9 @@ describe('SensorConfigSection', () => {
         }}
         onInverterChange={onInverterChange}
         discovery={noInverterDetected}
+        provider="nordpool_official"
+        priceForecastEntity=""
+        onPriceForecastChange={vi.fn()}
       />,
     );
 
@@ -56,5 +60,51 @@ describe('SensorConfigSection', () => {
     expect(onInverterChange).toHaveBeenCalledWith(
       expect.objectContaining({ inverterPlatform: 'huawei_solar_luna2000' }),
     );
+  });
+});
+
+describe('SensorConfigSection price forecast', () => {
+  const renderSection = (overrides: Partial<ComponentProps<typeof SensorConfigSection>> = {}) => {
+    const onPriceForecastChange = vi.fn();
+    const onChange = vi.fn();
+    render(
+      <SensorConfigSection
+        sensors={emptyPerPlatformSensors('growatt_server_min')}
+        onChange={onChange}
+        inverterForm={{ inverterPlatform: 'growatt_server_min', deviceId: '', serviceDomain: '' }}
+        onInverterChange={vi.fn()}
+        provider="nordpool_official"
+        priceForecastEntity=""
+        onPriceForecastChange={onPriceForecastChange}
+        {...overrides}
+      />,
+    );
+    return { onPriceForecastChange, onChange };
+  };
+  const section = () => screen.getByRole('button', { name: /^Price Forecast/ });
+
+  it('shows a found sensor as configured, and lets the user clear it', async () => {
+    const user = userEvent.setup();
+    const { onPriceForecastChange, onChange } = renderSection({
+      discovery: noInverterDetected,
+      priceForecastEntity: 'sensor.found',
+    });
+
+    expect(section()).toHaveTextContent('1/1 configured');
+    await user.click(section());
+    await user.clear(screen.getByDisplayValue('sensor.found'));
+
+    expect(onPriceForecastChange).toHaveBeenCalledWith('');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('shows that no sensor was found', () => {
+    renderSection({ discovery: noInverterDetected });
+    expect(section()).toHaveTextContent('0/1 configured');
+  });
+
+  it('is not offered for Octopus, whose prices are not spot-based', () => {
+    renderSection({ provider: 'octopus' });
+    expect(screen.queryByRole('button', { name: /^Price Forecast/ })).not.toBeInTheDocument();
   });
 });

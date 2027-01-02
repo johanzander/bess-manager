@@ -258,6 +258,8 @@ def test_untrusted_sensor_drops_the_forecast_and_warns() -> None:
     assert check["status"] == "WARNING"
     assert check["required"] is False
     assert "price area" in check["checks"][0]["error"]
+    # Settings looks the status up by this key to mark the sensor's section.
+    assert check["checks"][0]["key"] == "price_forecast"
 
 
 def test_failed_read_keeps_the_forecast_and_warns() -> None:

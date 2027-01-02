@@ -4,6 +4,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '../ui/tabs';
 import { INTEGRATIONS, INVERTER_INTEGRATION_IDS, SHARED_INTEGRATION_IDS } from '../../lib/sensorDefinitions';
 import type { IntegrationDef, PerPlatformSensors } from '../../lib/sensorDefinitions';
 import type { HealthStatus } from '../../types';
+import type { PricingForm } from './PricingFormSection';
 
 // ---------------------------------------------------------------------------
 // Inverter form (owned here — used by wizard and settings pages)
@@ -112,6 +113,22 @@ export interface DiscoveryResult {
   vatMultiplier: number | null;
   pricingDefaults?: Record<string, number>;
 }
+
+/** Listed like the shared integrations but kept out of INTEGRATIONS: its value
+ * is an energy provider setting, not an entry in the sensor map (#927). */
+const PRICE_FORECAST: IntegrationDef = {
+  id: 'price_forecast',
+  name: 'Price Forecast',
+  required: false,
+  description:
+    "Lets BESS plan for tomorrow before its prices are published, usually around 13:00. Finds the spotforecast.eu and EpexPredictor integrations. The sensor must be for your price area; its currency, VAT and fees don't matter. Leave empty to turn off.",
+  sensorGroups: [
+    {
+      name: 'Forecast',
+      sensors: [{ key: 'price_forecast', label: 'Price Forecast Sensor', required: false }],
+    },
+  ],
+};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -222,6 +239,11 @@ interface Props {
   // Inverter selection
   inverterForm: InverterForm;
   onInverterChange: (f: InverterForm) => void;
+  /** Energy provider; Octopus prices are not spot-based, so it has no price forecast. */
+  provider: PricingForm['provider'];
+  /** Sensor with tomorrow's estimated prices, used until the real ones exist; '' = off (#927). */
+  priceForecastEntity: string;
+  onPriceForecastChange: (entity: string) => void;
   // Wizard mode — pass discovery result
   discovery?: DiscoveryResult | null;
   // Settings mode — pass health status map
@@ -232,7 +254,7 @@ interface Props {
 // Component
 // ---------------------------------------------------------------------------
 
-export function SensorConfigSection({ sensors, onChange, inverterForm, onInverterChange, discovery, sensorStatus = {} }: Props) {
+export function SensorConfigSection({ sensors, onChange, inverterForm, onInverterChange, provider, priceForecastEntity, onPriceForecastChange, discovery, sensorStatus = {} }: Props) {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const wizardMode = discovery != null;
 
@@ -351,6 +373,9 @@ export function SensorConfigSection({ sensors, onChange, inverterForm, onInverte
     if (INVERTER_IDS.has(intg.id)) return false;
     return true;
   });
+  const listedIntegrations = provider === 'octopus'
+    ? sharedIntegrations
+    : [PRICE_FORECAST, ...sharedIntegrations];
 
   return (
     <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden">
@@ -659,14 +684,17 @@ export function SensorConfigSection({ sensors, onChange, inverterForm, onInverte
 
       {/* ── Shared Integration Sensor Lists ─────────────────────────── */}
       <div className="divide-y divide-gray-100 dark:divide-gray-700/50">
-        {sharedIntegrations.map(intg => {
-          const sensorMap = getSensorsForIntegration(intg, sensors);
+        {listedIntegrations.map(intg => {
+          const isPriceForecast = intg.id === PRICE_FORECAST.id;
+          const sensorMap: Record<string, string> = isPriceForecast
+            ? { price_forecast: priceForecastEntity }
+            : getSensorsForIntegration(intg, sensors);
           const counts = integrationSensorCounts(intg, sensorMap);
           const expanded = expandedIds.has(intg.id);
           const isFullyConfigured = counts.total > 0 && counts.configured === counts.total;
 
           const statusDot = wizardMode
-            ? discoveryDot(intg, isIntegrationFound(intg.id, discovery, sensors), counts)
+            ? discoveryDot(intg, isPriceForecast ? !!priceForecastEntity : isIntegrationFound(intg.id, discovery, sensors), counts)
             : healthDot(intg, sensorMap, sensorStatus);
 
           return (
@@ -741,7 +769,9 @@ export function SensorConfigSection({ sensors, onChange, inverterForm, onInverte
                               type="text"
                               value={val}
                               placeholder={isMissing ? 'Not detected — enter entity ID' : ''}
-                              onChange={e => handleSensorChange(intg.id, s.key, e.target.value)}
+                              onChange={e => isPriceForecast
+                                ? onPriceForecastChange(e.target.value)
+                                : handleSensorChange(intg.id, s.key, e.target.value)}
                               className={`flex-1 text-xs px-2 py-1 rounded border font-mono ${
                                 isMissing && s.required
                                   ? 'border-orange-300 dark:border-orange-600 bg-white dark:bg-gray-800 text-orange-700 dark:text-orange-300 placeholder-orange-400'

@@ -20,7 +20,6 @@ const BASE_FORM: PricingForm = {
   octopusPowerDownExportMinutes: 15,
   octopusPowerDownEventsEntity: '',
   entsoeEntity: '',
-  priceForecastEntity: '',
   area: '',
   markupRate: 0,
   vatMultiplier: 1.25,
@@ -205,26 +204,5 @@ describe('PricingFormSection', () => {
       render(<PricingFormSection form={{ ...BASE_FORM, provider: 'octopus' }} onChange={vi.fn()} />);
       expect(screen.queryByText('Time-of-Day Grid Tariff')).not.toBeInTheDocument();
     });
-  });
-});
-
-describe('PricingFormSection price forecast sensor', () => {
-  it('lets the user change or clear the sensor', () => {
-    const onChange = vi.fn();
-    render(
-      <PricingFormSection
-        form={{ ...BASE_FORM, provider: 'nordpool_official', priceForecastEntity: 'sensor.found' }}
-        onChange={onChange}
-      />,
-    );
-    const field = screen.getByLabelText(/Price forecast sensor/i);
-    expect(field).toHaveValue('sensor.found');
-    fireEvent.change(field, { target: { value: '' } });
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ priceForecastEntity: '' }));
-  });
-
-  it('is not offered for Octopus, whose prices are not spot-based', () => {
-    render(<PricingFormSection form={{ ...BASE_FORM, provider: 'octopus' }} onChange={vi.fn()} />);
-    expect(screen.queryByLabelText(/Price forecast sensor/i)).not.toBeInTheDocument();
   });
 });

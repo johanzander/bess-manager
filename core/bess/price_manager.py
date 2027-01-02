@@ -1151,6 +1151,8 @@ class PriceManager:
                 "checks": [
                     {
                         "name": "Price Forecast Sensor",
+                        # Colours the section in Settings → Integrations
+                        "key": "price_forecast",
                         "status": "WARNING",
                         "error": f"Price forecast not updated: {self._forecast_error}",
                         "value": "N/A",

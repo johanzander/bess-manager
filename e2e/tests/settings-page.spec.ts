@@ -288,6 +288,31 @@ test.describe('Settings Page', () => {
   });
 });
 
+test.describe('Price forecast sensor on the Integrations tab (#927)', () => {
+  test('can be set and cleared with the Integrations tab Save button', async ({ page }) => {
+    await page.goto('/settings');
+    await expect(page.getByText('Loading settings')).not.toBeVisible({ timeout: 15_000 });
+
+    const section = page.getByRole('button', { name: /^Price Forecast/ });
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    const savedEntity = async () =>
+      (await (await page.request.get('/api/settings')).json()).energyProvider.priceForecast.entity;
+
+    await expect(section).toContainText('0/1 configured');
+    await section.click();
+    const field = section.locator('xpath=..').locator('input');
+
+    await field.fill('sensor.my_forecast');
+    await save.click();
+    await expect.poll(savedEntity).toBe('sensor.my_forecast');
+
+    await expect(save).toBeDisabled();
+    await field.fill('');
+    await save.click();
+    await expect.poll(savedEntity).toBe('');
+  });
+});
+
 test.describe('Control mode persists when saved from the Integrations tab (#787)', () => {
   // The Control Mode (TOU/VPP) toggle renders on the Integrations tab
   // alongside the platform picker and that platform's sensor list — it needs

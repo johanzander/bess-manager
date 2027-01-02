@@ -18,8 +18,6 @@ export interface PricingForm {
   octopusPowerDownExportMinutes: number;
   octopusPowerDownEventsEntity: string;
   entsoeEntity: string;
-  /** Sensor with tomorrow's estimated prices, used until the real ones exist; '' = off (#927). */
-  priceForecastEntity: string;
   area: string;
   markupRate: number;
   vatMultiplier: number;
@@ -237,19 +235,6 @@ export function PricingFormSection({ form, onChange, powerDownCalendarDisabledBy
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {txtInput('Currency', form.currency, () => {}, 'Auto-detected…', { readOnly: true })}
             </div>
-          </div>
-        )}
-
-        {!isOctopus && (
-          <div className="pt-2 border-t border-gray-200 dark:border-gray-700 space-y-2">
-            {txtInput('Price forecast sensor (optional)', form.priceForecastEntity,
-              v => onChange({ ...form, priceForecastEntity: v }), 'sensor.…')}
-            <p className="text-xs text-gray-500 dark:text-gray-400">
-              Lets BESS plan for tomorrow before its prices are published, usually around 13:00.
-              Sensors from the spotforecast.eu and EpexPredictor integrations are found
-              automatically. Currency, VAT and fees in the sensor don&apos;t matter, but it must
-              be for your price area. Leave empty to turn off.
-            </p>
           </div>
         )}
       </SectionCard>

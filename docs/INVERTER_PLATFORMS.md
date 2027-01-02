@@ -77,6 +77,40 @@ declares which it supports, mapped to BESS sensor keys): **charge window**
 | `solis_modbus` | TX-Modbus | SM-Period-lists (6 charge + 6 discharge) | `SolisModbusController` | `_SOLIS_TOU_MARKER_SUFFIX` (`time_entity_43711`) | `SOLIS_SUFFIX_MAP` + `SOLIS_DICT_EMBEDDED_SUFFIX_MAP` |
 | `huawei_solar_luna2000` | TX-Vendor-service | SM-Period-lists | `HuaweiController` | `_HUAWEI_BATTERY_MARKER_SUFFIX` (`storage_working_mode_settings`) | `HUAWEI_SUFFIX_MAP` |
 
+### What the user's controls guarantee
+
+The discharge inhibit, fuse protection and force mode are promises to the user,
+and each platform keeps a different part of them. `test_control_promises.py`
+reads this table and runs every row against the real write path, so a change in
+either one fails until both agree. A new platform needs a row.
+
+- **Discharge inhibit** — while it is on, the battery does not serve the house
+  or a charging car, whatever the plan says. "Held" means every plan type; a
+  listed intent is a known gap; "Not held" means the inverter's own self-use
+  keeps covering the load.
+- **Charge power** — whether a quarter's grid charging runs at the planned
+  power. The plan keeps charging under the fuse limit by lowering that power, so
+  where it is not controlled, a throttled quarter can exceed the limit.
+- **Live fuse guard** — whether charging is also throttled against measured
+  load. Without it, fuse protection relies on the forecast.
+- **Force modes not offered** — modes the platform cannot run as described.
+
+| Platform | Control mode | Discharge inhibit | Charge power | Live fuse guard | Force modes not offered |
+|---|---|---|---|---|---|
+| `growatt_server_min` | tou | Held | Planned | Yes | None |
+| `solax_modbus_growatt_min` | tou | Held | Planned | Yes | None |
+| `solax_modbus_growatt_min` | vpp | Held, except `SOLAR_EXPORT`, `BATTERY_EXPORT` ([#1006](https://github.com/johanzander/bess-manager/issues/1006)) | Planned | No | None |
+| `solax_modbus_growatt_sph` | vpp | Held, except `SOLAR_EXPORT`, `BATTERY_EXPORT` ([#1006](https://github.com/johanzander/bess-manager/issues/1006)) | Planned | No | None |
+| `solax_modbus_native` | vpp | Not held: a forced export stops, but self-use resumes | Planned | No | `LOAD_SUPPORT`, `IDLE` |
+| `growatt_server_sph` | tou | Not held: no per-period discharge control | Not controlled | No | None |
+| `solis_modbus` | tou | Not held: no per-period discharge control | Not controlled | No | `BATTERY_EXPORT`, `IDLE` |
+| `huawei_solar_luna2000` | tou | Not held: no per-period discharge control | Not controlled | No | `BATTERY_EXPORT` |
+
+Native SolaX offers no `LOAD_SUPPORT` because its rate is a forced power, not a
+ceiling. Huawei's export slot is its load-support slot (#925). Solis builds
+export slots and holds from the plan's own periods. A planned standby
+hold is such a slot, so it holds with or without the inhibit.
+
 ### Bring-your-own integration
 
 BESS reaches your inverter through whatever Home Assistant integration you

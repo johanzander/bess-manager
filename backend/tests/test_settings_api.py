@@ -921,6 +921,148 @@ class TestPatchSettingsPowerMonitoringValidation:
         assert response.status_code == 200
 
 
+_PHASE_SENSORS = {
+    "current_l1": "sensor.current_l1",
+    "current_l2": "sensor.current_l2",
+    "current_l3": "sensor.current_l3",
+}
+
+
+class TestPatchSettingsChargeRateOnlyWhereThrottled:
+    """The charge-rate entity is needed only where the real-time fuse guard
+    runs. Elsewhere fuse protection is the planner's import cap, which never
+    reads it (#1011)."""
+
+    @staticmethod
+    def _configure(
+        ctrl: MagicMock, platform: str, control_mode: str, fuse_enabled: bool
+    ) -> dict:
+        data: dict = ctrl.settings_store.data
+        data["inverter"] = {"platform": platform, "control_mode": control_mode}
+        data["sensors"]["platform"] = platform
+        data["sensors"]["shared"] = dict(_PHASE_SENSORS)
+        data["home"]["power_monitoring_enabled"] = fuse_enabled
+        return data
+
+    @pytest.mark.parametrize(
+        ("platform", "control_mode"),
+        [
+            ("solax_modbus_growatt_min", "vpp"),
+            ("solax_modbus_growatt_sph", "vpp"),
+            ("growatt_server_sph", "tou"),
+            ("solax_modbus_native", "tou"),
+            ("solis_modbus", "tou"),
+            ("huawei_solar_luna2000", "tou"),
+        ],
+    )
+    def test_planning_only_platform_needs_no_charge_rate(
+        self, mock_controller: MagicMock, platform: str, control_mode: str
+    ) -> None:
+        data = self._configure(mock_controller, platform, control_mode, False)
+        response = _client.patch(
+            "/api/settings", json={"home": {"powerMonitoringEnabled": True}}
+        )
+        assert response.status_code == 200
+        assert data["home"]["power_monitoring_enabled"] is True
+
+    @pytest.mark.parametrize(
+        "platform", ["growatt_server_min", "solax_modbus_growatt_min"]
+    )
+    def test_throttling_platform_still_needs_charge_rate(
+        self, mock_controller: MagicMock, platform: str
+    ) -> None:
+        data = self._configure(mock_controller, platform, "tou", False)
+        response = _client.patch(
+            "/api/settings", json={"home": {"powerMonitoringEnabled": True}}
+        )
+        assert response.status_code == 422
+        assert "battery_charging_power_rate" in response.json()["detail"]
+        assert data["home"]["power_monitoring_enabled"] is False
+
+    def test_planning_only_platform_still_needs_phase_sensors(
+        self, mock_controller: MagicMock
+    ) -> None:
+        data = self._configure(
+            mock_controller, "solax_modbus_growatt_min", "vpp", False
+        )
+        del data["sensors"]["shared"]["current_l3"]
+        response = _client.patch(
+            "/api/settings", json={"home": {"powerMonitoringEnabled": True}}
+        )
+        assert response.status_code == 422
+        assert "current_l3" in response.json()["detail"]
+
+    def test_sensors_can_be_saved_on_vpp_with_fuse_protection_on(
+        self, mock_controller: MagicMock
+    ) -> None:
+        data = self._configure(mock_controller, "solax_modbus_growatt_min", "vpp", True)
+        sensors = {
+            **data["sensors"],
+            "solax_modbus_growatt_min": {"battery_soc": "sensor.soc"},
+        }
+        response = _client.patch("/api/settings", json={"sensors": sensors})
+        assert response.status_code == 200
+
+    def test_switching_to_tou_without_charge_rate_is_rejected(
+        self, mock_controller: MagicMock
+    ) -> None:
+        """The switch starts the real-time guard, which reads the entity."""
+        data = self._configure(mock_controller, "solax_modbus_growatt_min", "vpp", True)
+        response = _client.patch(
+            "/api/settings",
+            json={
+                "inverter": {
+                    "platform": "solax_modbus_growatt_min",
+                    "controlMode": "tou",
+                }
+            },
+        )
+        assert response.status_code == 422
+        assert "battery_charging_power_rate" in response.json()["detail"]
+        assert data["inverter"]["control_mode"] == "vpp"
+        mock_controller.system.switch_control_mode.assert_not_called()
+
+    def test_switching_to_tou_with_the_entity_in_the_same_save(
+        self, mock_controller: MagicMock
+    ) -> None:
+        data = self._configure(mock_controller, "solax_modbus_growatt_min", "vpp", True)
+        response = _client.patch(
+            "/api/settings",
+            json={
+                "inverter": {
+                    "platform": "solax_modbus_growatt_min",
+                    "controlMode": "tou",
+                },
+                "sensors": {
+                    **data["sensors"],
+                    "solax_modbus_growatt_min": {
+                        "battery_charging_power_rate": "number.ems_charging_rate"
+                    },
+                },
+            },
+        )
+        assert response.status_code == 200
+        assert data["inverter"]["control_mode"] == "tou"
+
+    def test_unchanged_inverter_is_not_revalidated(
+        self, mock_controller: MagicMock
+    ) -> None:
+        """Every Battery-tab save carries the inverter section, so an install
+        already missing the entity must still be able to save it."""
+        self._configure(mock_controller, "solax_modbus_growatt_min", "tou", True)
+        response = _client.patch(
+            "/api/settings",
+            json={
+                "battery": {"minSoc": 15},
+                "inverter": {
+                    "platform": "solax_modbus_growatt_min",
+                    "controlMode": "tou",
+                },
+            },
+        )
+        assert response.status_code == 200
+
+
 # ===========================================================================
 # PATCH /api/settings — consumption strategy gating
 # ===========================================================================

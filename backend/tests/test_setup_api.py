@@ -795,6 +795,27 @@ class TestSetupComplete:
         call_args = complete_controller.settings_store.save_all.call_args[0][0]
         assert call_args["home"]["power_monitoring_enabled"] is True
 
+    @pytest.mark.parametrize(
+        ("control_mode", "expected_status"), [("vpp", 200), ("tou", 422)]
+    )
+    def test_charge_rate_entity_needed_only_where_bess_throttles(
+        self,
+        complete_controller: MagicMock,
+        control_mode: str,
+        expected_status: int,
+    ) -> None:
+        """A clean Growatt VPP install has the phase sensors but not the
+        charge-rate entity, which solax_modbus ships disabled (#1011)."""
+        complete_controller.settings_store.data["sensors"] = {}
+        payload = _full_wizard_payload(
+            inverterPlatform="solax_modbus_growatt_min",
+            inverterControlMode=control_mode,
+        )
+        payload["sensors"]["platform"] = "solax_modbus_growatt_min"
+        del payload["sensors"]["shared"]["battery_charging_power_rate"]
+        resp = _client.post("/api/setup/complete", json=payload)
+        assert resp.status_code == expected_status
+
     def test_rejects_invalid_sensor_entity_ids(self, complete_controller):
         payload = _full_wizard_payload(
             sensors={
@@ -1677,3 +1698,35 @@ class TestSetupCompleteModelInvariantsNotPersisted:
         assert complete_controller.settings_store.data == before
         assert home.safety_margin == 1.0
         complete_controller.system.switch_inverter_platform.assert_not_called()
+
+
+class TestDiscoverReportsRealtimeFuseGuard:
+    """The wizard picks a platform and control mode before anything is saved,
+    so discovery must say where the real-time fuse guard runs (#1011)."""
+
+    def test_modes_per_platform(self) -> None:
+        ctrl = _make_discover_controller(deepcopy(_PRE_EXISTING_STORE))
+        integrations: dict = {
+            "growatt_found": False,
+            "growatt_device_id": None,
+            "huawei_found": False,
+            "solax_found": False,
+            "nordpool_found": False,
+            "nordpool_area": None,
+            "nordpool_config_entry_id": None,
+            "octopus_found": False,
+            "detected_inverter_platforms": [],
+            "currency": None,
+            "vat_multiplier": None,
+        }
+        resp = TestDiscoverLocaleDefaults()._run_discover(ctrl, integrations)
+        assert resp.status_code == 200
+        assert resp.json()["realtimeFuseGuardModes"] == {
+            "growatt_server_min": ["tou", "vpp"],
+            "growatt_server_sph": [],
+            "solax_modbus_growatt_min": ["tou"],
+            "solax_modbus_growatt_sph": [],
+            "solax_modbus_native": [],
+            "solis_modbus": [],
+            "huawei_solar_luna2000": [],
+        }

@@ -135,14 +135,15 @@ interface Props {
   onChange: (f: HomeForm) => void;
   sensors?: Record<string, string>;
   /** Backend capability (#901): false when the active platform/control mode
-   *  cannot throttle charging in real time. Undefined (setup wizard) shows nothing. */
+   *  cannot throttle charging in real time. Undefined while it is still loading. */
   realtimeFuseGuardSupported?: boolean;
 }
 
 export function HomeFormSection({ form, onChange, sensors, realtimeFuseGuardSupported }: Props) {
   const avgGridImportSensorConfigured = Boolean(sensors?.['48h_avg_grid_import']);
   const localLoadSensorConfigured = Boolean(sensors?.['local_load_power']);
-  const chargeRateSensorConfigured = Boolean(sensors?.['battery_charging_power_rate']);
+  const chargeRateSensorMissing = realtimeFuseGuardSupported !== false
+    && !sensors?.['battery_charging_power_rate'];
   const currentSensorsConfigured = form.phaseCount === 1
     ? Boolean(sensors?.['current_l1'])
     : Boolean(sensors?.['current_l1']) && Boolean(sensors?.['current_l2']) && Boolean(sensors?.['current_l3']);
@@ -217,13 +218,13 @@ export function HomeFormSection({ form, onChange, sensors, realtimeFuseGuardSupp
         title="Fuse Protection"
         description="Keeps the household within its fuse limit two ways: the day-ahead schedule plans grid import against it (and export too, if you choose), and real-time monitoring throttles battery charging if a phase runs hot. Enable to configure."
       >
-        {!chargeRateSensorConfigured && (
+        {chargeRateSensorMissing && (
           <p className="text-xs text-amber-600 dark:text-amber-400">
-            Fuse protection requires a <strong>Battery Charging Power Rate</strong> entity, which is not
-            available on all inverter platforms (e.g. Growatt SPH).
+            Fuse protection requires the <strong>Battery Charging Power Rate</strong> entity to be configured
+            in the <strong>Integrations</strong> tab first, because BESS throttles charging through it.
           </p>
         )}
-        {chargeRateSensorConfigured && !currentSensorsConfigured && (
+        {!chargeRateSensorMissing && !currentSensorsConfigured && (
           <p className="text-xs text-amber-600 dark:text-amber-400">
             Fuse protection requires {form.phaseCount === 1 ? 'the' : 'all three'} phase current
             sensor{form.phaseCount === 1 ? '' : 's'} ({form.phaseCount === 1 ? 'Current L1' : 'Current L1/L2/L3'})
@@ -240,7 +241,7 @@ export function HomeFormSection({ form, onChange, sensors, realtimeFuseGuardSupp
         )}
         {toggle('Enable fuse protection', form.powerMonitoringEnabled,
           v => onChange({ ...form, powerMonitoringEnabled: v }),
-          { disabled: !form.powerMonitoringEnabled && (!chargeRateSensorConfigured || !currentSensorsConfigured) })}
+          { disabled: !form.powerMonitoringEnabled && (chargeRateSensorMissing || !currentSensorsConfigured) })}
         <div className="pt-1">
           {radioGroup(
             'Phase count',

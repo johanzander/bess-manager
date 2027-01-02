@@ -307,15 +307,12 @@ test.describe('Setup Wizard', () => {
     skipIfPricingStepBlocked()
     // SPH lacks local_load_power; SolaX native has it (as house_load)
     const platformsWithoutLocalLoad = ['growatt_server_sph'];
-    const platformsWithoutChargeRate = ['growatt_server_sph', 'solax_modbus_native', 'solis_modbus'];
     const expectLoadPowerAvgDisabled = platformsWithoutLocalLoad.includes(expected.inverterPlatform);
-    // Fuse protection also needs phase-current sensors (current_l1/l2/l3) discovered,
-    // independent of the platform's charge-rate-control capability — a platform that
-    // supports charge rate control can still lack phase sensors on an install with no
-    // CT clamps configured. Most fixtures provide both; noPhaseSensors opts a scenario
-    // out explicitly instead of overloading the (separately-purposed) phaseCount field.
-    const expectFuseDisabled =
-      platformsWithoutChargeRate.includes(expected.inverterPlatform) || expected.noPhaseSensors === true;
+    // Every platform can use fuse protection once the phase-current sensors are found:
+    // where BESS cannot throttle charging it is planning-only and needs no charge-rate
+    // entity (#1011). noPhaseSensors opts out scenarios with no CT clamps explicitly
+    // instead of overloading the (separately-purposed) phaseCount field.
+    const expectFuseDisabled = expected.noPhaseSensors === true;
 
     await page.goto('/setup');
     await expectActiveStep(page, 1);
@@ -336,7 +333,6 @@ test.describe('Setup Wizard', () => {
       await expect(loadPowerAvgRadio).toBeEnabled();
     }
 
-    // Fuse protection toggle should be disabled on platforms without charge rate control
     const fuseToggle = page.getByRole('switch', { name: /Enable fuse protection/i });
     if (expectFuseDisabled) {
       await expect(fuseToggle).toBeDisabled();
@@ -422,6 +418,7 @@ test.describe('Setup Wizard', () => {
           sensors: { current_l1: 'sensor.current_l1', current_l2: 'sensor.current_l2' },
           platformSensors: { growatt_server_min: growattRequiredSensors },
           missingSensors: [],
+          realtimeFuseGuardModes: { growatt_server_min: ['tou', 'vpp'] },
           detectedInverterPlatforms: ['growatt_server_min'],
           detectedPhaseCount: 2,
           currency: 'SEK',
@@ -537,6 +534,7 @@ test.describe('Setup Wizard — undetected inverter platform', () => {
     sensors: {},
     platformSensors: {},
     missingSensors: [],
+    realtimeFuseGuardModes: {},
     detectedInverterPlatforms: [],
     detectedPhaseCount: null,
     currency: 'SEK',

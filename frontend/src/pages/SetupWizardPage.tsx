@@ -86,6 +86,8 @@ const SetupWizardPage: React.FC = () => {
   // that detects nothing falls back to what the user actually picked.
   const selectedPlatformRef = useRef<string>(inverterForm.inverterPlatform);
   selectedPlatformRef.current = inverterForm.inverterPlatform;
+  const selectedControlModeRef = useRef(inverterForm.controlMode ?? 'tou');
+  selectedControlModeRef.current = inverterForm.controlMode ?? 'tou';
 
   const [homeForm, setHomeForm] = useState<HomeForm>({
     consumption: 3.5,
@@ -270,13 +272,15 @@ const SetupWizardPage: React.FC = () => {
       // required sensors are actually present -- never on a wizard re-run
       // for an already-configured system, where this could silently
       // override a choice the user already made.
-      const chargeRateSensorFound = !!getActiveSensorsFlat(newSensors).battery_charging_power_rate;
+      // Needed only where BESS throttles charging through it (#1011).
+      const planningOnly = d.realtimeFuseGuardModes[platform]?.includes(selectedControlModeRef.current) === false;
+      const chargeRateSensorOk = planningOnly || !!getActiveSensorsFlat(newSensors).battery_charging_power_rate;
       // Only auto-enable when EVERY phase sensor for the resolved phase count
       // was found -- current_l1 alone (detectedPhaseCount >= 1) is not enough
       // for a 3-phase install (see get_current_phase_loads_w, which crashes
       // on a None current_l2/l3 read otherwise).
       const allPhaseSensorsFound = d.detectedPhaseCount === 3 || d.detectedPhaseCount === 1;
-      if (wizardNeededRef.current && chargeRateSensorFound && allPhaseSensorsFound) {
+      if (wizardNeededRef.current && chargeRateSensorOk && allPhaseSensorsFound) {
         setHomeForm(f => ({ ...f, powerMonitoringEnabled: true }));
       }
 
@@ -783,7 +787,13 @@ const SetupWizardPage: React.FC = () => {
               </p>
             </div>
 
-            <HomeFormSection form={homeForm} onChange={setHomeForm} sensors={getActiveSensorsFlat(sensors)} />
+            <HomeFormSection
+              form={homeForm}
+              onChange={setHomeForm}
+              sensors={getActiveSensorsFlat(sensors)}
+              realtimeFuseGuardSupported={discovery?.realtimeFuseGuardModes[inverterForm.inverterPlatform]
+                ?.includes(inverterForm.controlMode ?? 'tou')}
+            />
 
             <div className="flex justify-between pt-2">
               <button onClick={() => setStep(3)}

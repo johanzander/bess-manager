@@ -526,6 +526,22 @@ class BatterySystemManager:
         """
         return self._supports_charge_rate_control
 
+    @classmethod
+    def realtime_fuse_guard_supported_for(cls, inverter: dict) -> bool:
+        """`realtime_fuse_guard_supported` for an ``inverter`` settings section
+        that is not running yet (setup wizard, a settings save being
+        validated). Reads the same controller capability.
+        """
+        platform = inverter.get("platform")
+        if not platform:
+            return False
+        controller = cls._build_inverter_controller(
+            platform,
+            cls._resolve_control_mode({"inverter": inverter}, platform),
+            BatterySettings(),
+        )
+        return controller.supports_charge_rate_control
+
     def _sync_power_monitor(self) -> None:
         """Make the monitor exist exactly when fuse protection is enabled and
         `realtime_fuse_guard_supported` holds.
@@ -597,25 +613,30 @@ class BatterySystemManager:
         """
         if not self.inverter_platform:
             return None
+        return self._build_inverter_controller(
+            self.inverter_platform, self.control_mode, self.battery_settings
+        )
 
-        if self.inverter_platform == "growatt_server_sph":
-            return GrowattSphController(battery_settings=self.battery_settings)
-        if self.inverter_platform == "solax_modbus_native":
-            return SolaxController(battery_settings=self.battery_settings)
-        if self.inverter_platform == "solis_modbus":
-            return SolisModbusController(battery_settings=self.battery_settings)
-        if self.inverter_platform == "huawei_solar_luna2000":
-            return HuaweiController(battery_settings=self.battery_settings)
-        if self.inverter_platform == "solax_modbus_growatt_sph":
-            return SolaxModbusGrowattSphController(
-                battery_settings=self.battery_settings
-            )
-        if self.inverter_platform == "solax_modbus_growatt_min":
+    @staticmethod
+    def _build_inverter_controller(
+        platform: str, control_mode: str, battery_settings: BatterySettings
+    ) -> InverterController:
+        """Build the controller that runs ``platform`` in ``control_mode``."""
+        if platform == "growatt_server_sph":
+            return GrowattSphController(battery_settings=battery_settings)
+        if platform == "solax_modbus_native":
+            return SolaxController(battery_settings=battery_settings)
+        if platform == "solis_modbus":
+            return SolisModbusController(battery_settings=battery_settings)
+        if platform == "huawei_solar_luna2000":
+            return HuaweiController(battery_settings=battery_settings)
+        if platform == "solax_modbus_growatt_sph":
+            return SolaxModbusGrowattSphController(battery_settings=battery_settings)
+        if platform == "solax_modbus_growatt_min":
             return SolaxModbusGrowattController(
-                battery_settings=self.battery_settings,
-                control_mode=self.control_mode,
+                battery_settings=battery_settings, control_mode=control_mode
             )
-        return GrowattMinController(battery_settings=self.battery_settings)
+        return GrowattMinController(battery_settings=battery_settings)
 
     def switch_inverter_platform(self, platform: str) -> None:
         """Switch the inverter controller to a different platform at runtime.

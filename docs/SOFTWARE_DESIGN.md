@@ -496,13 +496,13 @@ BSM exposes this as `realtime_fuse_guard_supported` (#901), the one declaration 
 
 The frontend disables UI features based on **sensor presence**, which correlates with platform capabilities: if the platform lacks charge rate control, the corresponding sensor entity won't exist after discovery. This avoids needing a dedicated capabilities API endpoint — the sensor config already carries the signal.
 
-- Fuse protection toggle: disabled when `battery_charging_power_rate` sensor is not configured
+- Fuse protection toggle: disabled when the phase-current sensors are not configured, or when `battery_charging_power_rate` is not configured and the real-time guard would use it (see below)
 - load_power_7d_avg consumption strategy: disabled when `local_load_power` sensor is not configured
 - HA Statistics strategy: disabled when `lifetime_load_consumption` sensor is not configured
 
 Sensor-based gating is the right default. A dedicated capabilities API should only be introduced when the frontend needs to gate on something that doesn't map to sensor presence.
 
-Growatt VPP mode is such a case. The `battery_charging_power_rate` entity exists there (it is the TOU-mode register), but the controller never throttles it. The Fuse Protection card therefore reads `realtimeFuseGuardSupported` from `GET /api/settings` and shows a "planning-only protection" note when it is false (#901). The toggle stays enabled, because the DP's import cap still applies.
+The real-time fuse guard is such a case. On Growatt VPP, `battery_charging_power_rate` is the TOU-mode register: it may or may not be mapped, and the controller never throttles it. The Fuse Protection card therefore reads `realtimeFuseGuardSupported` from `GET /api/settings`. When it is false, the card shows a "planning-only protection" note (#901) and does not ask for the entity, because the DP's import cap never reads it (#1011). The setup wizard selects a platform and control mode before anything is saved, so it reads `realtimeFuseGuardModes` (platform -> control modes with the guard) from `POST /api/setup/discover` instead. The API applies the same rule through `BatterySystemManager.realtime_fuse_guard_supported_for()`, and checks it again when a platform or control-mode switch starts the guard. All of them derive from the controller's `supports_charge_rate_control`.
 
 #### Evolution Path
 

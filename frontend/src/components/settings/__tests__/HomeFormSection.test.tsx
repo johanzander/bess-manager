@@ -86,3 +86,34 @@ describe('HomeFormSection export limit (#910)', () => {
     expect(screen.queryByRole('switch', EXPORT_TOGGLE)).not.toBeInTheDocument();
   });
 });
+
+const PHASE_SENSORS = { current_l1: 'sensor.l1', current_l2: 'sensor.l2', current_l3: 'sensor.l3' };
+
+describe('HomeFormSection fuse protection requirements (#1011)', () => {
+  const renderOff = (sensors: Record<string, string>, realtimeFuseGuardSupported: boolean) => {
+    render(
+      <HomeFormSection
+        form={{ ...BASE_FORM, powerMonitoringEnabled: false }}
+        onChange={vi.fn()}
+        sensors={sensors}
+        realtimeFuseGuardSupported={realtimeFuseGuardSupported}
+      />,
+    );
+    return screen.getByRole('switch', { name: 'Enable fuse protection' });
+  };
+
+  it('can be enabled without the charge-rate entity when protection is planning-only', () => {
+    expect(renderOff(PHASE_SENSORS, false)).toBeEnabled();
+    expect(screen.queryByText('Battery Charging Power Rate')).not.toBeInTheDocument();
+  });
+
+  it('needs the charge-rate entity where the real-time guard runs', () => {
+    expect(renderOff(PHASE_SENSORS, true)).toBeDisabled();
+    expect(screen.getByText('Battery Charging Power Rate')).toBeInTheDocument();
+  });
+
+  it('still needs the phase sensors when protection is planning-only', () => {
+    expect(renderOff({ current_l1: 'sensor.l1' }, false)).toBeDisabled();
+    expect(screen.getByText(/phase current/i)).toBeInTheDocument();
+  });
+});

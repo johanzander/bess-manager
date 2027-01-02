@@ -93,6 +93,8 @@ export interface DiscoveryResult {
   sensors: Record<string, string>;
   platformSensors?: Record<string, Record<string, string>>;
   missingSensors: string[];
+  /** Control modes in which each platform runs the real-time fuse guard (#1011). */
+  realtimeFuseGuardModes: Record<string, string[]>;
   /**
    * Sensor keys left unmapped because their only matching HA entity is
    * disabled (#549).  Distinct from missingSensors: the entity exists, it

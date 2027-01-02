@@ -40,6 +40,7 @@ from loguru import logger
 from pydantic import AwareDatetime
 
 from core.bess import time_utils
+from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.best_start import find_best_start
 from core.bess.dp_battery_algorithm import has_value_cell_below
 from core.bess.exceptions import SystemConfigurationError
@@ -62,6 +63,7 @@ from core.bess.settings import (
     validate_grid_tariff,
 )
 from core.bess.settings_store import (
+    VALID_CONTROL_MODES,
     VALID_GRID_POWER_POLARITIES,
     VALID_PLATFORMS,
     flatten_sensors,
@@ -151,10 +153,11 @@ def _strip_empty_sensor_values(sensors: dict) -> dict:
 
 
 def _validate_power_monitoring_sensors(
-    home_section: dict, active_sensors: dict
+    home_section: dict, active_sensors: dict, inverter_section: dict
 ) -> None:
     """Raise HTTPException(422) if power monitoring is being enabled without
-    the phase-current sensors its phase_count requires.
+    the phase-current sensors its phase_count requires, or without the
+    charge-rate entity on a platform where the real-time guard throttles it.
 
     Mirrors the frontend gating in HomeFormSection.tsx/SetupWizardPage.tsx —
     this is the server-side backstop so the API itself refuses the invalid
@@ -172,7 +175,8 @@ def _validate_power_monitoring_sensors(
             "current_l3",
         ]
     )
-    required_keys = [*required_keys, "battery_charging_power_rate"]
+    if BatterySystemManager.realtime_fuse_guard_supported_for(inverter_section):
+        required_keys = [*required_keys, "battery_charging_power_rate"]
     missing = [k for k in required_keys if not active_sensors.get(k)]
     if missing:
         raise HTTPException(
@@ -606,6 +610,12 @@ async def patch_settings(updates: dict):
     from app import bess_controller
 
     try:
+        stored_inverter = bess_controller.settings_store.get_section("inverter")
+        effective_inverter = {
+            **stored_inverter,
+            **convert_keys_to_snake_case(updates.get("inverter") or {}),
+        }
+
         for camel_key, section_data in updates.items():
             store_key = _SECTION_MAP.get(camel_key)
             if store_key is None:
@@ -699,7 +709,9 @@ async def patch_settings(updates: dict):
                     **bess_controller.settings_store.get_active_sensors(),
                     **flatten_sensors(updates.get("sensors") or {}),
                 }
-                _validate_power_monitoring_sensors(section, effective_sensors)
+                _validate_power_monitoring_sensors(
+                    section, effective_sensors, effective_inverter
+                )
                 _validate_consumption_strategy(section, effective_sensors)
                 _validate_managed_load_sensors(section)
 
@@ -719,9 +731,34 @@ async def patch_settings(updates: dict):
                 # section can — validate against the persisted home config.
                 persisted_home = bess_controller.settings_store.get_section("home")
                 _validate_power_monitoring_sensors(
-                    persisted_home, flatten_sensors(section)
+                    persisted_home, flatten_sensors(section), effective_inverter
                 )
                 _validate_consumption_strategy(persisted_home, flatten_sensors(section))
+
+            # A platform or control-mode switch can start the real-time fuse
+            # guard, which needs an entity planning-only protection does not.
+            # Only on that transition: every Battery-tab save carries this
+            # section, and an unchanged inverter must stay savable.
+            if (
+                store_key == "inverter"
+                and BatterySystemManager.realtime_fuse_guard_supported_for(section)
+                and not BatterySystemManager.realtime_fuse_guard_supported_for(
+                    stored_inverter
+                )
+            ):
+                _validate_power_monitoring_sensors(
+                    {
+                        **bess_controller.settings_store.get_section("home"),
+                        **convert_keys_to_snake_case(updates.get("home") or {}),
+                    },
+                    flatten_sensors(
+                        _deep_merge(
+                            bess_controller.settings_store.get_section("sensors"),
+                            updates.get("sensors") or {},
+                        )
+                    ),
+                    section,
+                )
 
             # The live-model update for battery/home, built and checked
             # against the model's own invariants BEFORE persisting: a value
@@ -3586,6 +3623,19 @@ async def run_setup_discovery():
         # to follow that choice.
         result["disabledSensors"] = disabled_sensors
         result["platformDisabledSensors"] = platform_disabled_sensors
+        # Control modes in which each platform runs the real-time fuse guard, and
+        # so needs the charge-rate entity. The wizard follows the platform being
+        # selected, which GET /api/settings cannot know before it is saved.
+        result["realtimeFuseGuardModes"] = {
+            platform: [
+                mode
+                for mode in VALID_CONTROL_MODES
+                if BatterySystemManager.realtime_fuse_guard_supported_for(
+                    {"platform": platform, "control_mode": mode}
+                )
+            ]
+            for platform in VALID_PLATFORMS
+        }
         # Suggested spot-multiplier defaults for the auto-detected provider —
         # already camelCase, attach after conversion to avoid double-conversion.
         result["pricingDefaults"] = _pricing_defaults_for_discovery(integrations)
@@ -3678,6 +3728,29 @@ async def setup_complete(payload: APISetupCompletePayload):
                 battery["max_discharge_power_kw"] = payload.maxChargeDischargePower
             sections["battery"] = battery
 
+        # --- inverter ---
+        if payload.inverterPlatform is not None:
+            _platform = payload.inverterPlatform
+            if _platform not in VALID_PLATFORMS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Unknown inverter platform '{_platform}', "
+                    f"expected one of {list(VALID_PLATFORMS)}",
+                )
+            inv_section = bess_controller.settings_store.get_section("inverter")
+            inv_section["platform"] = _platform
+            if payload.inverterControlMode is not None:
+                inv_section["control_mode"] = payload.inverterControlMode
+            if payload.inverterServiceDomain is not None:
+                inv_section["service_domain"] = payload.inverterServiceDomain
+            if payload.huaweiDeviceId:
+                inv_section["device_id"] = payload.huaweiDeviceId
+            sections["inverter"] = inv_section
+            if payload.growattDeviceId:
+                growatt_section = bess_controller.settings_store.get_section("growatt")
+                growatt_section["device_id"] = payload.growattDeviceId
+                sections["growatt"] = growatt_section
+
         # --- home ---
         _HOME_MAP = {
             "consumption": "default_hourly",
@@ -3699,7 +3772,12 @@ async def setup_complete(payload: APISetupCompletePayload):
                 **bess_controller.settings_store.get_active_sensors(),
                 **flatten_sensors(sections.get("sensors") or {}),
             }
-            _validate_power_monitoring_sensors(home, effective_sensors)
+            _validate_power_monitoring_sensors(
+                home,
+                effective_sensors,
+                sections.get("inverter")
+                or bess_controller.settings_store.get_section("inverter"),
+            )
             _validate_consumption_strategy(home, effective_sensors)
             _validate_managed_load_sensors(home)
             sections["home"] = home
@@ -3771,29 +3849,6 @@ async def setup_complete(payload: APISetupCompletePayload):
             if payload.provider == "entsoe" and payload.entsoeEntity:
                 ep["entsoe"] = {"entity": payload.entsoeEntity}
             sections["energy_provider"] = ep
-
-        # --- inverter ---
-        if payload.inverterPlatform is not None:
-            _platform = payload.inverterPlatform
-            if _platform not in VALID_PLATFORMS:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Unknown inverter platform '{_platform}', "
-                    f"expected one of {list(VALID_PLATFORMS)}",
-                )
-            inv_section = bess_controller.settings_store.get_section("inverter")
-            inv_section["platform"] = _platform
-            if payload.inverterControlMode is not None:
-                inv_section["control_mode"] = payload.inverterControlMode
-            if payload.inverterServiceDomain is not None:
-                inv_section["service_domain"] = payload.inverterServiceDomain
-            if payload.huaweiDeviceId:
-                inv_section["device_id"] = payload.huaweiDeviceId
-            sections["inverter"] = inv_section
-            if payload.growattDeviceId:
-                growatt_section = bess_controller.settings_store.get_section("growatt")
-                growatt_section["device_id"] = payload.growattDeviceId
-                sections["growatt"] = growatt_section
 
         # --- demo mode ---
         if payload.demoMode is not None:

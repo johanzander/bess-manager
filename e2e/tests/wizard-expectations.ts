@@ -152,6 +152,7 @@ export const EXPECTATIONS: Record<string, WizardExpectation> = {
     consumptionForecastFound: false,
     dischargeInhibitFound: false,
     weatherFound: false,
+    noPhaseSensors: true,
   },
   'ci-wizard-both-providers': {
     growattFound: true,
@@ -205,6 +206,7 @@ export const EXPECTATIONS: Record<string, WizardExpectation> = {
     consumptionForecastFound: false,
     dischargeInhibitFound: false,
     weatherFound: false,
+    noPhaseSensors: true,
   },
   'ci-wizard-solis': {
     growattFound: false,
@@ -219,6 +221,7 @@ export const EXPECTATIONS: Record<string, WizardExpectation> = {
     consumptionForecastFound: false,
     dischargeInhibitFound: false,
     weatherFound: false,
+    noPhaseSensors: true,
   },
   'ci-wizard-growatt-vpp': {
     growattFound: false,

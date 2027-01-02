@@ -868,7 +868,10 @@ doesn't match the schedule:
   `LOAD_SUPPORT`, check for an active discharge-inhibit sensor before
   suspecting the DP or the intent-to-hardware mapping. On Growatt VPP an
   inhibited `SOLAR_STORAGE` period is held with a charge command that follows
-  measured solar minus house load each minute (#868, #991).
+  measured solar minus house load each minute (#868, #991). It is not held on
+  every platform: on SPH cloud, Huawei, Solis and native SolaX self-use keeps
+  serving the load (table in `docs/INVERTER_PLATFORMS.md`, "What the user's
+  controls guarantee").
 - **Force mode** (user override, `core/bess/force_mode.py`): an input to the
   period reconcile (#952 spec §6.7). `_forced_command` reads the mode once per
   reconcile and supplies the forced intent and power to

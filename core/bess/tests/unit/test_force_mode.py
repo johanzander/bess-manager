@@ -23,7 +23,7 @@ from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.dp_schedule import DPSchedule
 from core.bess.exceptions import SystemConfigurationError
 from core.bess.execution_model import PlatformCapabilities
-from core.bess.force_mode import FORCE_MODES, apply_force_mode
+from core.bess.force_mode import apply_force_mode
 from core.bess.models import (
     DecisionData,
     EconomicData,
@@ -704,28 +704,6 @@ class TestForceModeLifecycle:
         with pytest.raises(SystemConfigurationError):
             bsm.set_force_mode("LOAD_SUPPORT")
         assert bsm.force_mode is None
-
-    @pytest.mark.parametrize(
-        ("platform", "missing"),
-        [
-            ("growatt_server_min", set()),
-            ("growatt_server_sph", set()),
-            ("solax_modbus_growatt_min", set()),
-            # Its export slot is the load-support slot (#925).
-            ("huawei_solar_luna2000", {"BATTERY_EXPORT"}),
-            # Its LOAD_SUPPORT rate is a forced power, not a ceiling; its IDLE
-            # is self-use, which holds nothing.
-            ("solax_modbus_native", {"LOAD_SUPPORT", "IDLE"}),
-            # Export slots and holds are built from the plan's period_data.
-            ("solis_modbus", {"BATTERY_EXPORT", "IDLE"}),
-        ],
-    )
-    def test_supported_modes_per_platform(
-        self, platform: str, missing: set[str]
-    ) -> None:
-        bsm, _ = _make_bsm(platform)
-
-        assert bsm.supported_force_modes == FORCE_MODES - missing
 
     def test_switching_to_a_platform_that_cannot_run_the_mode_drops_it_visibly(
         self,

@@ -17,6 +17,14 @@ a release close candidate.
 -->
 Resolves-on-release #
 
+## Escape analysis
+
+<!--
+Required when the title starts with "fix"; otherwise delete this section.
+Why did the process let the bug through (not what was wrong in the code)?
+Gate that failed, evidence, and the guard that stops the next one.
+-->
+
 ## Local review
 
 <!--

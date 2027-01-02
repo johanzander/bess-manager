@@ -648,7 +648,7 @@ go straight to executing Option 2, do not present its 3-option menu, body:
   run_scenario_realized | none, because …>
 
 ## Escape analysis
-<REQUIRED. Why did our process let this through? Not the code's root cause.>
+<REQUIRED: CI fails a fix PR without it, or a ready one still `pending Step 11`. Why did our process let this through? Not the code's root cause.>
 - Gate that failed: <no rule existed | rule existed but ignored/buried | analyst
   misdiagnosed | test gap | review/self-check missed it>
 - Evidence: <the signal from the list below; for "ignored/buried", quote the rule

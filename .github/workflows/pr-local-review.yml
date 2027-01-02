@@ -8,7 +8,7 @@ name: PR local review
 # beta, each already reviewed on main. Costs no tokens.
 on:
   pull_request:
-    types: [opened, edited, synchronize, reopened]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -36,3 +36,19 @@ jobs:
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: printf '%s' "$PR_BODY" | scripts/check-local-review.sh "$RUNNER_TEMP/changed-files"
+
+  escape-analysis:
+    name: Fix PR explains how the bug escaped
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts
+
+      # Title and body are attacker-controlled: through env, as above.
+      - name: Check the PR body for an Escape analysis section
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+        run: printf '%s' "$PR_BODY" | scripts/check-escape-analysis.sh "$PR_TITLE" "$IS_DRAFT"

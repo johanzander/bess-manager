@@ -4,7 +4,7 @@ Feeds PowerSampleBuffer so collect_energy_data's runtime branch can gap-fill
 zero-delta cumulative-counter periods without an InfluxDB dependency.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 from apscheduler.events import EVENT_JOB_MISSED, JobExecutionEvent
@@ -54,6 +54,24 @@ class TestSchedulerJobs:
         assert str(minute_field) == "*"
 
         controller.scheduler.shutdown(wait=False)
+
+    def test_short_notice_prices_are_read_just_before_each_quarterly_run(self) -> None:
+        controller = _make_controller_for_scheduler_test()
+        controller._init_scheduler_jobs()
+        jobs = {job.id: job for job in controller.scheduler.get_jobs()}
+        late_read = jobs["refresh_short_notice_prices"]
+        quarterly = jobs["update_schedule_quarterly"]
+        controller.scheduler.shutdown(wait=False)
+
+        assert late_read.func == controller.system.refresh_short_notice_prices
+        run = datetime(2026, 12, 31, 11, 0, 1, tzinfo=quarterly.trigger.timezone)
+        for _ in range(4):
+            run = quarterly.trigger.get_next_fire_time(None, run)
+            read = late_read.trigger.get_next_fire_time(
+                None, run - timedelta(minutes=1)
+            )
+            assert timedelta(0) < run - read <= timedelta(minutes=1)
+            run += timedelta(seconds=1)
 
 
 class TestQuarterlyMisfireVisibility:

@@ -469,6 +469,16 @@ class BESSController:
             misfire_grace_time=30,
         )
 
+        # Second price read, 30 seconds before the quarterly run, for sources
+        # that can change a price minutes before it applies. Like the refresh
+        # above it only fills the cache, so a slow read cannot delay the run.
+        self.scheduler.add_job(
+            self.system.refresh_short_notice_prices,
+            CronTrigger(minute="14,29,44,59", second=30),
+            id="refresh_short_notice_prices",
+            misfire_grace_time=30,
+        )
+
         # Closing-quarter finalization (every 15 minutes, offset from the
         # quarterly schedule update and the price refresh). Kept out of
         # update_battery_schedule so a recorder problem here can never cost

@@ -1338,6 +1338,24 @@ class TestPatchSettingsModelInvariantsNotPersisted:
         assert mock_controller.settings_store.data["battery"] == before
         assert battery.total_capacity == live_before
 
+    @pytest.mark.parametrize("value", [97, 1.1, 0, 0.0097, None])
+    def test_battery_efficiency_outside_the_usable_range_is_not_persisted(
+        self,
+        mock_controller: MagicMock,
+        wire_real_settings_models: Callable,
+        value: float | None,
+    ) -> None:
+        """97 instead of 0.97 made the plan store 97x the energy put in (#1010)."""
+        battery, _ = wire_real_settings_models(mock_controller)
+        before = deepcopy(mock_controller.settings_store.data["battery"])
+
+        for field in ("efficiencyCharge", "efficiencyDischarge"):
+            response = _client.patch("/api/settings", json={"battery": {field: value}})
+            assert response.status_code == 422
+
+        assert mock_controller.settings_store.data["battery"] == before
+        assert (battery.efficiency_charge, battery.efficiency_discharge) == (0.97, 0.95)
+
     def test_valid_home_update_is_persisted_and_applied(
         self, mock_controller: MagicMock, wire_real_settings_models: Callable
     ) -> None:

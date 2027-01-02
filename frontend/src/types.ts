@@ -124,9 +124,9 @@ export interface BatterySettings {
   chargingPowerRate: number;    // % of max power to use
   dischargingPowerRate: number; // % of max power to use for discharge
   
-  // Efficiency settings (%)
-  efficiencyCharge: number;     // % charging efficiency
-  efficiencyDischarge: number;  // % discharge efficiency
+  // Efficiency settings (fraction 0-1)
+  efficiencyCharge: number;     // charging efficiency
+  efficiencyDischarge: number;  // discharge efficiency
 
   // Inverter AC output cap (solar clipping avoidance); 0 disables
   inverterMaxAcPowerKw: number;     // kW total AC output cap

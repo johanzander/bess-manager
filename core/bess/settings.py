@@ -53,6 +53,7 @@ BATTERY_CHARGE_CYCLE_COST = 0.40  # per kWh excl. VAT
 BATTERY_DEFAULT_CHARGING_POWER_RATE = 40  # percentage
 BATTERY_EFFICIENCY_CHARGE = 0.97  # Mix of solar (98%) and grid (95%) charging
 BATTERY_EFFICIENCY_DISCHARGE = 0.95  # DC-AC conversion losses
+BATTERY_EFFICIENCY_MIN = 0.5  # lower is a typo or a wrong unit, not a battery
 INVERTER_MAX_AC_POWER_KW = 0.0  # total inverter AC output cap; 0 = unconstrained
 INVERTER_AC_POWER_MARGIN = 0.05  # model-side haircut on the AC cap (0-1)
 # Inverter rated power (kW): Growatt GEN3's VPP percent base (#976).
@@ -155,6 +156,11 @@ class PriceSettings:
         validate_grid_tariff(self.grid_tariff_hourly, self.grid_tariff_summer_hourly)
 
 
+def is_usable_battery_efficiency(value: float) -> bool:
+    """Whether a configured one-way efficiency (a fraction, not a percent) is plausible."""
+    return BATTERY_EFFICIENCY_MIN <= value <= 1
+
+
 @dataclass
 class BatterySettings:
     """Battery settings with canonical snake_case names only."""
@@ -238,6 +244,17 @@ class BatterySettings:
             if key not in valid_fields:
                 raise AttributeError(f"BatterySettings has no attribute '{key}'")
             setattr(self, key, value)
+
+        # Configured values only, so not in __post_init__: the performance
+        # analysis builds copies with efficiencies measured from history, which
+        # may fall below the floor when a meter is off (#1010).
+        for name in ("efficiency_charge", "efficiency_discharge"):
+            value = getattr(self, name)
+            if not is_usable_battery_efficiency(value):
+                raise ValueError(
+                    f"{name} must be between {BATTERY_EFFICIENCY_MIN:.0%} and 100%, "
+                    f"got {value * 100:.4g}%"
+                )
 
         self.__post_init__()
 

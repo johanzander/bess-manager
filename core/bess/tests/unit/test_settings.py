@@ -1,5 +1,7 @@
 """Test the new BatterySettings dataclass implementation."""
 
+from dataclasses import replace
+
 import pytest
 
 from core.bess.settings import (
@@ -129,6 +131,16 @@ def test_battery_settings_inverter_max_ac_power_validation():
     settings = BatterySettings()
     with pytest.raises(ValueError):
         settings.update(inverter_ac_power_margin=1.5)
+
+
+def test_measured_efficiency_below_the_settings_floor_is_still_modelled() -> None:
+    """The performance analysis copies the settings with efficiencies measured
+    from history; a meter that reads low must not crash it (#1010)."""
+    with pytest.raises(ValueError):
+        BatterySettings().update(efficiency_discharge=0.4)
+
+    measured = replace(BatterySettings(), efficiency_discharge=0.4)
+    assert measured.efficiency_discharge == 0.4
 
 
 def test_battery_settings_camelcase_no_longer_accepted():

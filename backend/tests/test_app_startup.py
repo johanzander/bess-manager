@@ -24,6 +24,7 @@ import core.bess.battery_system_manager as _bsm_module
 import core.bess.ha_api_controller as _ha_api_module
 import core.bess.settings_store as _settings_store_module
 from core.bess.exceptions import SystemConfigurationError
+from core.bess.runtime_failure_tracker import RuntimeFailureTracker
 
 
 def _settings_path(tmp_path) -> str:
@@ -338,3 +339,38 @@ def test_the_real_app_checks_who_is_asking(
 
     sidebar = TestClient(app, client=("172.30.32.2", 50000))
     assert sidebar.get("/openapi.json").status_code == 200
+
+
+class TestReplacedSettingsReportedAtStartup:
+    """A stored value BESS could not use must not be swapped silently (#1010)."""
+
+    def test_unusable_battery_efficiency_reaches_the_failure_tracker(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = _settings_path(tmp_path)
+        monkeypatch.setattr(_settings_store_module, "SETTINGS_PATH", path)
+        _write_settings(path)
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        data["battery"]["efficiency_charge"] = 1.1
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+
+        ha_controller_cls = MagicMock()
+        ha_controller_cls.return_value.get_ha_config.return_value = {"time_zone": "UTC"}
+        tracker = RuntimeFailureTracker()
+        ha_controller_cls.return_value.failure_tracker = tracker
+        system = MagicMock(is_configured=False)
+        with (
+            patch.object(
+                _ha_api_module, "HomeAssistantAPIController", ha_controller_cls
+            ),
+            patch.object(
+                _bsm_module, "BatterySystemManager", MagicMock(return_value=system)
+            ),
+        ):
+            _load_real_app_module(monkeypatch)
+
+        messages = [f.error_message for f in tracker.get_active_failures()]
+        assert len(messages) == 1
+        assert "efficiency_charge (1.1)" in messages[0]

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { isAxiosError } from 'axios';
 import { Activity, Battery, Download, Home, Settings, Sun, Zap } from 'lucide-react';
 import api from '../lib/api';
 import { downloadDebugBundle } from '../lib/reportProblem';
@@ -39,7 +40,7 @@ const EMPTY_BATTERY: BatteryForm = {
   totalCapacity: 0, minSoc: 0, maxSoc: 100,
   maxChargeDischargePowerKw: 0,
   cycleCostPerKwh: 0,
-  efficiencyCharge: 97, efficiencyDischarge: 97,
+  efficiencyCharge: 0.97, efficiencyDischarge: 0.95,
   temperatureDeratingEnabled: false,
   inverterMaxAcPowerKw: 0, inverterAcPowerMargin: 0.05, inverterRatedPowerKw: 0,
   exportCurtailmentEnabled: false, exportCurtailmentPriceFloor: 0,
@@ -599,7 +600,8 @@ const SettingsPage: React.FC = () => {
       setRealtimeFuseGuardSupported(saved.data?.realtimeFuseGuardSupported);
       setToast({ type: 'success', message: 'Battery settings saved.' });
     } catch (err) {
-      setToast({ type: 'error', message: err instanceof Error ? err.message : 'Save failed.' });
+      const rejection = isAxiosError<{ detail?: string }>(err) ? err.response?.data.detail : undefined;
+      setToast({ type: 'error', message: rejection ?? (err instanceof Error ? err.message : 'Save failed.') });
     } finally {
       setSaving(false);
     }
